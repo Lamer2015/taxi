@@ -415,7 +415,8 @@ function afterLogin(u){
  retried(()=>rootDb.once('value')).then(sn=>sn.val()).catch(()=>retried(()=>restGet('taxi_rozh'),2).then(v=>{useRest=true;startRestPoll();return v;})).then(data=>{
  data=data||{};S={drivers:data.drivers||[],orders:data.orders||[]};norm();
  const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
- if(!data.drv||chM)save();
+ const needMe=!data.drv||S.drivers.some(d=>d&&d.uid&&!(data.drv[String(d.uid)]&&data.drv[String(d.uid)].me));
+ if(!data.drv||chM||needMe)save();
  attachUsers();
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
