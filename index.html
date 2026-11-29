@@ -142,8 +142,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <button data-t="drivers">Водители</button>
  <button data-t="history">История</button>
  <button data-t="sums">Суммы</button>
- <button data-t="requests" id="tabRequests">Заявки</button>
- <button data-t="summary">Сводка</button>
+ <button data-t="settings">Настройки</button>
  </div>
 
  <div id="p-orders" class="panel">
@@ -175,6 +174,8 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <button class="btn red" id="eDel">Отменить заказ</button>
  <button class="btn gray" id="eCancel">← Назад</button>
  </div>
+ <div class="h2">🚕 На линии</div>
+ <div id="lineBox" style="margin-bottom:12px"></div>
  <div class="h2">Активные</div>
  <div id="activeList"></div>
  </div>
@@ -191,18 +192,22 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 
  <div id="p-drivers" class="panel hidden">
  <div class="h2">Водители</div>
- <div id="docAllRow" style="margin-bottom:8px"></div>
+ <div id="manualRow" style="margin-bottom:8px"></div>
  <div id="drvList"></div>
  <div class="h2 hidden" id="firedHdr">Отстранённые (доступ закрыт)</div>
  <div id="firedList"></div>
  </div>
 
- <div id="p-requests" class="panel hidden">
- <div class="h2">Заявки на регистрацию</div>
+ <div id="p-settings" class="panel hidden">
+ <div class="h2">📄 Документы водителей</div>
+ <div style="color:#8b93a7;font-size:12px;margin-bottom:8px">Здесь вы просматриваете фото паспортов и прав, загруженные водителями, и скачиваете их в ZIP</div>
+ <div id="docAllRow" style="margin-bottom:8px"></div>
+ <div id="docsBox"></div>
+ <div class="h2" style="margin-top:16px">👥 Заявки на регистрацию</div>
  <div id="reqList"></div>
+ <div class="h2" style="margin-top:16px">📊 Сводка</div>
+ <div id="summaryBox"></div>
  </div>
-
- <div id="p-summary" class="panel hidden"><div id="summaryBox"></div></div>
 
  <div class="tabs hidden" id="drvTabs">
  <button data-t="drvc" class="on">Заказы</button>
@@ -332,7 +337,7 @@ function errTxt(e){
 let usersAttached=false,drvAttached=false;
 function attachUsers(){
  if(usersAttached||!uid)return;usersAttached=true;
- if(role==='disp'){usersDb.on('value',snap=>{USERS=snap.val()||{};if(curPanel==='requests')render();});return;}
+ if(role==='disp'){usersDb.on('value',snap=>{USERS=snap.val()||{};if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();});return;}
  usersDb.child(uid).on('value',snap=>{
  const p=snap.val();if(!p)return;
  profile=p;
@@ -457,10 +462,9 @@ function enterApp(){
 }
 $('btnLogout').onclick=()=>auth.signOut();
 function showPanel(p){
- if(p==='requests'&&!(profile&&profile.chief))p='orders';
+ if(p==='requests')p='settings';
  curPanel=p;
- ['orders','drivers','requests','summary','history','sums'].forEach(x=>$('p-'+x).classList.toggle('hidden',x!==p||role!=='disp'));
- $('tabRequests').classList.toggle('hidden',!(profile&&profile.chief));
+ ['orders','drivers','settings','history','sums'].forEach(x=>{const el=$('p-'+x);if(el)el.classList.toggle('hidden',x!==p||role!=='disp');});
  $('p-driver').classList.toggle('hidden',role!=='drv');
  if(role==='drv')$('drvTabs').classList.remove('hidden');
  document.querySelectorAll('#mainTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===p));
@@ -703,7 +707,7 @@ function drvCardOpen(id){
  h+='<input type="date" id="cdBirth" value="'+esc(d.birth||'')+'">';
  h+='<div class="stat"><span>Сейчас</span><b>'+(d.onShift?'на смене':'не на смене')+'</b></div>';
  if(d.manual){h+='<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную — документы не требуются</span></div>';}
- else{h+='<div class="stat"><span>Документы</span><b style="color:'+(hasDocs?'#7ee08a':'#ff8a8a')+'">'+(hasDocs?'загружены':'не загружены')+'</b></div>'+(hasDocs?'<div class="btnrow"><button class="btn sm" onclick="showDocPhotos(\''+id+'\')">🖼 Посмотреть документы</button></div>':'');}
+ else{h+='<div class="stat"><span>Документы</span><b style="color:'+(hasDocs?'#7ee08a':'#ff8a8a')+'">'+(hasDocs?'загружены':'не загружены')+'</b></div>'+(hasDocs?'<div class="btnrow">'+(docs.passport?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'passport\')">🖼 Паспорт</button>':'')+(docs.license?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'license\')">🖼 Права</button>':'')+'</div>':'');}
  if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
  if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+(d.rate||13)+'">';}
  h+='<div class="btnrow"><button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>';
@@ -814,13 +818,36 @@ function rejectPend(id){
 }
 function showOvl(html){const o=$('ovlBox');o.innerHTML=html;o.classList.remove('hidden');}
 function closeOvl(){$('ovlBox').classList.add('hidden');}
+function showDocOne(id,key){
+ if(!profile||!profile.chief)return;
+ const u=USERS[id];if(!u||!u.docs||!u.docs[key])return alert('Этот документ ещё не загружен');
+ const nm=(key==='passport')?'Паспорт':'Водительское удостоверение';
+ showOvl('<div class="h2">'+nm+': '+esc(u.fio||'')+'</div>'
+ +'<img src="'+u.docs[key]+'" style="max-width:100%;max-height:75vh;object-fit:contain;display:block;margin:0 auto 10px;border-radius:10px">'
+ +'<div class="btnrow"><button class="btn" onclick="rotDoc(\''+id+'\',\''+key+'\')">↻ Повернуть</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
+}
+function rotDoc(id,key){
+ if(!profile||!profile.chief)return;
+ const u=USERS[id];if(!u||!u.docs||!u.docs[key])return;
+ const img=new Image();
+ img.onload=()=>{
+ const w=img.width,h=img.height;
+ const cv=document.createElement('canvas');cv.width=h;cv.height=w;
+ const ctx=cv.getContext('2d');ctx.translate(h,0);ctx.rotate(Math.PI/2);
+ ctx.drawImage(img,0,0);
+ const url=cv.toDataURL('image/jpeg',0.75);
+ usersDb.child(id+'/docs/'+key).set(url).then(()=>{
+ try{if(!USERS[id].docs)USERS[id].docs={};USERS[id].docs[key]=url;}catch(e){}
+ showDocOne(id,key);
+ }).catch(e=>alert('Не удалось повернуть: '+((e&&e.message)||'ошибка сети')));
+ };
+ img.onerror=()=>alert('Не удалось загрузить фото для поворота');
+ img.src=u.docs[key];
+}
 function showDocPhotos(id){
  if(!profile||!profile.chief)return;
  const u=USERS[id];if(!u||!u.docs)return alert('Документы ещё не загружены');
- showOvl('<div style="max-height:90vh;overflow:auto"><div class="h2">Документы: '+esc(u.fio||'')+'</div>'
- +(u.docs.passport?'<div class="h2">Паспорт</div><img src="'+u.docs.passport+'" class="pimg">':'')
- +(u.docs.license?'<div class="h2">Водительское удостоверение</div><img src="'+u.docs.license+'" class="pimg">':'')
- +'<button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
+ if(u.docs.passport)showDocOne(id,'passport');
 }
 function docsZipOne(id){
  if(!profile||!profile.chief)return;
@@ -1608,7 +1635,9 @@ function render(){
  $('drvOrders').innerHTML='<div class="h2">Мои заказы</div>'+(mine.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет активных заказов</div>')+'<div class="h2">История (последние 10)</div>'+(fin.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет выполненных заказов</div>');
  }
  if(role==='disp'){
- if(profile&&profile.chief)$('docAllRow').innerHTML=(S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button> ':'')+'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>';
+ if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button>':'';
+ $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
+ $('docsBox').innerHTML=S.drivers.filter(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license)).map(d=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span></div><div class="btnrow">${USERS[d.id].docs.passport?`<button class="btn sm" onclick="showDocOne('${d.id}','passport')">🖼 Паспорт</button>`:''}${USERS[d.id].docs.license?`<button class="btn sm" onclick="showDocOne('${d.id}','license')">🖼 Права</button>`:''}<button class="btn sm gray" onclick="docsZipOne('${d.id}')">⬇ ZIP</button></div></div>`).join('')||'<div class="card" style="color:#8b93a7">Пока никто из водителей не загрузил документы</div>';
  $('drvList').innerHTML=S.drivers.map(d=>{
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
  return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
@@ -1630,10 +1659,14 @@ function render(){
  const fired=showFired?Object.entries(USERS).filter(([id,u])=>u&&u.status==='fired'):[];
  $('firedList').innerHTML=showFired?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span>📞 ${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</span><span>🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm" onclick="expandDrv('${id}')">📄 История</button><button class="btn sm" style="margin-left:auto" onclick="hireUser('${id}')">Вернуть в работу</button></div>${expandedDrv===String(id)?drvHist({id:id}):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>';
  const pend=Object.entries(USERS).filter(([id,u])=>u&&u.status==='pending');
- $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>`<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((u.docs&&(u.docs.passport||u.docs.license))?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div><button class="btn sm" onclick="showDocPhotos('${id}')">🖼 Посмотреть документы</button>`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
+ $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>`<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((u.docs&&(u.docs.passport||u.docs.license))?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div>${u.docs.passport?`<button class="btn sm" onclick="showDocOne('${id}','passport')">🖼 Паспорт</button>`:''}${u.docs.license?`<button class="btn sm" onclick="showDocOne('${id}','license')">🖼 Права</button>`:''}`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
  const act=S.orders.filter(o=>!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
  const done=S.orders.filter(o=>o.status==='done'||o.status==='dec').sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
  const dec=S.orders.filter(o=>o.status==='dec'&&new Date(o.created).toDateString()===new Date().toDateString());
+ $('lineBox').innerHTML=S.drivers.filter(d=>d.onShift).map(d=>{
+ const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
+ return '<div class="oline"><span>🚕 '+esc(d.name)+' — '+(busy?'<b>везёт заказ</b>: '+esc(busy.from)+' → '+esc(busy.to):'<b style="color:#7ee08a">свободен</b>')+'</span></div>';
+ }).join('')||'<div class="oline" style="color:#8b93a7"><span>Сейчас никто не на линии</span></div>';
  $('activeList').innerHTML=act.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">Нет активных заказов</div>';
  $('histList').innerHTML=done.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">История пуста</div>';
  fillOrderDrvSel();
