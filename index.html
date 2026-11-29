@@ -338,7 +338,7 @@ function loadDrv(){
  const d=sn.val()||{};
  let orders=Object.values(d.orders||{});
  let me=d.me||null;
- if(!orders.length&&!me){
+ if(!me||!orders.length){
  return retried(()=>rootDb.once('value'),1,1000).then(sn3=>{const r=sn3.val()||{};
  if(r.drv&&r.drv[uid]){const dd=r.drv[uid]||{};orders=Object.values(dd.orders||{});me=dd.me||me;}
  if(!orders.length)orders=(r.orders||[]).filter(o=>String(o.drvId)===String(uid));
