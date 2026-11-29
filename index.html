@@ -690,6 +690,40 @@ function approveUser(id){
  render();
 }
 function rejectUser(id){if(!profile||!profile.chief)return;usersDb.child(id).update({status:'rejected'});usersDb.child(id+'/events').push({t:Date.now(),act:'заявка отклонена'});}
+function drvCardOpen(id){
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ const u=USERS[d.id]||{};const docs=u.docs||{};
+ const hasDocs=!!(docs.passport||docs.license);
+ let h='<div class="h2">👤 Карточка водителя</div>';
+ h+='<div style="color:#8b93a7;font-size:12px;margin-bottom:6px">Исправьте нужные поля и нажмите «Сохранить» — данные обновятся и у водителя</div>';
+ h+='<input id="cdName" placeholder="ФИО" value="'+esc(d.name||'')+'">';
+ h+='<input id="cdPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d.phone||'')+'">';
+ h+='<input id="cdCar" placeholder="Машина" value="'+esc(d.car||'')+'">';
+ h+='<input id="cdCarNum" placeholder="Номер" autocapitalize="characters" value="'+esc(d.carNum||'')+'">';
+ h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Дата рождения</div>';
+ h+='<input type="date" id="cdBirth" value="'+esc(d.birth||'')+'">';
+ h+='<div class="stat"><span>Сейчас</span><b>'+(d.onShift?'на смене':'не на смене')+'</b></div>';
+ if(d.manual){h+='<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную — документы не требуются</span></div>';}
+ else{h+='<div class="stat"><span>Документы</span><b style="color:'+(hasDocs?'#7ee08a':'#ff8a8a')+'">'+(hasDocs?'загружены':'не загружены')+'</b></div>'+(hasDocs?'<div class="btnrow"><button class="btn sm" onclick="showDocPhotos(\''+id+'\')">🖼 Посмотреть документы</button></div>':'');}
+ if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
+ if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+(d.rate||13)+'">';}
+ h+='<div class="btnrow"><button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>';
+ showOvl(h);
+}
+function drvCardSave(id){
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ const name=$('cdName').value.trim(),phone=$('cdPhone').value.trim(),car=$('cdCar').value.trim(),cn=$('cdCarNum').value.trim().toUpperCase(),birth=$('cdBirth').value;
+ if(!name){alert('Укажите ФИО');return;}
+ if(!phone){alert('Укажите телефон');return;}
+ d.name=name;d.phone=phone;d.car=car;d.carNum=cn;d.birth=birth;
+ if(profile.chief&&$('cdRate')){const r=parseInt($('cdRate').value,10);if(!isNaN(r)&&r>0&&r<=100)d.rate=r;}
+ if(d.uid){
+  try{usersDb.child(d.uid).update({fio:name,phone:phone,car:car,carNum:cn,birth:birth});}catch(e){}
+  try{usersDb.child(d.uid+'/events').push({t:Date.now(),act:'данные изменены руководителем'});}catch(e){}
+ }
+ save();closeOvl();
+ alert('Сохранено — карточка водителя обновлена.');
+}
 function addManualDrvForm(){
  if(!profile||!profile.chief)return;
  showOvl('<div class="h2">Добавить водителя вручную</div>'
@@ -1576,7 +1610,7 @@ function render(){
  if(profile&&profile.chief)$('docAllRow').innerHTML=(S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button> ':'')+'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>';
  $('drvList').innerHTML=S.drivers.map(d=>{
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
- return `<div class="card"><div class="oline"><span class="big">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
+ return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer;text-decoration:underline dotted #ffd54a" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
  ${busy?`<div class="oline"><span>🚕 сейчас везёт: ${esc(busy.from)} → ${esc(busy.to)}</span></div>`:''}
  <div class="oline"><span>📞 ${d.phone?`<a class="link" href="tel:${d.phone}">${esc(d.phone)}</a>`:'—'}</span><span>🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
  ${d.birth?`<div class="oline"><span>📅 Дата рождения: ${bdFmt(d.birth)}</span></div>`:''}
