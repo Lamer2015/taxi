@@ -229,11 +229,10 @@ function startRestPoll(){
  if(restTimer)return;
  restTimer=setInterval(()=>{
   if(role==='drv'){
-  Promise.all([restGet('taxi_rozh/drv/'+uid+'/orders').catch(()=>null),restGet('taxi_rozh/drivers/'+uid).catch(()=>null)]).then(v=>{
-  const om=v[0],me=v[1];
-  if(om===null&&me===null)return;
-  if(om)S.orders=Object.values(om);
-  if(me)S.drivers=[me];
+  restGet('taxi_rozh/drv/'+uid).then(v=>{
+  const d=v||{};
+  S.orders=Object.values(d.orders||{});
+  if(d.me)S.drivers=[d.me];
   norm();render();syncNotifs();
   }).catch(()=>{});
   return;
@@ -241,7 +240,7 @@ function startRestPoll(){
   restGet('taxi_rozh').then(r=>{
    if(!r)return;
    const next=Object.assign({drivers:[],orders:[]},r);delete next.pass;delete next.fb;normNext(next);
-   const ch=mergeDrv(next.orders,r.drv);
+   const ch=mergeDrv(next.orders,next.drivers,r.drv);
    const cur=JSON.stringify([S&&S.drivers,S&&S.orders]),nw=JSON.stringify([next.drivers,next.orders]);
    if(cur!==nw||ch){S=next;render();syncNotifs();if(ch)save();}
   }).catch(()=>{});
@@ -255,27 +254,48 @@ function esc(s){return (s||'').replace(/</g,'&lt;');}
 function fmtT(ts){const d=new Date(ts);return d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');}
 function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));}
 function norm(){if(!S)return;if(!Array.isArray(S.drivers))S.drivers=[];if(!Array.isArray(S.orders))S.orders=[];}
-function drvMapOf(orders){const m={};(orders||[]).forEach(o=>{if(o&&o.drvId){const k=String(o.drvId);const n=m[k]=m[k]||{orders:{}};n.orders[String(o.id)]=o;}});return m;}
-function putMe(d){if(useRest){restPut('taxi_rozh/drivers/'+uid,d).catch(()=>{});}else{rootDb.child('drivers/'+uid).set(d).catch(()=>{});}}
+function drvMapOf(orders,drivers){
+ const m={};
+ (drivers||[]).forEach(d=>{if(d&&d.uid)m[String(d.uid)]={me:d,orders:{}};});
+ (orders||[]).forEach(o=>{if(o&&o.drvId){const k=String(o.drvId);const n=m[k]=m[k]||{orders:{}};n.orders[String(o.id)]=o;}});
+ return m;
+}
+function putDrvField(field,val){
+ if(useRest){restPut('taxi_rozh/drv/'+uid+'/me/'+field,val).catch(()=>{});}
+ else{rootDb.child('drv/'+uid+'/me/'+field).set(val).catch(()=>{});}
+}
 function putOrderCopy(o){if(useRest){restPut('taxi_rozh/drv/'+uid+'/orders/'+o.id,o).catch(()=>{});}else{rootDb.child('drv/'+uid+'/orders/'+o.id).set(o).catch(()=>{});}}
 function save(){
  if(!S)return;norm();
  if(role==='drv'){
-  const d=S.drivers.find(x=>String(x.id)===String(uid));if(d)putMe(d);
+  const d=S.drivers.find(x=>String(x.id)===String(uid));
+  if(d){
+   if('onShift' in d)putDrvField('onShift',d.onShift);
+   if(d.histClear!=null)putDrvField('histClear',d.histClear);
+  }
   S.orders.forEach(o=>{if(String(o.drvId)===String(uid))putOrderCopy(o);});
   render();return;
  }
- const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders)};
+ const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders,S.drivers)};
  if(useRest){restPut('taxi_rozh',raw).catch(()=>{});}else{rootDb.set(raw).catch(()=>{});}
  render();
 }
-function mergeDrv(orders,drv){
- if(!drv||!orders)return false;let ch=false;
- Object.keys(drv).forEach(u2=>{const om=(drv[u2]&&drv[u2].orders)||{};
-  Object.keys(om).forEach(oid=>{const copy=om[oid];if(!copy)return;
+function mergeDrv(orders,drivers,drv){
+ if(!drv)return false;let ch=false;
+ Object.keys(drv).forEach(u2=>{
+  const dd=drv[u2]||{};const om=dd.orders||{};const me=dd.me;
+  if(me&&drivers){
+   const dr=drivers.find(x=>String(x.id)===String(u2));
+   if(dr){
+    if(dr.onShift!==!!me.onShift){dr.onShift=!!me.onShift;ch=true;}
+    if(me.histClear!=null&&dr.histClear!==me.histClear){dr.histClear=me.histClear;ch=true;}
+   }
+  }
+  if(orders)Object.keys(om).forEach(oid=>{const copy=om[oid];if(!copy)return;
    const m=orders.find(o=>String(o.id)===String(oid));if(!m)return;
    if((copy.statusT||0)>(m.statusT||0)){['status','eta','statusT','wayT','doneT'].forEach(k=>{if(copy[k]!=null)m[k]=copy[k];});ch=true;}
-  });});
+  });
+ });
  return ch;
 }
 
@@ -308,39 +328,35 @@ function attachDrvLive(){
  if(drvAttached||role!=='drv'||!uid)return;drvAttached=true;
  rootDb.child('drv/'+uid).on('value',snap=>{
  if(!S||role!=='drv')return;const d=snap.val()||{};
- S.orders=Object.values(d.orders||{});norm();render();syncNotifs();
- });
- rootDb.child('drivers/'+uid).on('value',snap=>{
- if(!S||role!=='drv')return;const me=snap.val();
- if(me){S.drivers=[me];render();}
+ S.orders=Object.values(d.orders||{});
+ if(d.me)S.drivers=[d.me];
+ norm();render();syncNotifs();
  });
 }
 function loadDrv(){
- return retried(()=>rootDb.child('drivers/'+uid).once('value'),4,2500).then(snMe=>{
- const me=snMe.val();
- return retried(()=>rootDb.child('drv/'+uid+'/orders').once('value'),4,2500).then(snO=>{
- const om=snO.val();
- let orders=om?Object.values(om):[];
- if(orders.length===0){
+ return retried(()=>rootDb.child('drv/'+uid).once('value'),4,2500).then(sn=>{
+ const d=sn.val()||{};
+ let orders=Object.values(d.orders||{});
+ let me=d.me||null;
+ if(!orders.length&&!me){
  return retried(()=>rootDb.once('value'),1,1000).then(sn3=>{const r=sn3.val()||{};
- if(r.drv&&r.drv[uid]&&r.drv[uid].orders)orders=Object.values(r.drv[uid].orders);
+ if(r.drv&&r.drv[uid]){const dd=r.drv[uid]||{};orders=Object.values(dd.orders||{});me=dd.me||me;}
  if(!orders.length)orders=(r.orders||[]).filter(o=>String(o.drvId)===String(uid));
- const mine=(r.drivers||[]).find(x=>String(x.id)===String(uid));
- return {drivers:(mine&&!me)?[mine]:[me].filter(Boolean),orders:orders};
- }).catch(()=>({drivers:me?[me]:[],orders:[]}));
+ if(!me)me=(r.drivers||[]).find(x=>String(x.id)===String(uid))||null;
+ return {drivers:me?[me]:[],orders:orders};
+ }).catch(()=>({drivers:me?[me]:[],orders:orders}));
  }
  return {drivers:me?[me]:[],orders:orders};
- }).catch(()=>retried(()=>rootDb.once('value'),3,2500).then(sn3=>{const r=sn3.val()||{};return {drivers:(r.drivers||[]).filter(x=>String(x.id)===String(uid)),orders:(r.orders||[]).filter(o=>String(o.drvId)===String(uid))};}));
  }).catch(()=>{
  useRest=true;startRestPoll();
- return Promise.all([restGet('taxi_rozh/drv/'+uid+'/orders').catch(()=>null),restGet('taxi_rozh/drivers/'+uid).catch(()=>null)]).then(v=>({drivers:v[1]?[v[1]]:[],orders:v[0]?Object.values(v[0]):[]}));
+ return restGet('taxi_rozh/drv/'+uid).then(v=>{const d=v||{};return {drivers:d.me?[d.me]:[],orders:Object.values(d.orders||{})};}).catch(()=>({drivers:[],orders:[]}));
  });
 }
 rootDb.on('value',snap=>{
  if(!S||role!=='disp')return;
  const r=snap.val()||{};
  S={drivers:r.drivers||[],orders:r.orders||[]};norm();
- if(mergeDrv(S.orders,r.drv))save();
+ if(mergeDrv(S.orders,S.drivers,r.drv))save();
  render();syncNotifs();
 });
 
@@ -398,7 +414,7 @@ function afterLogin(u){
  }
  retried(()=>rootDb.once('value')).then(sn=>sn.val()).catch(()=>retried(()=>restGet('taxi_rozh'),2).then(v=>{useRest=true;startRestPoll();return v;})).then(data=>{
  data=data||{};S={drivers:data.drivers||[],orders:data.orders||[]};norm();
- const chM=data.drv?mergeDrv(S.orders,data.drv):false;
+ const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
  if(!data.drv||chM)save();
  attachUsers();
  enterApp();
@@ -691,11 +707,11 @@ function fillOrderDrvSel(){
 }
 function refreshS(){
  if(role==='drv'){
- const p=useRest?restGet('taxi_rozh/drv/'+uid+'/orders').then(v=>({o:v})):Promise.all([rootDb.child('drv/'+uid+'/orders').once('value').then(sn=>sn.val()),rootDb.child('drivers/'+uid).once('value').then(sn=>sn.val())]).then(v=>({o:v[0],d:v[1]}));
- return p.then(r=>{if(r&&r.o!=null){S.orders=Object.values(r.o||{});if(r.d)S.drivers=[r.d];norm();render();syncNotifs();}}).catch(()=>{});
+ const p=useRest?restGet('taxi_rozh/drv/'+uid).then(v=>({v:v})):rootDb.child('drv/'+uid).once('value').then(sn=>({v:sn.val()}));
+ return p.then(r=>{if(r&&r.v!=null){const d=r.v||{};S.orders=Object.values(d.orders||{});if(d.me)S.drivers=[d.me];norm();render();syncNotifs();}}).catch(()=>{});
  }
  const p=useRest?restGet('taxi_rozh'):rootDb.once('value').then(sn=>sn.val());
- return p.then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,r.drv))save();norm();render();syncNotifs();}}).catch(()=>restGet('taxi_rozh').then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,r.drv))save();norm();render();syncNotifs();}}).catch(()=>{}));
+ return p.then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>restGet('taxi_rozh').then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>{}));
 }
 let editId=null;
 function openEdit(id){
