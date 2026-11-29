@@ -1645,7 +1645,7 @@ function render(){
  <div class="oline"><span>📞 ${d.phone?`<a class="link" href="tel:${d.phone}">${esc(d.phone)}</a>`:'—'}</span><span>🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
  ${d.birth?`<div class="oline"><span>📅 Дата рождения: ${bdFmt(d.birth)}</span></div>`:''}
  ${d.pend?`<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. ${esc(d.pend.phone||'—')} · машина ${esc(d.pend.car||'—')} ${esc(d.pend.carNum||'')}</div><div class="btnrow"><button class="btn sm green" onclick="approvePend('${d.id}')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend('${d.id}')">✖ Отклонить</button></div>`:''}
- ${d.manual?`<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную — документы не требуются</span></div>`:((USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?`<div class="oline"><span style="color:#7ee08a">✅ Документы загружены</span></div>${profile.chief?`<div class="btnrow"><button class="btn sm" onclick="showDocPhotos('${d.id}')">🖼 Посмотреть</button><button class="btn sm gray" onclick="docsZipOne('${d.id}')">⬇ Документы</button></div>`:''}`:`<div class="docwarn">⚠️ Документы не загружены</div>`)}
+ ${d.manual?`<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную</span></div>`:''}
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
  <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'🟢 Снять со смены':'⚪ Поставить на смену'}</button>
  <button class="btn sm" onclick="expandDrv('${d.id}')">📄 История</button>
@@ -1665,8 +1665,18 @@ function render(){
  const dec=S.orders.filter(o=>o.status==='dec'&&new Date(o.created).toDateString()===new Date().toDateString());
  $('lineBox').innerHTML=S.drivers.filter(d=>d.onShift).map(d=>{
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
- return '<div class="oline"><span>🚕 '+esc(d.name)+' — '+(busy?'<b>везёт заказ</b>: '+esc(busy.from)+' → '+esc(busy.to):'<b style="color:#7ee08a">свободен</b>')+'</span></div>';
- }).join('')||'<div class="oline" style="color:#8b93a7"><span>Сейчас никто не на линии</span></div>';
+ let st,row2='';
+ if(!busy){st='<span class="pill" style="background:#28402a;color:#7ee08a">свободен</span>';}
+ else{
+ const mins=Math.max(0,Math.round((Date.now()-(busy.accT||busy.created||Date.now()))/60000));
+ st='<span class="pill p-dec">принял заказ '+mins+' мин назад</span>';
+ row2+='<div class="oline"><span>📍 '+esc(busy.from)+' → '+esc(busy.to)+' · <b>'+esc(String(busy.price||''))+' ₽</b></span></div>';
+ if(busy.eta)row2+='<div class="oline"><span>⏱ будет через ~'+esc(String(busy.eta))+' мин</span></div>';
+ }
+ return '<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+d.id+'\')">🚕 '+esc(d.name)+'</span>'+st+'</div>'
+ +((d.car||d.carNum)?'<div class="oline"><span style="color:#8b93a7">'+esc(d.car||'')+' '+esc(d.carNum||'')+'</span></div>':'')
+ +row2+'</div>';
+ }).join('')||'<div class="card" style="color:#8b93a7">Сейчас никто не на линии</div>';
  $('activeList').innerHTML=act.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">Нет активных заказов</div>';
  $('histList').innerHTML=done.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">История пуста</div>';
  fillOrderDrvSel();
