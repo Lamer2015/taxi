@@ -211,12 +211,14 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 
  <div class="tabs hidden" id="drvTabs">
  <button data-t="drvc" class="on">Заказы</button>
+ <button data-t="drvh">История</button>
  <button data-t="drvs">Суммы</button>
  <button data-t="drvn">Настройки</button>
  </div>
  <div id="p-driver" class="panel hidden">
  <div id="drvInfo"></div>
  <div id="drvOrders"></div>
+ <div id="drvHist" class="hidden"></div>
  <div id="drvSums" class="hidden"></div>
  <div id="drvSettings" class="hidden"></div>
  </div>
@@ -471,7 +473,7 @@ function showPanel(p){
  render();
 }
 document.querySelectorAll('#mainTabs button').forEach(b=>b.onclick=()=>showPanel(b.dataset.t));
-$('drvTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('drvTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const t=b.dataset.t;$('drvSums').classList.toggle('hidden',t!=='drvs');$('drvInfo').classList.toggle('hidden',t!=='drvc');$('drvOrders').classList.toggle('hidden',t!=='drvc');$('drvSettings').classList.toggle('hidden',t!=='drvn');if(t==='drvn')fillDrvSettings();};
+$('drvTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('drvTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const t=b.dataset.t;$('drvSums').classList.toggle('hidden',t!=='drvs');$('drvInfo').classList.toggle('hidden',t!=='drvc');$('drvOrders').classList.toggle('hidden',t!=='drvc');$('drvHist').classList.toggle('hidden',t!=='drvh');$('drvSettings').classList.toggle('hidden',t!=='drvn');if(t==='drvn')fillDrvSettings();};
 /* xlsx-writer start */
 const enc8=(typeof TextEncoder!=='undefined')?new TextEncoder():{encode:s=>{const b=unescape(encodeURIComponent(String(s)));const a=new Uint8Array(b.length);for(let i=0;i<b.length;i++)a[i]=b.charCodeAt(i);return a;}};
 function crc32(buf){
@@ -773,7 +775,7 @@ function drvHist(d){
  const rate=(+d.rate||13);
  const tot=all.reduce((s,o)=>s+(+o.price||0)-drvCommission(o,rate),0);
  const comm=all.reduce((s,o)=>s+drvCommission(o,rate),0);
- return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round((+o.price||0)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+'</div>';
+ return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round((+o.price||0)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+(profile&&profile.chief?`<div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс накоплений</button></div>`:'')+'</div>';
 }
 
 /* ---- водители ---- */
@@ -930,35 +932,24 @@ function fillDrvSettings(){
  const pd=(d&&d.pend)||null;
  const p=profile||{};
  const hasDocs=!!(p.docs&&p.docs.passport&&p.docs.license);
- const note=pd?'<div class="docwarn">⏳ Изменения данных отправлены руководителю — ждём подтверждения. Новые правки отправить можно после решения руководителя.</div>':'';
+ const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя</div>':'';
  $('drvSettings').innerHTML='<div class="card"><div class="h2">Мои данные</div>'
- +'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Телефон и машина меняются только с подтверждением руководителя</div>'+note
- +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'"'+(pd?' disabled':'')+'>'
- +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'"'+(pd?' disabled':'')+'>'
- +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'"'+(pd?' disabled':'')+'>'
- +(pd?'':'<button class="btn" id="sSave">Отправить на подтверждение</button>')
+ +'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Изменение данных — только через руководителя</div>'+note
+ +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'" disabled>'
+ +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'" disabled>'
+ +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'" disabled>'
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
- +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div class="docwarn">⚠️ Обязательно загрузите фото паспорта и водительского удостоверения</div>')
- +(p.docs&&p.docs.passport?'<div class="h2" style="margin:8px 0 2px">Паспорт — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото паспорта</div>')
+ +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Документы пока не загружены — загрузите фото паспорта и водительского удостоверения</div>')
+ +(hasDocs?'':(p.docs&&p.docs.passport?'<div class="h2" style="margin:8px 0 2px">Паспорт — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото паспорта</div>')
  +'<input type="file" id="dPassp" accept="image/*">'
  +(p.docs&&p.docs.license?'<div class="h2" style="margin:8px 0 2px">Водительское удостоверение — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото водительского удостоверения</div>')
  +'<input type="file" id="dLic" accept="image/*">'
- +'<button class="btn" id="dSave">Сохранить документы</button>'
+ +'<button class="btn" id="dSave">Сохранить документы</button>')
  +(p.consent?'<div class="docok" style="margin-top:8px">✅ Согласие на обработку данных подписано</div>':'<div class="docwarn" style="margin-top:8px">Требуется согласие на обработку персональных данных</div><button class="btn gray" id="cBtn">Подтвердить согласие</button>')
  +'</div>';
  lastPendKey=pd?JSON.stringify(pd):'';
- const sp=$('sSave');
- if(sp)sp.onclick=()=>{
- const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
- if(dd.pend)return alert('Предыдущие изменения ещё на подтверждении');
- const phone=$('sPhone').value.trim(),car=$('sCar').value.trim(),carNum=$('sCarNum').value.trim().toUpperCase();
- if(!phone){alert('Укажите телефон');return;}
- putPend({phone,car,carNum,t:Date.now()});
- alert('Изменения отправлены руководителю на подтверждение');
- setTimeout(fillDrvSettings,600);
- };
- const dc=$('dSave');
+  const dc=$('dSave');
  if(dc)dc.onclick=async()=>{
  const pf=$('dPassp').files[0],lf=$('dLic').files[0];
  if(!pf&&!lf)return alert('Выберите хотя бы один файл для загрузки');
@@ -1632,7 +1623,8 @@ function render(){
  const commSum=finAll.filter(o=>o.status==='done').reduce((s,o)=>s+drvCommission(o,drvRate),0);
  const hcD=(d&&d.histClear)||0;
  $('drvSums').innerHTML=`<div class="card"><div class="h2">Суммы</div><div class="stat"><span>Счёт ведётся с</span><b>${hcD?fmtD(hcD)+' '+fmtT(hcD):'начала работы'}</b></div><div class="stat"><span>Заработано</span><b>${Math.round(doneSum)} ₽</b></div><div class="stat"><span>Комиссия к оплате</span><b style="color:#ff8a8a">${Math.round(commSum)} ₽</b></div><div class="oline" style="color:#8b93a7"><span>Сброс после расчёта делает руководитель</span></div></div>`;
- $('drvOrders').innerHTML='<div class="h2">Мои заказы</div>'+(mine.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет активных заказов</div>')+'<div class="h2">История (последние 10)</div>'+(fin.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет выполненных заказов</div>');
+ $('drvOrders').innerHTML='<div class="h2">Мои заказы</div>'+(mine.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет активных заказов</div>');
+ $('drvHist').innerHTML='<div class="h2">История заказов (последние 10)</div>'+(fin.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет выполненных заказов</div>');
  }
  if(role==='disp'){
  if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button>':'';
@@ -1649,7 +1641,7 @@ function render(){
  if(d.pend)h+='<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+d.id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+d.id+'\')">✖ Отклонить</button></div>';
  h+='<div class="oline"><span>Документы: '+(hasDocs?'<b style="color:#7ee08a">загружены</b>':'<b style="color:#ff8a8a">не загружены</b>')+'</span></div>';
  h+='<div class="btnrow">'+(docs.passport?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'passport\')">🖼 Паспорт</button>':'')+(docs.license?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button>':'')+(hasDocs?'<button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button>':'')+'</div>';
- if(profile.chief)h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+(d.rate||13)+'%</button><button class="btn sm gray" onclick="resetDrv(\''+d.id+'\')">🔄 Сброс</button><button class="btn sm red" style="margin-left:auto" onclick="fireUser(\''+d.id+'\')">Отстранить</button></div>';
+ if(profile.chief)h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+(d.rate||13)+'%</button><button class="btn sm red" style="margin-left:auto" onclick="fireUser(\''+d.id+'\')">Отстранить</button></div>';
  h+='</div>';
  return h;
 }).join('')||'<div class="card" style="color:#8b93a7">Водителей пока нет</div>';
