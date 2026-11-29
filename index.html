@@ -103,9 +103,9 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Дата рождения</div>
  <input type="date" id="rBirth">
  <div id="rDocFields">
- <div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">📷 Фото паспорта (по желанию — руководитель может принять и без документов)</div>
+ <div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">📷 Фото паспорта (обязательно, стр. с фото — без него регистрация не пройдёт)</div>
  <input type="file" id="rPassp" accept="image/*">
- <div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">📷 Фото водительского удостоверения (по желанию — можно загрузить позже в «Настройках»)</div>
+ <div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">📷 Фото водительского удостоверения (обязательно — без него регистрация не пройдёт)</div>
  <input type="file" id="rLic" accept="image/*">
  <label class="chk"><input type="checkbox" id="rConsent"> Даю согласие на обработку моих персональных данных (ФИО, телефон, дата рождения, фото паспорта и водительского удостоверения) для проверки личности и допуска к перевозкам. Данные видит только руководитель службы и хранит их защищённо.</label>
  </div>
@@ -335,6 +335,7 @@ function attachUsers(){
  if(role==='disp'){usersDb.on('value',snap=>{USERS=snap.val()||{};if(curPanel==='requests')render();});return;}
  usersDb.child(uid).on('value',snap=>{
  const p=snap.val();if(!p)return;
+ profile=p;
  const st=p.status;
  if((st==='fired'||st==='rejected')&&curWait!=='blocked'){curWait='blocked';showWait('blocked');}
  if(curWait==='blocked'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
@@ -645,20 +646,18 @@ $('btnReg').onclick=async()=>{
  if(p1!==p2){$('authErr').textContent='Пароли не совпадают';return;}
  let docs=null;
  if(regRole==='drv'){
+ if(!$('rPassp').files[0]){$('authErr').textContent='Загрузите фото паспорта — без него регистрация не пройдёт';return;}
+ if(!$('rLic').files[0]){$('authErr').textContent='Загрузите фото водительского удостоверения — без него регистрация не пройдёт';return;}
  if(!$('rConsent').checked){$('authErr').textContent='Нужно согласие на обработку персональных данных';return;}
  }
  const btn=$('btnReg');btn.disabled=true;btn.textContent='Регистрируем…';
  if(regRole==='drv'){
- if($('rPassp').files[0]||$('rLic').files[0]){
  try{
  btn.textContent='Обрабатываем фото…';
- const dp=$('rPassp').files[0]?await shrinkImg($('rPassp').files[0]):null;
- const dl=$('rLic').files[0]?await shrinkImg($('rLic').files[0]):null;
- if(dp||dl)docs={};
- if(dp)docs.passport=dp;
- if(dl)docs.license=dl;
+ const dp=await shrinkImg($('rPassp').files[0]);
+ const dl=await shrinkImg($('rLic').files[0]);
+ docs={passport:dp,license:dl};
  }catch(e){btn.disabled=false;btn.textContent='Зарегистрироваться';$('authErr').textContent='Не удалось обработать фото — попробуйте ещё раз';return;}
- }
  btn.textContent='Регистрируем…';
  }
  auth.createUserWithEmailAndPassword(email,p1).then(cred=>{
@@ -913,7 +912,7 @@ function fillDrvSettings(){
  +(pd?'':'<button class="btn" id="sSave">Отправить на подтверждение</button>')
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
- +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div class="docwarn">⚠️ Фото паспорта и прав не загружены. Руководитель может принять вас и без документов, но загрузить фото рекомендуется</div>')
+ +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div class="docwarn">⚠️ Обязательно загрузите фото паспорта и водительского удостоверения</div>')
  +(p.docs&&p.docs.passport?'<div class="h2" style="margin:8px 0 2px">Паспорт — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото паспорта</div>')
  +'<input type="file" id="dPassp" accept="image/*">'
  +(p.docs&&p.docs.license?'<div class="h2" style="margin:8px 0 2px">Водительское удостоверение — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото водительского удостоверения</div>')
@@ -937,16 +936,18 @@ function fillDrvSettings(){
  const pf=$('dPassp').files[0],lf=$('dLic').files[0];
  if(!pf&&!lf)return alert('Выберите хотя бы один файл для загрузки');
  try{
- if(pf){$('dSave').textContent='Обрабатываем паспорт…';const dp=await shrinkImg(pf);await usersDb.child(uid+'/docs/passport').set(dp);}
- if(lf){$('dSave').textContent='Обрабатываем права…';const dl=await shrinkImg(lf);await usersDb.child(uid+'/docs/license').set(dl);}
+ let dp=null,dl=null;
+ if(pf){$('dSave').textContent='Обрабатываем паспорт…';dp=await shrinkImg(pf);await usersDb.child(uid+'/docs/passport').set(dp);}
+ if(lf){$('dSave').textContent='Обрабатываем права…';dl=await shrinkImg(lf);await usersDb.child(uid+'/docs/license').set(dl);}
  if(!(profile&&profile.consent))await usersDb.child(uid+'/consent').set({t:Date.now()});
+ try{if(!profile)profile={};if(!profile.docs)profile.docs={};if(pf&&dp)profile.docs.passport=dp;if(lf&&dl)profile.docs.license=dl;if(!profile.consent)profile.consent={t:Date.now()};}catch(e){}
  alert('Документы сохранены — руководитель уже видит их в своей базе');
  fillDrvSettings();
  }catch(e){alert('Не удалось сохранить: '+((e&&e.message)||'ошибка сети'));}
  $('dSave').textContent='Сохранить документы';
  };
  const cb=$('cBtn');
- if(cb)cb.onclick=()=>{usersDb.child(uid+'/consent').set({t:Date.now()}).then(()=>{alert('Согласие зафиксировано');fillDrvSettings();}).catch(()=>alert('Ошибка сети — попробуйте ещё раз'));};
+ if(cb)cb.onclick=()=>{usersDb.child(uid+'/consent').set({t:Date.now()}).then(()=>{try{if(!profile)profile={};profile.consent={t:Date.now()};}catch(e){}alert('Согласие зафиксировано');fillDrvSettings();}).catch(()=>alert('Ошибка сети — попробуйте ещё раз'));};
 }
 let etaPickId=null;
 function pickEta(id){etaPickId=(String(etaPickId)===String(id))?null:id;render();}
@@ -1610,7 +1611,7 @@ function render(){
  if(profile&&profile.chief)$('docAllRow').innerHTML=(S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button> ':'')+'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>';
  $('drvList').innerHTML=S.drivers.map(d=>{
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
- return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer;text-decoration:underline dotted #ffd54a" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
+ return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
  ${busy?`<div class="oline"><span>🚕 сейчас везёт: ${esc(busy.from)} → ${esc(busy.to)}</span></div>`:''}
  <div class="oline"><span>📞 ${d.phone?`<a class="link" href="tel:${d.phone}">${esc(d.phone)}</a>`:'—'}</span><span>🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
  ${d.birth?`<div class="oline"><span>📅 Дата рождения: ${bdFmt(d.birth)}</span></div>`:''}
@@ -1629,7 +1630,7 @@ function render(){
  const fired=showFired?Object.entries(USERS).filter(([id,u])=>u&&u.status==='fired'):[];
  $('firedList').innerHTML=showFired?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span>📞 ${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</span><span>🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm" onclick="expandDrv('${id}')">📄 История</button><button class="btn sm" style="margin-left:auto" onclick="hireUser('${id}')">Вернуть в работу</button></div>${expandedDrv===String(id)?drvHist({id:id}):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>';
  const pend=Object.entries(USERS).filter(([id,u])=>u&&u.status==='pending');
- $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>`<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((u.docs&&(u.docs.passport||u.docs.license))?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div><button class="btn sm" onclick="showDocPhotos('${id}')">🖼 Посмотреть документы</button>`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены — можно одобрить и без них, по вашему решению</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
+ $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>`<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((u.docs&&(u.docs.passport||u.docs.license))?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div><button class="btn sm" onclick="showDocPhotos('${id}')">🖼 Посмотреть документы</button>`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
  const act=S.orders.filter(o=>!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
  const done=S.orders.filter(o=>o.status==='done'||o.status==='dec').sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
  const dec=S.orders.filter(o=>o.status==='dec'&&new Date(o.created).toDateString()===new Date().toDateString());
