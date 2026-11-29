@@ -807,7 +807,9 @@ function approvePend(id){
  if(!profile||!profile.chief)return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d||!d.pend)return;
  const p=d.pend;
+ if(p.name)d.name=p.name;
  d.phone=p.phone||d.phone;d.car=p.car||d.car;d.carNum=p.carNum||d.carNum;d.pend=null;
+ try{if(USERS[id])usersDb.child(id).update({fio:d.name,phone:d.phone,car:d.car,carNum:d.carNum});}catch(e){}
  try{if(USERS[id])usersDb.child(id+'/events').push({t:Date.now(),act:'изменение данных подтверждено'});}catch(e){}
  save();
  alert('Изменения водителя подтверждены.');
@@ -932,12 +934,16 @@ function fillDrvSettings(){
  const pd=(d&&d.pend)||null;
  const p=profile||{};
  const hasDocs=!!(p.docs&&p.docs.passport&&p.docs.license);
+ const needData=!(d&&d.phone&&d.name);
  const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя</div>':'';
+ const hint=needData?'Заполните ваши данные — руководитель их подтвердит и добавит вас в работу':'Изменение данных — только через руководителя';
  $('drvSettings').innerHTML='<div class="card"><div class="h2">Мои данные</div>'
- +'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Изменение данных — только через руководителя</div>'+note
- +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'" disabled>'
- +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'" disabled>'
- +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'" disabled>'
+ +'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">'+hint+'</div>'+note
+ +'<input id="sName" placeholder="Фамилия Имя Отчество" value="'+esc(d&&d.name||'')+'"'+((pd||!needData)?' disabled':'')+'>'
+ +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'"'+((pd||!needData)?' disabled':'')+'>'
+ +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'"'+((pd||!needData)?' disabled':'')+'>'
+ +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'"'+((pd||!needData)?' disabled':'')+'>'
+ +(needData&&!pd?'<button class="btn" id="sSave">Отправить на подтверждение</button>':'')
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
  +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Документы пока не загружены — загрузите фото паспорта и водительского удостоверения</div>')
@@ -949,7 +955,18 @@ function fillDrvSettings(){
  +(p.consent?'<div class="docok" style="margin-top:8px">✅ Согласие на обработку данных подписано</div>':'<div class="docwarn" style="margin-top:8px">Требуется согласие на обработку персональных данных</div><button class="btn gray" id="cBtn">Подтвердить согласие</button>')
  +'</div>';
  lastPendKey=pd?JSON.stringify(pd):'';
-  const dc=$('dSave');
+  const sp=$('sSave');
+ if(sp)sp.onclick=()=>{
+ const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
+ if(dd.pend)return alert('Предыдущие изменения ещё на подтверждении');
+ const name=$('sName').value.trim(),phone=$('sPhone').value.trim(),car=$('sCar').value.trim(),carNum=$('sCarNum').value.trim().toUpperCase();
+ if(!name){alert('Укажите ФИО');return;}
+ if(!phone){alert('Укажите телефон');return;}
+ putPend({name:name,phone:phone,car:car,carNum:carNum,t:Date.now()});
+ alert('Данные отправлены руководителю на подтверждение');
+ setTimeout(fillDrvSettings,600);
+ };
+ const dc=$('dSave');
  if(dc)dc.onclick=async()=>{
  const pf=$('dPassp').files[0],lf=$('dLic').files[0];
  if(!pf&&!lf)return alert('Выберите хотя бы один файл для загрузки');
