@@ -1637,21 +1637,30 @@ function render(){
  if(role==='disp'){
  if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button>':'';
  $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
- $('docsBox').innerHTML=S.drivers.filter(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license)).map(d=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span></div><div class="btnrow">${USERS[d.id].docs.passport?`<button class="btn sm" onclick="showDocOne('${d.id}','passport')">🖼 Паспорт</button>`:''}${USERS[d.id].docs.license?`<button class="btn sm" onclick="showDocOne('${d.id}','license')">🖼 Права</button>`:''}<button class="btn sm gray" onclick="docsZipOne('${d.id}')">⬇ ZIP</button></div></div>`).join('')||'<div class="card" style="color:#8b93a7">Пока никто из водителей не загрузил документы</div>';
+ $('docsBox').innerHTML=S.drivers.map(d=>{
+ const u=USERS[d.id]||{};const docs=u.docs||{};
+ const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
+ const hasDocs=!!(docs.passport||docs.license);
+ let h='<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+d.id+'\')">👤 '+esc(d.name)+'</span><span class="pill '+(busy?'p-dec':(d.onShift?'p-acc':'p-new'))+'">'+(busy?'занят':(d.onShift?'на смене':'не на смене'))+'</span></div>';
+ h+='<div class="oline"><span>📞 '+(d.phone?'<a class="link" href="tel:'+d.phone+'">'+esc(d.phone)+'</a>':'—')+'</span><span>🚗 '+esc(d.car||'—')+(d.carNum?' №'+esc(d.carNum):'')+'</span></div>';
+ if(d.birth)h+='<div class="oline"><span>📅 Дата рождения: '+bdFmt(d.birth)+'</span></div>';
+ h+='<div class="oline"><span>💵 Ставка: <b>'+(d.rate||13)+'%</b></span></div>';
+ if(d.manual)h+='<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную</span></div>';
+ if(d.pend)h+='<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+d.id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+d.id+'\')">✖ Отклонить</button></div>';
+ h+='<div class="oline"><span>Документы: '+(hasDocs?'<b style="color:#7ee08a">загружены</b>':'<b style="color:#ff8a8a">не загружены</b>')+'</span></div>';
+ h+='<div class="btnrow">'+(docs.passport?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'passport\')">🖼 Паспорт</button>':'')+(docs.license?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button>':'')+(hasDocs?'<button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button>':'')+'</div>';
+ if(profile.chief)h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+(d.rate||13)+'%</button><button class="btn sm gray" onclick="resetDrv(\''+d.id+'\')">🔄 Сброс</button><button class="btn sm red" style="margin-left:auto" onclick="fireUser(\''+d.id+'\')">Отстранить</button></div>';
+ h+='</div>';
+ return h;
+}).join('')||'<div class="card" style="color:#8b93a7">Водителей пока нет</div>';
  $('drvList').innerHTML=S.drivers.map(d=>{
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
- return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)} ${d.carNum?'№'+esc(d.carNum):''}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
+ return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
  ${busy?`<div class="oline"><span>🚕 сейчас везёт: ${esc(busy.from)} → ${esc(busy.to)}</span></div>`:''}
  <div class="oline"><span>📞 ${d.phone?`<a class="link" href="tel:${d.phone}">${esc(d.phone)}</a>`:'—'}</span><span>🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
- ${d.birth?`<div class="oline"><span>📅 Дата рождения: ${bdFmt(d.birth)}</span></div>`:''}
- ${d.pend?`<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. ${esc(d.pend.phone||'—')} · машина ${esc(d.pend.car||'—')} ${esc(d.pend.carNum||'')}</div><div class="btnrow"><button class="btn sm green" onclick="approvePend('${d.id}')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend('${d.id}')">✖ Отклонить</button></div>`:''}
- ${d.manual?`<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную</span></div>`:''}
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
  <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'🟢 Снять со смены':'⚪ Поставить на смену'}</button>
  <button class="btn sm" onclick="expandDrv('${d.id}')">📄 История</button>
- ${profile.chief?`<button class="btn sm" onclick="setRate('${d.id}')">💵 ${(d.rate||13)}%</button>`:''}
- ${profile.chief?`<button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button>`:''}
- ${profile.chief?`<button class="btn sm red" style="margin-left:auto" onclick="fireUser('${d.id}')">Отстранить</button>`:''}
  </div>
  ${expandedDrv===String(d.id)?drvHist(d):''}</div>`;}).join('');
  const showFired=!!(profile&&profile.chief);
