@@ -934,16 +934,15 @@ function fillDrvSettings(){
  const pd=(d&&d.pend)||null;
  const p=profile||{};
  const hasDocs=!!(p.docs&&p.docs.passport&&p.docs.license);
- const needData=!(d&&d.phone&&d.name);
- const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя</div>':'';
- const hint=needData?'Заполните ваши данные — руководитель их подтвердит и добавит вас в работу':'Изменение данных — только через руководителя';
+ const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя — дождитесь решения, потом можно править снова</div>':'';
+ const hint='Измените нужное и нажмите «Отправить на подтверждение» — руководитель увидит заявку';
  $('drvSettings').innerHTML='<div class="card"><div class="h2">Мои данные</div>'
  +'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">'+hint+'</div>'+note
- +'<input id="sName" placeholder="Фамилия Имя Отчество" value="'+esc(d&&d.name||'')+'"'+((pd||!needData)?' disabled':'')+'>'
- +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'"'+((pd||!needData)?' disabled':'')+'>'
- +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'"'+((pd||!needData)?' disabled':'')+'>'
- +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'"'+((pd||!needData)?' disabled':'')+'>'
- +(needData&&!pd?'<button class="btn" id="sSave">Отправить на подтверждение</button>':'')
+ +'<input id="sName" placeholder="Фамилия Имя Отчество" value="'+esc(d&&d.name||'')+'"'+(pd?' disabled':'')+'>'
+ +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'"'+(pd?' disabled':'')+'>'
+ +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'"'+(pd?' disabled':'')+'>'
+ +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'"'+(pd?' disabled':'')+'>'
+ +(pd?'':'<button class="btn" id="sSave">Отправить на подтверждение</button>')
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
  +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Документы пока не загружены — загрузите фото паспорта и водительского удостоверения</div>')
