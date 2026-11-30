@@ -809,8 +809,8 @@ function approvePend(id){
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d||!d.pend)return;
  const p=d.pend;
  if(p.name)d.name=p.name;
- d.phone=p.phone||d.phone;d.car=p.car||d.car;d.carNum=p.carNum||d.carNum;d.pend=null;
- try{if(USERS[id])usersDb.child(id).update({fio:d.name,phone:d.phone,car:d.car,carNum:d.carNum});}catch(e){}
+ d.phone=p.phone||d.phone;d.car=p.car||d.car;d.carNum=p.carNum||d.carNum;if(p.birth)d.birth=p.birth;d.pend=null;
+ try{if(USERS[id])usersDb.child(id).update({fio:d.name,phone:d.phone,car:d.car,carNum:d.carNum,birth:d.birth});}catch(e){}
  try{if(USERS[id])usersDb.child(id+'/events').push({t:Date.now(),act:'изменение данных подтверждено'});}catch(e){}
  save();
  alert('Изменения водителя подтверждены.');
@@ -943,6 +943,8 @@ function fillDrvSettings(){
  +'<input id="sPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d&&d.phone||'')+'"'+(pd?' disabled':'')+'>'
  +'<input id="sCar" placeholder="Машина (например: серый Шевроле Авео)" value="'+esc(d&&d.car||'')+'"'+(pd?' disabled':'')+'>'
  +'<input id="sCarNum" placeholder="Номер машины (с буквами)" autocapitalize="characters" value="'+esc(d&&d.carNum||'')+'"'+(pd?' disabled':'')+'>'
+ +'<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Дата рождения</div>'
+ +'<input id="sBirth" type="date" value="'+esc(d&&d.birth||'')+'"'+(pd?' disabled':'')+'>'
  +(pd?'':'<button class="btn" id="sSave">Отправить на подтверждение</button>')
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
@@ -959,10 +961,11 @@ function fillDrvSettings(){
  if(sp)sp.onclick=()=>{
  const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
  if(dd.pend)return alert('Предыдущие изменения ещё на подтверждении');
- const name=$('sName').value.trim(),phone=$('sPhone').value.trim(),car=$('sCar').value.trim(),carNum=$('sCarNum').value.trim().toUpperCase();
+ const name=$('sName').value.trim(),phone=$('sPhone').value.trim(),car=$('sCar').value.trim(),carNum=$('sCarNum').value.trim().toUpperCase(),birth=$('sBirth')?$('sBirth').value:'';
  if(!name){alert('Укажите ФИО');return;}
  if(!phone){alert('Укажите телефон');return;}
- putPend({name:name,phone:phone,car:car,carNum:carNum,t:Date.now()});
+ if(!birth){alert('Укажите дату рождения');return;}
+ putPend({name:name,phone:phone,car:car,carNum:carNum,birth:birth,t:Date.now()});
  alert('Данные отправлены руководителю на подтверждение');
  setTimeout(fillDrvSettings,600);
  };
