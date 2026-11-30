@@ -226,6 +226,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
+const APP_V=51;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -934,8 +935,8 @@ function fillDrvSettings(){
  const pd=(d&&d.pend)||null;
  const p=profile||{};
  const hasDocs=!!(p.docs&&p.docs.passport&&p.docs.license);
- const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя — дождитесь решения, потом можно править снова</div>':'';
- const hint='Измените нужное и нажмите «Отправить на подтверждение» — руководитель увидит заявку';
+ const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя — ждём его решения</div>':'';
+ const hint=pd?'Данные можно будет изменить после решения руководителя':'Если что-то изменилось (ФИО, телефон, машина) — впишите новое и отправьте на подтверждение';
  $('drvSettings').innerHTML='<div class="card"><div class="h2">Мои данные</div>'
  +'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">'+hint+'</div>'+note
  +'<input id="sName" placeholder="Фамилия Имя Отчество" value="'+esc(d&&d.name||'')+'"'+(pd?' disabled':'')+'>'
@@ -1717,6 +1718,23 @@ function render(){
 }
 
 if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
+let verBusy=false;
+function checkVer(){
+ if(verBusy||!navigator.onLine)return;
+ fetch('ver.json?nocache='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{
+  if(!j||!(+j.v>APP_V))return;
+  verBusy=true;
+  if(document.getElementById('verbar'))return;
+  const b=document.createElement('div');
+  b.id='verbar';
+  b.style.cssText='position:fixed;left:10px;right:10px;bottom:14px;z-index:9999;background:#ffd54a;color:#111;padding:10px 12px;border-radius:12px;font-weight:700;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.45)';
+  b.innerHTML='<div style="flex:1">🆕 Вышло обновление приложения</div><button id="verBtn" style="padding:9px 16px;border:none;border-radius:10px;background:#1a2140;color:#fff;font-weight:700">Обновить</button>';
+  document.body.appendChild(b);
+  document.getElementById('verBtn').onclick=()=>location.replace(location.pathname+'?v='+j.v);
+ }).catch(()=>{});
+}
+checkVer();
+setInterval(checkVer,5*60*1000);
 </script>
 <div id="ovlBox" class="ovl hidden"></div>
 </body>
