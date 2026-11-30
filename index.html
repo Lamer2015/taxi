@@ -1716,6 +1716,8 @@ function render(){
  $('btnHistDel').classList.toggle('hidden',!(profile&&profile.chief));
  }
 }
+
+if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
 </script>
 <div id="ovlBox" class="ovl hidden"></div>
 </body>
