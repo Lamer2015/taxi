@@ -266,7 +266,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=97;
+const APP_V=98;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2100,6 +2100,7 @@ function initEdMap(){
   try{
    edMap=L.map('edMap').setView([53.2303,50.0603],14);
    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(edMap);
+   edLayer=L.layerGroup().addTo(edMap);
    edMap.on('zoomend',()=>renderEdPts());
    edMap.on('click',e=>{
     if(!edAddMode)return;
@@ -2120,7 +2121,7 @@ function initEdMap(){
  renderEdPts();
 }
 function renderEdPts(){
- if(!edMap)return;
+ if(!edMap||!edLayer)return;
  try{
  const zoomed=edMap.getZoom()>=15;
  const ov=(S&&S.geo)||{};
