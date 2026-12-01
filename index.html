@@ -14,6 +14,7 @@ body{background:#12141a;color:#eee;min-height:100vh}
 h1{font-size:28px;text-align:center;margin:24px 0 4px;color:#ffd54a}
 .sub{text-align:center;color:#8b93a7;margin-bottom:24px}
 .card{background:#1c2029;border-radius:14px;padding:16px;margin-bottom:14px;box-shadow:0 2px 10px rgba(0,0,0,.35)}
+.panel{overflow-x:hidden;max-width:100%}
 .tabs{display:flex;gap:8px;margin-bottom:14px}
 .tabs button{flex:1;padding:12px;border:0;border-radius:10px;background:#232838;color:#9aa3b5;font-size:16px;font-weight:600;cursor:pointer}
 .tabs button.on{background:#ffd54a;color:#1a1a1a}
@@ -200,7 +201,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
   <button class="btn sm gray" onclick="resetGeo()">↩ Сбросить все правки</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
- <div id="edMap" style="height:64vh;border-radius:14px;overflow:hidden"></div>
+ <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
  <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
  </div>
  <div id="setSubReq" class="hidden">
@@ -263,7 +264,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=88;
+const APP_V=89;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
