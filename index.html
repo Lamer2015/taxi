@@ -263,7 +263,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=86;
+const APP_V=87;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2074,27 +2074,34 @@ function startAddPt(){
 }
 function initEdMap(){
  if(!isChief())return;
+ const el=document.getElementById('edMap');
+ if(!el){return;}
  if(!edMap){
-  edMap=L.map('edMap').setView([53.2303,50.0603],14);
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(edMap);
-  edMap.on('zoomend',()=>renderEdPts());
-  edMap.on('click',e=>{
-   if(!edAddMode)return;
-   edAddMode=false;
-   S.geo=S.geo||{};
-   S.geo['_new']={c:[+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)],isNew:true};
-   renderEdPts();
-   window.__edKey='_new';
-   openEdPt('_new');
-  });
+  try{
+   edMap=L.map('edMap').setView([53.2303,50.0603],14);
+   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(edMap);
+   edMap.on('zoomend',()=>renderEdPts());
+   edMap.on('click',e=>{
+    if(!edAddMode)return;
+    edAddMode=false;
+    S.geo=S.geo||{};
+    S.geo['_new']={c:[+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)],isNew:true};
+    renderEdPts();
+    window.__edKey='_new';
+    openEdPt('_new');
+   });
+  }catch(e){
+   edMap=null;edInfo('⚠ Карта не запустилась: '+e.message);
+   return;
+  }
  }
- setTimeout(()=>edMap.invalidateSize(),50);
+ setTimeout(()=>{if(edMap)edMap.invalidateSize();},60);
+ setTimeout(()=>{if(edMap)edMap.invalidateSize();},700);
  renderEdPts();
 }
 function renderEdPts(){
  if(!edMap)return;
- if(edLayer)edMap.removeLayer(edLayer);
- edLayer=L.layerGroup().addTo(edMap);
+ try{
  const zoomed=edMap.getZoom()>=15;
  const ov=(S&&S.geo)||{};
  Object.keys(GEOX).forEach(k=>{
@@ -2114,6 +2121,7 @@ function renderEdPts(){
   });
   edLayer.addLayer(m);
  });
+ }catch(e){edInfo('⚠ Ошибка точек: '+e.message);}
 }
 function openEdPt(k){
  const v=(S&&S.geo&&S.geo[k])||{};
