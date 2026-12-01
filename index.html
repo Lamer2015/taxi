@@ -196,6 +196,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div class="h2">🗺 Редактор точек карты</div>
  <div style="color:#8b93a7;font-size:13px;margin:4px 0 8px">Перетаскивай точку на нужное место — она сразу сохранится для всех. Пункты, отмеченные ✏️, уже двигали.</div>
  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+  <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm gray" onclick="resetGeo()">↩ Сбросить все правки</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
@@ -262,7 +263,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=80;
+const APP_V=81;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1820,6 +1821,7 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
    <button id="edPtSave" class="btn sm" style="flex:1">💾 Сохранить</button>
    <button id="edPtCancel" class="btn sm gray" style="flex:1">Отмена</button>
   </div>
+  <button id="edPtDel" class="btn sm red" style="width:100%;margin-top:8px" onclick="delEdPt()">🗑 Удалить точку</button>
  </div>
 </div>
 <div id="ovlBox" class="ovl hidden"></div>
@@ -2019,7 +2021,7 @@ let GEOX=null;
 function geoApply(){
  GEOX=Object.assign({},GEO);
  const ov=(S&&S.geo)||{};
- for(const k in ov){const v=ov[k];if(!v)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
+ for(const k in ov){const v=ov[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
   if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
 }
 function mapName(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.name?v.name:k;}
@@ -2031,7 +2033,7 @@ function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
- Object.keys(GEO).filter(k=>(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(m).bindPopup(mapName(k)+(mapAddr(k)?'<br><span style=\'color:#8b93a7\'>'+mapAddr(k)+'</span>':''));});
+ Object.keys(GEO).filter(k=>!(S&&S.geo&&S.geo[k]&&S.geo[k].del)&&(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(m).bindPopup(mapName(k)+(mapAddr(k)?'<br><span style=\'color:#8b93a7\'>'+mapAddr(k)+'</span>':''));});
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
 }
@@ -2041,14 +2043,28 @@ function toggleStreets(){
  document.querySelectorAll('.streetTgl').forEach(b=>b.textContent='🛣 Улицы: '+(showStreets?'вкл':'выкл'));
  render();
 }
-let edMap=null,edLayer=null;
+let edMap=null,edLayer=null,edAddMode=false;
 function edInfo(t){const e=document.getElementById('edMapInfo');if(e)e.textContent=t;}
+function startAddPt(){
+ if(!edMap)return;
+ edAddMode=true;
+ edInfo('👆 Кликни на карте место новой точки');
+}
 function initEdMap(){
  if(!profile||!profile.chief)return;
  if(!edMap){
   edMap=L.map('edMap').setView([53.2303,50.0603],14);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(edMap);
   edMap.on('zoomend',()=>renderEdPts());
+  edMap.on('click',e=>{
+   if(!edAddMode)return;
+   edAddMode=false;
+   S.geo=S.geo||{};
+   S.geo['_new']={c:[+e.latlng.lat.toFixed(6),+e.latlng.lng.toFixed(6)],isNew:true};
+   renderEdPts();
+   window.__edKey='_new';
+   openEdPt('_new');
+  });
  }
  setTimeout(()=>edMap.invalidateSize(),50);
  renderEdPts();
@@ -2060,11 +2076,12 @@ function renderEdPts(){
  const zoomed=edMap.getZoom()>=15;
  const ov=(S&&S.geo)||{};
  Object.keys(GEOX).forEach(k=>{
+  if(S&&S.geo&&S.geo[k]&&S.geo[k].del)return;
   const c=GEOX[k];
   const nm=mapName(k);
   const m=L.marker(c,{draggable:true});
   m.bindTooltip((zoomed?nm+' ':'')+(ov[k]?'✏️':''),{permanent:zoomed,direction:'right',offset:[8,0]});
-  m.on('click',()=>openEdPt(k));
+  m.on('click',()=>{window.__edKey=k;openEdPt(k);});
   m.on('dragend',()=>{
    const ll=m.getLatLng();
    S.geo=S.geo||{};S.geo[k]=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];
@@ -2078,7 +2095,9 @@ function renderEdPts(){
 }
 function openEdPt(k){
  const v=(S&&S.geo&&S.geo[k])||{};
- $('edPtTitle').textContent='✏️ Точка: '+k;
+ $('edPtTitle').textContent=(k==='_new')?'➕ Новая точка':'✏️ Точка: '+k;
+ const _del=document.getElementById('edPtDel');
+ if(_del)_del.classList.toggle('hidden',k==='_new');
  $('edName').value=(v.name||'');
  $('edAddr').value=(v.addr||'');
  $('edAlias').value=(Array.isArray(v.al)?v.al.join(', '):'');
@@ -2089,15 +2108,39 @@ function openEdPt(k){
   S.geo=S.geo||{};
   const prev=(!Array.isArray(S.geo[k])&&S.geo[k])||{};
   const c=Array.isArray(S.geo[k])?S.geo[k]:(prev.c||GEOX[k]);
+  if(!name){alert('Впишите название точки');return;}
   const obj={c:c};
-  if(name)obj.name=name;if(addr)obj.addr=addr;if(al.length)obj.al=al;
-  if(!name&&!addr&&!al.length)obj.name=k;
-  S.geo[k]=obj;save();geoApply();renderEdPts();
+  if(addr)obj.addr=addr;if(al.length)obj.al=al;
+  if(k==='_new'){
+   let key=normPt(name);
+   if(!key){alert('Название должно содержать буквы или цифры');return;}
+   if(GEOX[key]&&key!=='_new')key=key+'_2';
+   obj.name=name;
+   S.geo[key]=obj;delete S.geo._new;
+  }else{
+   if(name!==k)obj.name=name;
+   S.geo[k]=obj;
+  }
+  save();geoApply();renderEdPts();
   $('edModal').classList.add('hidden');
   edInfo('✅ «'+mapName(k)+'» сохранено');
  };
- $('edPtCancel').onclick=()=>{$('edModal').classList.add('hidden');};
+ $('edPtCancel').onclick=()=>{
+  $('edModal').classList.add('hidden');
+  if(S&&S.geo&&S.geo._new){delete S.geo._new;save();geoApply();renderEdPts();}
+ };
  $('edModal').classList.remove('hidden');
+}
+function delEdPt(){
+ const k=(S&&S.geo&&S.geo._new)?'_new':(window.__edKey||null);
+ if(!k)return;
+ if(!confirm('Удалить точку «'+mapName(k)+'» из карты и поиска?'))return;
+ S.geo=S.geo||{};
+ if(k==='_new'){delete S.geo._new;}
+ else{const old=(typeof S.geo[k]==='object'&&S.geo[k]&&!Array.isArray(S.geo[k]))?S.geo[k]:{c:S.geo[k]||GEOX[k]};S.geo[k]=Object.assign({},old,{del:true});}
+ save();geoApply();renderEdPts();
+ $('edModal').classList.add('hidden');
+ edInfo('🗑 Точка удалена');
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
