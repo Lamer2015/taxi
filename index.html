@@ -263,7 +263,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=84;
+const APP_V=86;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -508,7 +508,7 @@ function showPanel(p){
  $('p-driver').classList.toggle('hidden',role!=='drv');
  if(role==='drv')$('drvTabs').classList.remove('hidden');
  document.querySelectorAll('#mainTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===p));
- const _mt=$('setTabs').querySelector('[data-s=map]');if(_mt)_mt.classList.toggle('hidden',!(profile&&profile.chief));
+ const _mt=$('setTabs').querySelector('[data-s=map]');if(_mt)_mt.classList.toggle('hidden',!isChief());
  render();
 }
 document.querySelectorAll('#mainTabs button').forEach(b=>b.onclick=()=>{showPanel(b.dataset.t);if(b.dataset.t==='map')setTimeout(()=>initTownMap('fullMap'),120);});
@@ -2037,6 +2037,8 @@ function closeRouteMap(){
  if(rMap){rMap.remove();rMap=null;}
  rSteps=[];rIdx=0;rPos=null;rDest=null;rBuiltFrom=null;
 }
+const CHIEF_UID='G6rkaawZe2gVKpAIF8ANkx16hnp1';
+function isChief(){return role==='disp'&&(!!(profile&&profile.chief)||uid===CHIEF_UID);}
 let GEOX=null;
 function geoApply(){
  GEOX=Object.assign({},GEO);
@@ -2071,7 +2073,7 @@ function startAddPt(){
  edInfo('👆 Кликни на карте место новой точки');
 }
 function initEdMap(){
- if(!profile||!profile.chief)return;
+ if(!isChief())return;
  if(!edMap){
   edMap=L.map('edMap').setView([53.2303,50.0603],14);
   L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(edMap);
