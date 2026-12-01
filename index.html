@@ -262,7 +262,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=78;
+const APP_V=80;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -291,7 +291,7 @@ function startRestPoll(){
   const d=v||{};
   S.orders=Object.values(d.orders||{});
   if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}
-  norm();render();syncNotifs();
+  restGet('taxi_rozh/geo').then(g=>{S.geo=g||{};norm();render();syncNotifs();}).catch(()=>{norm();render();syncNotifs();});
   }).catch(()=>{});
   return;
   }
@@ -1746,7 +1746,8 @@ function render(){
  +row2+'</div>';
  }).join('')||'<div class="card" style="color:#8b93a7">Сейчас никто не на линии</div>';
  $('activeList').innerHTML=act.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">Нет активных заказов</div>';
- $('histList').innerHTML=done.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">История пуста</div>';
+ $('histList').innerHTML=done.map(o=>orderCard(o,false)).join('')
+ +(done.length?'':(profile&&profile.chief?`<div class="card" style="color:#8b93a7">История пуста</div><div class="card" style="color:#8b93a7;font-size:12px">⚙ Диагностика: всего заказов в системе: ${S.orders.length} · статусы: ${S.orders.map(o=>o.status).join(', ')||'—'} · последний: ${S.orders.length?esc(S.orders[S.orders.length-1].from||'')+' → '+esc(S.orders[S.orders.length-1].to||'')+' ('+S.orders[S.orders.length-1].status+', '+new Date(S.orders[S.orders.length-1].created).toLocaleString()+')':'—'}</div>`:'<div class="card" style="color:#8b93a7">История пуста</div>'));;
  fillOrderDrvSel();
  const _d=new Date();_d.setHours(0,0,0,0);const _day0=_d.getTime();
  const _m=new Date();_m.setDate(1);_m.setHours(0,0,0,0);const _mon0=_m.getTime();
@@ -1799,17 +1800,28 @@ setInterval(checkVer,5*60*1000);
 const VER_LIST=[71,72,73,74];
 function verRollFill(){
  const el=document.getElementById('verRoll');
- if(!el||!(profile&&profile.chief))return;
- const prefV=(+localStorage.getItem('tvPrefV')||0);
- el.innerHTML='<div style="color:#cfd4e0;margin:6px 0">📦 Откат версии (для руководителя):</div>'
-  +(prefV&&prefV!==APP_V?`<div style="color:#ffd54a;font-size:12px;margin-bottom:4px">Сейчас закреплена: v${prefV}</div>`:'')
-  +VER_LIST.slice().reverse().map(v=>`<a class="btn sm" style="margin:0 6px 6px 0;display:inline-block" href="versions/index_v${v}.html">v${v}</a>`).join('')
-  +(prefV?`<button class="btn sm gray" onclick="localStorage.removeItem('tvPrefV');alert('Выбор версии снят — приложение снова будет открываться на последней версии')">Отменить откат</button>`:'');
+ if(!el)return;
+ el.innerHTML='';
 }
 verRollFill();const _vrOld=render;render=function(){_vrOld();verRollFill();};
 const SUPPORT_TEL='';
 if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElementById(id);if(b){b.href='tel:'+SUPPORT_TEL;b.classList.remove('hidden');}});}
 </script>
+<div id="edModal" class="ovl hidden">
+ <div style="background:#1b2237;border:1px solid #2c3859;border-radius:16px;padding:16px;max-width:420px;width:92vw;max-height:86vh;overflow:auto">
+  <div class="h2" id="edPtTitle">✏️ Точка</div>
+  <label style="display:block;color:#cfd4e0;font-size:13px;margin:8px 0 4px">Название (как видно на карте и в заказе)</label>
+  <input id="edName" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff">
+  <label style="display:block;color:#cfd4e0;font-size:13px;margin:8px 0 4px">Адрес (улица, дом — для памяти)</label>
+  <input id="edAddr" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff">
+  <label style="display:block;color:#cfd4e0;font-size:13px;margin:8px 0 4px">Доп. названия через запятую (по ним тоже ищется точка)</label>
+  <input id="edAlias" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff" placeholder="советская 2, усов">
+  <div style="display:flex;gap:8px;margin-top:12px">
+   <button id="edPtSave" class="btn sm" style="flex:1">💾 Сохранить</button>
+   <button id="edPtCancel" class="btn sm gray" style="flex:1">Отмена</button>
+  </div>
+ </div>
+</div>
 <div id="ovlBox" class="ovl hidden"></div>
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
@@ -2004,7 +2016,14 @@ function closeRouteMap(){
  const _md=document.getElementById('mapDiv');if(_md)_md.style.transform='';
 }
 let GEOX=null;
-function geoApply(){GEOX=Object.assign({},GEO);const ov=(S&&S.geo)||{};for(const k in ov)if(ov[k])GEOX[k]=ov[k];}
+function geoApply(){
+ GEOX=Object.assign({},GEO);
+ const ov=(S&&S.geo)||{};
+ for(const k in ov){const v=ov[k];if(!v)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
+  if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
+}
+function mapName(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.name?v.name:k;}
+function mapAddr(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.addr?v.addr:'';}
 let townMaps={};
 let showStreets=false;
 const GEO_HIDDEN=new Set(["усов","мясоед","центр","совецкая","чёртик","почта фокина","комсомол 17"]);const GEO_STREETS=new Set(["40лет","гвардей","заводс","западн","колхозн","крестьян","крестьянская","ленинград","лермонт","лесная","луговая","молодежная","молодёж","московс","московская","н.раб","новораб","овражн","пацаева","песочн","пионерс","полевая","пушкин","пушкина","родников","садовая","советс","совецкая","совхозн","фабрич","фабричн","фрунз","фрунзе","хлебная","централ","чехов","шоссей","юбилейн","победы","фокина","центр"]);
@@ -2012,7 +2031,7 @@ function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
- Object.keys(GEOX).filter(k=>(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(m).bindPopup(k);});
+ Object.keys(GEO).filter(k=>(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(m).bindPopup(mapName(k)+(mapAddr(k)?'<br><span style=\'color:#8b93a7\'>'+mapAddr(k)+'</span>':''));});
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
 }
@@ -2042,8 +2061,10 @@ function renderEdPts(){
  const ov=(S&&S.geo)||{};
  Object.keys(GEOX).forEach(k=>{
   const c=GEOX[k];
+  const nm=mapName(k);
   const m=L.marker(c,{draggable:true});
-  m.bindTooltip((zoomed?k+' ':'')+(ov[k]?'✏️':''),{permanent:zoomed,direction:'right',offset:[8,0]});
+  m.bindTooltip((zoomed?nm+' ':'')+(ov[k]?'✏️':''),{permanent:zoomed,direction:'right',offset:[8,0]});
+  m.on('click',()=>openEdPt(k));
   m.on('dragend',()=>{
    const ll=m.getLatLng();
    S.geo=S.geo||{};S.geo[k]=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];
@@ -2054,6 +2075,29 @@ function renderEdPts(){
   });
   edLayer.addLayer(m);
  });
+}
+function openEdPt(k){
+ const v=(S&&S.geo&&S.geo[k])||{};
+ $('edPtTitle').textContent='✏️ Точка: '+k;
+ $('edName').value=(v.name||'');
+ $('edAddr').value=(v.addr||'');
+ $('edAlias').value=(Array.isArray(v.al)?v.al.join(', '):'');
+ $('edPtSave').onclick=()=>{
+  const name=$('edName').value.trim();
+  const addr=$('edAddr').value.trim();
+  const al=$('edAlias').value.split(/[,;]+/).map(x=>x.trim()).filter(x=>x);
+  S.geo=S.geo||{};
+  const prev=(!Array.isArray(S.geo[k])&&S.geo[k])||{};
+  const c=Array.isArray(S.geo[k])?S.geo[k]:(prev.c||GEOX[k]);
+  const obj={c:c};
+  if(name)obj.name=name;if(addr)obj.addr=addr;if(al.length)obj.al=al;
+  if(!name&&!addr&&!al.length)obj.name=k;
+  S.geo[k]=obj;save();geoApply();renderEdPts();
+  $('edModal').classList.add('hidden');
+  edInfo('✅ «'+mapName(k)+'» сохранено');
+ };
+ $('edPtCancel').onclick=()=>{$('edModal').classList.add('hidden');};
+ $('edModal').classList.remove('hidden');
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
