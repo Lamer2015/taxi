@@ -234,7 +234,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  </div>
 
  <div id="p-map" class="panel hidden">
- <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray streetTgl" onclick="toggleStreets()">🛣 Улицы: выкл</button></div></div>
+ <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button></div></div>
  <div id="fullMap" style="height:62vh;border-radius:14px;overflow:hidden"></div>
  <div id="fullMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div>
  </div>
@@ -245,7 +245,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <button data-t="drvm">Карта</button>
  </div>
  <div id="p-driver" class="panel hidden">
- <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray streetTgl" onclick="toggleStreets()">🛣 Улицы: выкл</button></div></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
+ <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button></div></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
  <div id="drvInfo"></div>
  <div id="drvOrders"></div>
  <div id="drvSettingsBox" class="hidden"><div class="tabs" id="drvSetTabs" style="margin-bottom:10px">
@@ -263,7 +263,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=87;
+const APP_V=88;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2059,12 +2059,7 @@ function initTownMap(elId){
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
 }
-function toggleStreets(){
- showStreets=!showStreets;
- Object.keys(townMaps).forEach(k=>{try{townMaps[k].remove();}catch(e){}delete townMaps[k];});
- document.querySelectorAll('.streetTgl').forEach(b=>b.textContent='🛣 Улицы: '+(showStreets?'вкл':'выкл'));
- render();
-}
+
 let edMap=null,edLayer=null,edAddMode=false;
 function edInfo(t){const e=document.getElementById('edMapInfo');if(e)e.textContent=t;}
 function startAddPt(){
