@@ -251,7 +251,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=68;
+const APP_V=69;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1786,6 +1786,7 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
 #mapDiv{height:48vh;width:100%}
 @media(max-width:700px){#mapModal{padding:0;align-items:stretch}.map-box{max-width:100%;width:100%;height:100%;border-radius:0;box-shadow:none}#mapDiv{height:calc(100vh - 208px)}}
 #mapInfo{padding:8px 14px;color:#cfd4e0;font-size:13px}
+.ltTiles{filter:brightness(1.07) saturate(.8) contrast(.96) sepia(.06)}
 </style>
 <div id="mapModal" class="hidden"><div class="map-box"><div class="map-head"><span id="mapTitle">🗺 Маршрут</span><button onclick="navCenterMe()">📍</button><button onclick="closeRouteMap()">✕</button></div><div id="mapEta"></div><div id="mapStep"></div><div id="mapNext"></div><div id="mapDiv"></div><div id="mapInfo"></div></div></div>
 <script>
@@ -1924,7 +1925,7 @@ function openRouteMap(id){
  const $etaEl=document.getElementById('mapEta');if($etaEl)$etaEl.textContent='';
  const $nxt=document.getElementById('mapNext');if($nxt)$nxt.textContent='';
  rPrev=null;rHeadDeg=null;rUserDragged=0;
- if(!rMap){rMap=L.map('mapDiv',{zoomControl:true});L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;});}
+ if(!rMap){rMap=L.map('mapDiv',{zoomControl:true});L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;});}
  setTimeout(()=>rMap.invalidateSize(),150);
  rMap.setView([53.2303,50.0603],13);
  const target=findPt(destName);
@@ -1958,7 +1959,7 @@ let townMaps={};
 function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
- L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'}).addTo(m);
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
  Object.keys(GEO).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEO[k],{icon:ic}).addTo(m).bindPopup(k);});
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
