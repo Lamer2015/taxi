@@ -266,7 +266,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=99;
+const APP_V=100;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -339,7 +339,7 @@ function save(){
   S.orders.forEach(o=>{if(String(o.drvId)===String(uid))putOrderCopy(o);});
   render();return;
  }
- const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders,S.drivers)};
+ const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders,S.drivers),geo:S.geo||null};
  if(useRest){restPut('taxi_rozh',raw).catch(()=>{});}else{rootDb.set(raw).catch(()=>{});}
  render();
 }
