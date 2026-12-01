@@ -264,7 +264,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=90;
+const APP_V=91;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1045,7 +1045,7 @@ function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id
  if(other.length){alert('У вас есть незакрытый заказ — сначала завершите его');return;}
  o.accT=Date.now();o.eta=etaM||null;}
  if(st==='way')o.wayT=Date.now();
- if(st==='done'){o.doneT=Date.now();if(o.onSiteT){o.waitMin=Math.max(0,Math.ceil((o.doneT-o.onSiteT)/60000));o.waitFee=Math.max(0,(o.waitMin-WAIT_FREE_MIN))*WAIT_RATE;}}
+ if(st==='done')o.doneT=Date.now();
  o.statusT=Date.now();o.status=st;save();beep();}
 function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  o.onSite=true;o.onSiteT=Date.now();o.statusT=Date.now();save();beep();}
@@ -1054,9 +1054,9 @@ function checkSite(id,lat,lon){const o=S.orders.find(x=>String(x.id)===String(id
  const b=findPt(o.to);if(!b)return;const d=distM([lat,lon],b);if(d<150)markOnSite(id);}
 function siteAutoCheck(){
  if(role!=='drv')return;
- const w=S.orders.find(o=>o.status==='way'&&String(o.drvId)===String(uid)&&!o.onSite);
+ const w=S.orders.find(o=>o.status==='acc'&&String(o.drvId)===String(uid)&&!o.onSite);
  if(!w)return;
- const b=findPt(w.to);if(!b)return;
+ const b=findPt(w.from);if(!b)return;
  if(rPos){checkSite(w.id,rPos[0],rPos[1]);return;}
  const now=Date.now();if(now-lastSiteCheck<15000)return;lastSiteCheck=now;
  if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>{checkSite(w.id,p.coords.latitude,p.coords.longitude);},()=>{},{enableHighAccuracy:true,timeout:8000,maximumAge:20000});
@@ -1614,7 +1614,7 @@ ROUTES.length=0;for(const _r of ROUTES_RAW)ROUTES.push(_r);
 ROUTES.forEach(r=>{r[2]=(+r[2]||0)+50;});/* фактическая цена заказа = цена из базы + 50 ₽ (в базе — цены, от которых считается комиссия руководителю) */
 const DRV_DEDUCT=50;const WAIT_FREE_MIN=5;const WAIT_RATE=10;
 function oTotal(o){return (+o.price||0)+(+o.waitFee||0);}
-function waitFeeOf(o){if(!o||!o.onSiteT)return{min:0,fee:0};const endT=(o.status==='done'&&o.doneT)?o.doneT:Date.now();const min=Math.max(0,Math.ceil((endT-o.onSiteT)/60000));const fee=Math.max(0,(min-WAIT_FREE_MIN))*WAIT_RATE;return{min:min,fee:fee};}
+function waitFeeOf(o){if(!o||!o.onSiteT)return{min:0,fee:0};const endT=(o.status==='done'&&o.doneT)?o.doneT:((o.status==='way'&&o.wayT)?o.wayT:Date.now());const min=Math.max(0,Math.ceil((endT-o.onSiteT)/60000));const fee=Math.max(0,(min-WAIT_FREE_MIN))*WAIT_RATE;return{min:min,fee:fee};}
 function waitStr(o){if(!o||!o.onSiteT)return '';const w=waitFeeOf(o);return '⏳ Ожидание: '+w.min+' мин'+(w.fee>0?' · +'+w.fee+' ₽ к оплате':' · бесплатно');}/* с цены заказа вычитается 50 ₽ до расчёта комиссии руководителя (скидка пенсионеру) */
 function drvCommission(o,rate){return Math.round(Math.max(0,oTotal(o)-DRV_DEDUCT)*rate/100);}
 function drvPay(o,rate){return Math.round(oTotal(o))-drvCommission(o,rate);}
@@ -1676,7 +1676,7 @@ function orderCard(o,isDrv){
  h+=`<div class="oline"><span>💵 ${o.price?esc(o.price)+' ₽':''} · ${o.type}</span></div>`;
  if(isDrv&&o.status==='done'){const rr=(d&&+d.rate)||13,c=drvCommission(o,rr);h+=`<div class="oline" style="color:#8b93a7"><span>вам: ${Math.round(oTotal(o))-c} ₽ · комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;}
  if(o.accT&&o.status!=='done'&&o.status!=='dec')h+=`<div class="accline">принял в ${fmtT(o.accT)}${o.wayT?' · выехал в '+fmtT(o.wayT):''}</div>`;
- if(o.onSite&&o.status==='way')h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitStr(o);
+ if(o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitStr(o);
  if(o.eta&&o.status==='acc')h+=`<div class="eta">⏱ приедет через ~${o.eta} мин</div>`,h+=`<div class="accline">сейчас: принял — ожидает клиента</div>`;
  if(isDrv){
  const etaBtns=[5,7,10,15,20,25,30].map(m=>`<button class="${o.eta===m?'on':''}" onclick="acceptEta(${o.id},${m})">через ${m} мин</button>`).join('');
@@ -1688,9 +1688,10 @@ function orderCard(o,isDrv){
  if(o.eta)h+=`<button class="btn" onclick="pickEta(${o.id})">⏱ приеду через ~${o.eta} мин · изменить</button>`;
  else h+=`<button class="btn" onclick="pickEta(${o.id})">Указать время подачи</button>`;
  if(etaPickId===o.id)h+=`<div class="eta-pick">${etaBtns}</div>`;
- h+=`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'way')">Выехал</button><button class="btn red" onclick="decline(${o.id})">Не смогу</button></div>`;
+ h+=(o.onSite?`<div class="eta">📍 Вы на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitStr(o):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+
+ `<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'way')">Выехал</button></div>`;
  }
- if(o.status==='way')h+=(o.onSite?`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitStr(o):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`;
+ if(o.status==='way')h+=(o.onSite?waitStr(o):'')+`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`;
  }else{
  if(o.status==='new')h+=`<button class="btn sm red" onclick="event.stopPropagation();setStatus(${o.id},'dec')">Отменить</button>`;
  }
