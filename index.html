@@ -263,7 +263,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=81;
+const APP_V=82;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1828,6 +1828,7 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/leaflet-rotate@0.5.0/dist/leaflet-rotate-src.js"></script>
 <style>
 #mapModal{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:10px}
 #mapModal.hidden{display:none}
@@ -1838,7 +1839,7 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
 #mapStep{background:#232838;color:#fff;font-weight:700;padding:2px 14px 4px;font-size:17px;min-height:24px;display:flex;align-items:center;gap:8px}
 #mapStep .mi{font-size:24px;flex:0 0 auto}
 #mapNext{background:#1d2230;color:#8b93a7;font-size:13px;padding:2px 14px 8px;min-height:14px}
-#mapDiv{height:48vh;width:100%;transition:transform .4s linear;transform-origin:50% 60%}
+#mapDiv{height:48vh;width:100%}
 @media(max-width:700px){#mapModal{padding:0;align-items:stretch}.map-box{max-width:100%;width:100%;height:100%;border-radius:0;box-shadow:none}#mapDiv{height:calc(100vh - 208px)}}
 #mapInfo{padding:8px 14px;color:#cfd4e0;font-size:13px}
 .ltTiles{filter:brightness(1.07) saturate(.8) contrast(.96) sepia(.06)}
@@ -1940,8 +1941,7 @@ function startWatch(destLabel){
   rPosMarker.setLatLng(rPos);
   rPosMarker.setIcon(posMarkerIcon(rHeadDeg));
   if(!rUserDragged)rMap.panTo(rPos,{animate:true,duration:0.5});
-  const md=document.getElementById('mapDiv');
-  if(md){const rot=-(rHeadDeg||0);md.style.transform='rotate('+rot.toFixed(1)+'deg) scale(1.35)';}
+  if(rMap&&typeof rMap.setBearing==='function')rMap.setBearing(-(rHeadDeg||0));
   const dTo=distM(rPos,rDest);
   if(dTo<60){document.getElementById('mapStep').innerHTML='<span class="mi">🏁</span><span>Вы на месте — '+destLabel+'</span>';document.getElementById('mapNext').textContent='';return;}
   if(rLine){
@@ -1985,7 +1985,7 @@ function openRouteMap(id){
  const $etaEl=document.getElementById('mapEta');if($etaEl)$etaEl.textContent='';
  const $nxt=document.getElementById('mapNext');if($nxt)$nxt.textContent='';
  rPrev=null;rHeadDeg=null;rUserDragged=0;
- if(!rMap){rMap=L.map('mapDiv',{zoomControl:false});L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;});}
+ if(!rMap){rMap=L.map('mapDiv',{zoomControl:false,rotate:true,touchRotate:false,bearing:0});L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;});}
  setTimeout(()=>rMap.invalidateSize(),150);
  rMap.setView([53.2303,50.0603],13);
  const target=findPt(destName);
@@ -2015,7 +2015,6 @@ function closeRouteMap(){
  if(rWatch){navigator.geolocation.clearWatch(rWatch);rWatch=null;}
  if(rMap){rMap.remove();rMap=null;}
  rSteps=[];rIdx=0;rPos=null;rDest=null;rBuiltFrom=null;
- const _md=document.getElementById('mapDiv');if(_md)_md.style.transform='';
 }
 let GEOX=null;
 function geoApply(){
