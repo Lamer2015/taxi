@@ -190,6 +190,17 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <button data-s="hist">История</button>
  <button data-s="sum">Сводка</button>
  <button data-s="req">Заявки</button>
+ <button data-s="map" class="hidden">🗺 Карта</button>
+ </div>
+ <div id="setSubMap" class="hidden">
+ <div class="h2">🗺 Редактор точек карты</div>
+ <div style="color:#8b93a7;font-size:13px;margin:4px 0 8px">Перетаскивай точку на нужное место — она сразу сохранится для всех. Пункты, отмеченные ✏️, уже двигали.</div>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+  <button class="btn sm gray" onclick="resetGeo()">↩ Сбросить все правки</button>
+  <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
+ </div>
+ <div id="edMap" style="height:64vh;border-radius:14px;overflow:hidden"></div>
+ <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
  </div>
  <div id="setSubReq" class="hidden">
  <div class="h2">👥 Заявки на регистрацию</div>
@@ -251,7 +262,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=77;
+const APP_V=78;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -496,10 +507,11 @@ function showPanel(p){
  $('p-driver').classList.toggle('hidden',role!=='drv');
  if(role==='drv')$('drvTabs').classList.remove('hidden');
  document.querySelectorAll('#mainTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===p));
+ const _mt=$('setTabs').querySelector('[data-s=map]');if(_mt)_mt.classList.toggle('hidden',!(profile&&profile.chief));
  render();
 }
 document.querySelectorAll('#mainTabs button').forEach(b=>b.onclick=()=>{showPanel(b.dataset.t);if(b.dataset.t==='map')setTimeout(()=>initTownMap('fullMap'),120);});
-$('setTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('setTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('setSubDrv').classList.toggle('hidden',s!=='drv');$('setSubHist').classList.toggle('hidden',s!=='hist');$('setSubSum').classList.toggle('hidden',s!=='sum');$('setSubReq').classList.toggle('hidden',s!=='req');};
+$('setTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('setTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('setSubDrv').classList.toggle('hidden',s!=='drv');$('setSubHist').classList.toggle('hidden',s!=='hist');$('setSubSum').classList.toggle('hidden',s!=='sum');$('setSubReq').classList.toggle('hidden',s!=='req');$('setSubMap').classList.toggle('hidden',s!=='map');if(s==='map')setTimeout(()=>initEdMap(),120);};
 $('drvTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('drvTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const t=b.dataset.t;$('drvInfo').classList.toggle('hidden',t!=='drvc');$('drvOrders').classList.toggle('hidden',t!=='drvc');$('drvSettingsBox').classList.toggle('hidden',t!=='drvn');$('drvMap').classList.toggle('hidden',t!=='drvm');if(t==='drvn')fillDrvSettings();if(t==='drvm')setTimeout(()=>initTownMap('drvMapBox'),120);
 $('drvSetTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('drvSetTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('dSubData').classList.toggle('hidden',s!=='data');$('dSubHist').classList.toggle('hidden',s!=='hist');$('dSubSums').classList.toggle('hidden',s!=='sums');};};
 /* xlsx-writer start */
@@ -1665,6 +1677,7 @@ function orderCard(o,isDrv){
 }
 function render(){
  if(!S||!role)return;
+ geoApply();
  if(role==='drv'){
  const d=S.drivers.find(x=>String(x.id)===String(uid));
  $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${d.phone}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${!(profile&&profile.docs&&profile.docs.passport&&profile.docs.license)?'<br><span class="docwarn">⚠️ Загрузите фото паспорта и прав во вкладке «Настройки»</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
@@ -1818,13 +1831,13 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
 </style>
 <div id="mapModal" class="hidden"><div class="map-box"><div class="map-head"><span id="mapTitle">🗺 Маршрут</span><button onclick="navCenterMe()">📍</button><button onclick="closeRouteMap()">✕</button></div><div id="mapEta"></div><div id="mapStep"></div><div id="mapNext"></div><div id="mapDiv"></div><div id="mapInfo"></div></div></div>
 <script>
-const GEO={"40лет": [53.22973, 50.04182], "аэродром": [53.25, 50.053], "больница": [53.23043, 50.05917], "гаврил": [53.36541, 50.12231], "гаврил ост": [53.36541, 50.12231], "гвардей": [53.24292, 50.05306], "заводс": [53.22657, 50.03545], "западн": [53.22742, 50.01733], "зебр": [53.2304, 50.0597], "кладбище": [53.2463, 50.03252], "колония": [53.25677, 50.02125], "колх": [53.24026, 50.05013], "колхозн": [53.24026, 50.05013], "комсомольская 17": [53.22963, 50.0437], "комсомол 17": [53.22963, 50.0437], "крестьян": [53.23583, 50.06439], "крестьянская": [53.23583, 50.06439], "ленинград": [53.24548, 50.06051], "лермонт": [53.24382, 50.0544], "лесная": [53.22233, 50.05481], "луговая": [53.22581, 50.05298], "маг": [53.31213, 50.11063], "магаз": [53.31213, 50.11063], "молодежная": [53.23185, 50.04212], "молодёж": [53.23185, 50.04212], "московс": [53.24488, 50.05962], "московская": [53.24488, 50.05962], "новинки": [53.24756, 49.91103], "пацаева": [53.23419, 50.05249], "песочн": [53.22335, 50.05332], "пионерс": [53.22969, 50.0379], "победы": [53.22973, 50.04182], "подгоры": [53.31666, 50.11057], "подгоры источник": [53.3199, 50.11466], "полевая": [53.2369, 50.06182], "пушкин": [53.24432, 50.05872], "пушкина": [53.24432, 50.05872], "родников": [53.22274, 50.06088], "рождеств": [53.22534, 50.06429], "садовая": [53.23982, 50.06057], "советс": [53.23456, 50.06695], "совецкая": [53.23456, 50.06695], "совхозн": [53.22999, 50.05623], "спиртзавод": [53.22544, 50.02625], "усинк": [53.25708, 50.08484], "фабрич": [53.23942, 50.04919], "фабричн": [53.23942, 50.04919], "фокина": [53.23383, 50.06957], "почта": [53.23178, 50.06748], "почта фокина": [53.23178, 50.06748], "фрунз": [53.24623, 50.06273], "фрунзе": [53.24623, 50.06273], "хлебная": [53.24131, 50.05212], "централ": [53.23101, 50.0433], "центральная 19": [53.22942, 50.04221], "церковь": [53.22955, 50.05727], "чехов": [53.24222, 50.0523], "шоссей": [53.22833, 50.04181], "тарновое": [53.27634, 49.94801], "выполз": [53.29433, 50.11878], "н.раб": [53.237, 50.05326], "новораб": [53.237, 50.05326], "парников": [53.22456, 50.01976], "овражн": [53.22772, 50.0494], "полиц": [53.22948, 50.0586], "школа": [53.22968, 50.05992], "гребная": [53.23732, 50.07312], "лодки": [53.22617, 50.0641], "лодки самарец": [53.2261, 50.0647], "рыбк": [53.2258, 50.0654], "омик": [53.22529, 50.06438], "аптек": [53.23, 50.0596], "двухэтаж": [53.23256, 50.05123], "техникум": [53.23031, 50.05122], "стадион": [53.22897, 50.0495], "банк": [53.22947, 50.05738], "гастрон": [53.23152, 50.05156], "площадь": [53.2293, 50.0601], "настен": [53.2258, 50.0315], "чер_м": [53.2203, 50.057], "чёртик": [53.2203, 50.057], "разд": [53.24386, 50.05718], "пожар": [53.23519, 50.04544], "лесопункт": [53.24092, 50.05729], "заправка": [53.23968, 50.03942], "юр.к": [53.2408, 50.038], "островс": [53.2245, 50.053], "шелехм": [53.24403, 49.86444], "шелехм лес": [53.246, 49.86], "учхоз": [53.22924, 50.06572], "конюшня": [53.24846, 50.07723], "центр": [53.2293, 50.0601], "усов": [53.23057, 50.05787], "мясоед": [53.231, 50.0565], "юбилейн": [53.24846, 50.07723]};
+const GEO={"40лет": [53.22973, 50.04182], "аэродром": [53.25, 50.053], "больница": [53.23043, 50.05917], "гаврил": [53.36541, 50.12231], "гаврил ост": [53.36541, 50.12231], "гвардей": [53.24292, 50.05306], "заводс": [53.22657, 50.03545], "западн": [53.22742, 50.01733], "зебр": [53.2304, 50.0597], "кладбище": [53.2463, 50.03252], "колония": [53.25677, 50.02125], "колх": [53.24026, 50.05013], "колхозн": [53.24026, 50.05013], "комсомольская 17": [53.22963, 50.0437], "комсомол 17": [53.22963, 50.0437], "крестьян": [53.23583, 50.06439], "крестьянская": [53.23583, 50.06439], "ленинград": [53.24548, 50.06051], "лермонт": [53.24382, 50.0544], "лесная": [53.22233, 50.05481], "луговая": [53.22581, 50.05298], "маг": [53.31213, 50.11063], "магаз": [53.31213, 50.11063], "молодежная": [53.23185, 50.04212], "молодёж": [53.23185, 50.04212], "московс": [53.24488, 50.05962], "московская": [53.24488, 50.05962], "новинки": [53.24756, 49.91103], "пацаева": [53.23419, 50.05249], "песочн": [53.22335, 50.05332], "пионерс": [53.22969, 50.0379], "победы": [53.22973, 50.04182], "подгоры": [53.31666, 50.11057], "подгоры источник": [53.3199, 50.11466], "полевая": [53.2369, 50.06182], "пушкин": [53.24432, 50.05872], "пушкина": [53.24432, 50.05872], "родников": [53.22274, 50.06088], "рождеств": [53.22534, 50.06429], "садовая": [53.23982, 50.06057], "советс": [53.23456, 50.06695], "совецкая": [53.23456, 50.06695], "совхозн": [53.22999, 50.05623], "спиртзавод": [53.22544, 50.02625], "усинк": [53.25708, 50.08484], "фабрич": [53.23942, 50.04919], "фабричн": [53.23942, 50.04919], "фокина": [53.23383, 50.06957], "почта": [53.23178, 50.06748], "почта фокина": [53.23178, 50.06748], "фрунз": [53.24623, 50.06273], "фрунзе": [53.24623, 50.06273], "хлебная": [53.24131, 50.05212], "централ": [53.23101, 50.0433], "центральная 19": [53.22942, 50.04221], "церковь": [53.22955, 50.05727], "чехов": [53.24222, 50.0523], "шоссей": [53.22833, 50.04181], "тарновое": [53.27634, 49.94801], "выполз": [53.29433, 50.11878], "н.раб": [53.237, 50.05326], "новораб": [53.237, 50.05326], "парников": [53.22456, 50.01976], "овражн": [53.22772, 50.0494], "полиц": [53.22948, 50.0586], "школа": [53.22968, 50.05992], "гребная": [53.23732, 50.07312], "лодки": [53.22617, 50.0641], "лодки самарец": [53.2261, 50.0647], "рыбк": [53.2258, 50.0654], "омик": [53.22529, 50.06438], "аптек": [53.23, 50.0596], "двухэтаж": [53.23256, 50.05123], "техникум": [53.23031, 50.05122], "стадион": [53.22897, 50.0495], "банк": [53.22947, 50.05738], "гастрон": [53.23152, 50.05156], "площадь": [53.2293, 50.0601], "настен": [53.2258, 50.0315], "чер_м": [53.2203, 50.057], "чёртик": [53.2203, 50.057], "разд": [53.24386, 50.05718], "пожар": [53.23519, 50.04544], "лесопункт": [53.24092, 50.05729], "заправка": [53.23968, 50.03942], "юр.к": [53.2408, 50.038], "островс": [53.2245, 50.053], "шелехм": [53.24403, 49.86444], "шелехм лес": [53.246, 49.86], "учхоз": [53.22924, 50.06572], "конюшня": [53.24846, 50.07723], "центр": [53.2293, 50.0601], "всё для дома": [53.23057, 50.05787], "усов": [53.23057, 50.05787], "простор": [53.23315, 50.05492], "мясоед": [53.23315, 50.05492], "юбилейн": [53.24846, 50.07723]};
 function normPt(s){return (s||'').toLowerCase().replace(/ё/g,'е').trim();}
 function lev(a,b){const m=[...Array(a.length+1)].map(()=>Array(b.length+1).fill(0));for(let i=0;i<=a.length;i++)m[i][0]=i;for(let j=0;j<=b.length;j++)m[0][j]=j;for(let i=1;i<=a.length;i++)for(let j=1;j<=b.length;j++)m[i][j]=Math.min(m[i-1][j]+1,m[i][j-1]+1,m[i-1][j-1]+(a[i-1]===b[j-1]?0:1));return m[a.length][b.length];}
 function findPt(name){
  const s=normPt(name);if(!s)return null;
- if(GEO[s])return s;
- const keys=Object.keys(GEO).sort((a,b)=>b.length-a.length);
+ if(GEOX[s])return s;
+ const keys=Object.keys(GEOX).sort((a,b)=>b.length-a.length);
  for(const k of keys){if(s.indexOf(k)>=0)return k;}
  for(const k of keys){if(k.indexOf(s)>=0&&s.length>=4)return k;}
  for(const k of keys){if(s.length>=4&&lev(s,k)<=2)return k;}
@@ -1964,7 +1977,7 @@ function openRouteMap(id){
  const target=findPt(destName);
  const $info=document.getElementById('mapInfo');
  if(!target){$info.textContent='Точку «'+destName+'» не распознал — сообщите Павлу';document.getElementById('mapStep').textContent='Точка не найдена';return;}
- const dest=GEO[target];
+ const dest=GEOX[target];
  if(navigator.geolocation){
   $info.textContent='Получаю вашу геолокацию…';
   navigator.geolocation.getCurrentPosition(p=>{
@@ -1974,7 +1987,7 @@ function openRouteMap(id){
   },e=>{
    $info.textContent='Жду вашу геолокацию — разрешите доступ. Пока показан маршрут между точками';
    const a=findPt(o.from),b=findPt(o.to);
-   if(a&&b)buildRoute(GEO[a],GEO[b],label,'pt');
+   if(a&&b)buildRoute(GEOX[a],GEOX[b],label,'pt');
    else{markerAt(dest,'B','#2ecc71');rMap.setView(dest,15);$info.textContent='Точка: '+target;}
    startWatch(label);
   },{enableHighAccuracy:true,timeout:9000});
@@ -1990,14 +2003,16 @@ function closeRouteMap(){
  rSteps=[];rIdx=0;rPos=null;rDest=null;rBuiltFrom=null;
  const _md=document.getElementById('mapDiv');if(_md)_md.style.transform='';
 }
+let GEOX=null;
+function geoApply(){GEOX=Object.assign({},GEO);const ov=(S&&S.geo)||{};for(const k in ov)if(ov[k])GEOX[k]=ov[k];}
 let townMaps={};
 let showStreets=false;
-const GEO_STREETS=new Set(["40лет","гвардей","заводс","западн","колхозн","крестьян","крестьянская","ленинград","лермонт","лесная","луговая","молодежная","молодёж","московс","московская","н.раб","новораб","овражн","пацаева","песочн","пионерс","полевая","пушкин","пушкина","родников","садовая","советс","совецкая","совхозн","фабрич","фабричн","фрунз","фрунзе","хлебная","централ","чехов","шоссей","юбилейн","победы","фокина","центр"]);
+const GEO_HIDDEN=new Set(["усов","мясоед","центр","совецкая","чёртик","почта фокина","комсомол 17"]);const GEO_STREETS=new Set(["40лет","гвардей","заводс","западн","колхозн","крестьян","крестьянская","ленинград","лермонт","лесная","луговая","молодежная","молодёж","московс","московская","н.раб","новораб","овражн","пацаева","песочн","пионерс","полевая","пушкин","пушкина","родников","садовая","советс","совецкая","совхозн","фабрич","фабричн","фрунз","фрунзе","хлебная","централ","чехов","шоссей","юбилейн","победы","фокина","центр"]);
 function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
- Object.keys(GEO).filter(k=>showStreets||!GEO_STREETS.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEO[k],{icon:ic}).addTo(m).bindPopup(k);});
+ Object.keys(GEOX).filter(k=>(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(m).bindPopup(k);});
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
 }
@@ -2006,6 +2021,43 @@ function toggleStreets(){
  Object.keys(townMaps).forEach(k=>{try{townMaps[k].remove();}catch(e){}delete townMaps[k];});
  document.querySelectorAll('.streetTgl').forEach(b=>b.textContent='🛣 Улицы: '+(showStreets?'вкл':'выкл'));
  render();
+}
+let edMap=null,edLayer=null;
+function edInfo(t){const e=document.getElementById('edMapInfo');if(e)e.textContent=t;}
+function initEdMap(){
+ if(!profile||!profile.chief)return;
+ if(!edMap){
+  edMap=L.map('edMap').setView([53.2303,50.0603],14);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(edMap);
+  edMap.on('zoomend',()=>renderEdPts());
+ }
+ setTimeout(()=>edMap.invalidateSize(),50);
+ renderEdPts();
+}
+function renderEdPts(){
+ if(!edMap)return;
+ if(edLayer)edMap.removeLayer(edLayer);
+ edLayer=L.layerGroup().addTo(edMap);
+ const zoomed=edMap.getZoom()>=15;
+ const ov=(S&&S.geo)||{};
+ Object.keys(GEOX).forEach(k=>{
+  const c=GEOX[k];
+  const m=L.marker(c,{draggable:true});
+  m.bindTooltip((zoomed?k+' ':'')+(ov[k]?'✏️':''),{permanent:zoomed,direction:'right',offset:[8,0]});
+  m.on('dragend',()=>{
+   const ll=m.getLatLng();
+   S.geo=S.geo||{};S.geo[k]=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];
+   GEOX[k]=S.geo[k];
+   save();
+   edInfo('✅ «'+k+'» сохранено: '+ll.lat.toFixed(5)+', '+ll.lng.toFixed(5));
+   renderEdPts();
+  });
+  edLayer.addLayer(m);
+ });
+}
+function resetGeo(){
+ if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
+ S.geo={};save();geoApply();renderEdPts();edInfo('Правки сброшены');
 }
 function geoBtn(){
  if(!navigator.geolocation){alert('Геолокация недоступна');return;}
