@@ -266,7 +266,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=98;
+const APP_V=99;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2123,6 +2123,7 @@ function initEdMap(){
 function renderEdPts(){
  if(!edMap||!edLayer)return;
  try{
+ edLayer.clearLayers();
  const zoomed=edMap.getZoom()>=15;
  const ov=(S&&S.geo)||{};
  Object.keys(GEOX).forEach(k=>{
