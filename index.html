@@ -44,6 +44,8 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 .order.done{border-color:#7ee08a;opacity:.75}.order.dec{border-color:#ff8a8a}
 .oline{display:flex;justify-content:space-between;margin-bottom:4px;font-size:14px;color:#aab2c5;flex-wrap:wrap;gap:4px}
 .big{font-size:16px;font-weight:700;color:#fff}
+.waitBox{font-size:20px;font-weight:800;color:#ffd54a;background:rgba(255,212,74,.12);border-radius:10px;padding:8px 10px;margin:6px 0}
+.waitBox.paid{color:#ff8a8a;background:rgba(255,138,138,.12)}
 .eta{background:#0f2c4a;color:#6db3ff;padding:3px 8px;border-radius:8px;font-size:13px;display:inline-block;margin-top:6px}
 .h2{margin:18px 0 8px;font-size:16px;color:#8b93a7}
 .hidden{display:none!important}
@@ -264,7 +266,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=91;
+const APP_V=92;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1044,8 +1046,8 @@ function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id
  const other=S.orders.filter(x=>String(x.id)!==String(id)&&String(x.drvId)===String(uid)&&(x.status==='acc'||x.status==='way'));
  if(other.length){alert('У вас есть незакрытый заказ — сначала завершите его');return;}
  o.accT=Date.now();o.eta=etaM||null;}
- if(st==='way')o.wayT=Date.now();
- if(st==='done')o.doneT=Date.now();
+ if(st==='way'){o.wayT=Date.now();fixWait(o);}
+ if(st==='done'){o.doneT=Date.now();fixWait(o);}
  o.statusT=Date.now();o.status=st;save();beep();}
 function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  o.onSite=true;o.onSiteT=Date.now();o.statusT=Date.now();save();beep();}
@@ -1614,8 +1616,24 @@ ROUTES.length=0;for(const _r of ROUTES_RAW)ROUTES.push(_r);
 ROUTES.forEach(r=>{r[2]=(+r[2]||0)+50;});/* фактическая цена заказа = цена из базы + 50 ₽ (в базе — цены, от которых считается комиссия руководителю) */
 const DRV_DEDUCT=50;const WAIT_FREE_MIN=5;const WAIT_RATE=10;
 function oTotal(o){return (+o.price||0)+(+o.waitFee||0);}
+function fixWait(o){if(!o||!o.onSiteT||o.waitFee!==undefined)return;const tEnd=o.wayT||o.doneT||Date.now();o.waitMin=Math.max(0,Math.ceil((tEnd-o.onSiteT)/60000));o.waitFee=Math.max(0,(o.waitMin-WAIT_FREE_MIN))*WAIT_RATE;}
 function waitFeeOf(o){if(!o||!o.onSiteT)return{min:0,fee:0};const endT=(o.status==='done'&&o.doneT)?o.doneT:((o.status==='way'&&o.wayT)?o.wayT:Date.now());const min=Math.max(0,Math.ceil((endT-o.onSiteT)/60000));const fee=Math.max(0,(min-WAIT_FREE_MIN))*WAIT_RATE;return{min:min,fee:fee};}
-function waitStr(o){if(!o||!o.onSiteT)return '';const w=waitFeeOf(o);return '⏳ Ожидание: '+w.min+' мин'+(w.fee>0?' · +'+w.fee+' ₽ к оплате':' · бесплатно');}/* с цены заказа вычитается 50 ₽ до расчёта комиссии руководителя (скидка пенсионеру) */
+function waitBox(o){
+ if(!o||!o.onSiteT)return '';
+ return '<div class="waitBox" data-t="'+o.onSiteT+'" data-st="'+(o.status||'')+'" data-w="'+(o.wayT||0)+'">⏳ Ожидание: <b class="waitTime">0:00</b> <span class="waitFee">· бесплатно</span></div>';
+}
+function tickWait(){
+ document.querySelectorAll('.waitBox').forEach(el=>{
+  const t=+el.dataset.t;if(!t)return;
+  const end=(el.dataset.st==='way'&&+el.dataset.w)?+el.dataset.w:Date.now();
+  const ms=Math.max(0,Math.min(end,Date.now())-t);
+  const mm=Math.floor(ms/60000),ss=Math.floor(ms%60000/1000);
+  const fee=Math.max(0,mm-5)*WAIT_RATE;
+  const b=el.querySelector('.waitTime');if(b)b.textContent=mm+':'+String(ss).padStart(2,'0');
+  const f=el.querySelector('.waitFee');if(f){f.textContent=fee>0?('· +'+fee+' ₽ к оплате'):'· бесплатно';el.classList.toggle('paid',fee>0);}
+ });
+}
+if(!window.__waitTick){window.__waitTick=1;setInterval(tickWait,1000);}/* с цены заказа вычитается 50 ₽ до расчёта комиссии руководителя (скидка пенсионеру) */
 function drvCommission(o,rate){return Math.round(Math.max(0,oTotal(o)-DRV_DEDUCT)*rate/100);}
 function drvPay(o,rate){return Math.round(oTotal(o))-drvCommission(o,rate);}
 function normQ(s){return (s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9]/g,'');}
@@ -1676,8 +1694,8 @@ function orderCard(o,isDrv){
  h+=`<div class="oline"><span>💵 ${o.price?esc(o.price)+' ₽':''} · ${o.type}</span></div>`;
  if(isDrv&&o.status==='done'){const rr=(d&&+d.rate)||13,c=drvCommission(o,rr);h+=`<div class="oline" style="color:#8b93a7"><span>вам: ${Math.round(oTotal(o))-c} ₽ · комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;}
  if(o.accT&&o.status!=='done'&&o.status!=='dec')h+=`<div class="accline">принял в ${fmtT(o.accT)}${o.wayT?' · выехал в '+fmtT(o.wayT):''}</div>`;
- if(o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitStr(o);
- if(o.eta&&o.status==='acc')h+=`<div class="eta">⏱ приедет через ~${o.eta} мин</div>`,h+=`<div class="accline">сейчас: принял — ожидает клиента</div>`;
+ if(o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitBox(o);
+ if(o.eta&&o.status==='acc'&&!o.onSite)h+=`<div class="eta">⏱ приедет через ~${o.eta} мин</div>`,h+=`<div class="accline">сейчас: принял — ожидает клиента</div>`;
  if(isDrv){
  const etaBtns=[5,7,10,15,20,25,30].map(m=>`<button class="${o.eta===m?'on':''}" onclick="acceptEta(${o.id},${m})">через ${m} мин</button>`).join('');
  if(o.status==='new'){
@@ -1685,13 +1703,13 @@ function orderCard(o,isDrv){
  if(etaPickId===o.id)h+=`<div class="eta-pick">${etaBtns}</div>`;
  }
  if(o.status==='acc'){
- if(o.eta)h+=`<button class="btn" onclick="pickEta(${o.id})">⏱ приеду через ~${o.eta} мин · изменить</button>`;
+ if(o.eta&&!o.onSite)h+=`<button class="btn" onclick="pickEta(${o.id})">⏱ приеду через ~${o.eta} мин · изменить</button>`;
  else h+=`<button class="btn" onclick="pickEta(${o.id})">Указать время подачи</button>`;
  if(etaPickId===o.id)h+=`<div class="eta-pick">${etaBtns}</div>`;
- h+=(o.onSite?`<div class="eta">📍 Вы на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitStr(o):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+
+ h+=(o.onSite?waitBox(o):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+
  `<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'way')">Выехал</button></div>`;
  }
- if(o.status==='way')h+=(o.onSite?waitStr(o):'')+`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`;
+ if(o.status==='way')h+=(o.onSite?waitBox(o)+`<div class="oline"><b>💰 К оплате: ${oTotal(o)} ₽</b></div>`:'')+`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`;
  }else{
  if(o.status==='new')h+=`<button class="btn sm red" onclick="event.stopPropagation();setStatus(${o.id},'dec')">Отменить</button>`;
  }
