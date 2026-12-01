@@ -266,7 +266,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=100;
+const APP_V=101;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1858,6 +1858,12 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
   <input id="edAddr" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff">
   <label style="display:block;color:#cfd4e0;font-size:13px;margin:8px 0 4px">Доп. названия через запятую (по ним тоже ищется точка)</label>
   <input id="edAlias" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff" placeholder="советская 2, усов">
+  <label style="display:block;color:#cfd4e0;font-size:13px;margin:8px 0 4px">Широта и долгота точки (из 2ГИС или навигатора)</label>
+  <div style="display:flex;gap:6px">
+   <input id="edLat" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff" placeholder="53.2296">
+   <input id="edLng" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff" placeholder="50.0600">
+  </div>
+  <button id="edGeoMe" class="btn sm" style="width:100%;margin-top:6px">📍 Взять моё местоположение</button>
   <div style="display:flex;gap:8px;margin-top:12px">
    <button id="edPtSave" class="btn sm" style="flex:1">💾 Сохранить</button>
    <button id="edPtCancel" class="btn sm gray" style="flex:1">Отмена</button>
@@ -2153,10 +2159,26 @@ function openEdPt(k){
  $('edName').value=(v.name||'');
  $('edAddr').value=(v.addr||'');
  $('edAlias').value=(Array.isArray(v.al)?v.al.join(', '):'');
+  const _c=(Array.isArray(v)?v:(v&&v.c))||GEOX[k];
+  $('edLat').value=Array.isArray(_c)?_c[0]:'';
+  $('edLng').value=Array.isArray(_c)?_c[1]:'';
+  const _me=document.getElementById('edGeoMe');
+  if(_me)_me.onclick=()=>{
+   if(!navigator.geolocation){alert('Геолокация недоступна');return;}
+   _me.textContent='📍 Определяю…';
+   navigator.geolocation.getCurrentPosition(p=>{
+    $('edLat').value=+p.coords.latitude.toFixed(6);
+    $('edLng').value=+p.coords.longitude.toFixed(6);
+    _me.textContent='📍 Взять моё местоположение';
+    edInfo('📍 Место поймано — нажми «💾 Сохранить»');
+   },()=>{_me.textContent='📍 Взять моё местоположение';alert('Не смог определить местоположение — проверь разрешение');},{enableHighAccuracy:true,timeout:15000});
+  };
  $('edPtSave').onclick=()=>{
   const name=$('edName').value.trim();
   const addr=$('edAddr').value.trim();
   const al=$('edAlias').value.split(/[,;]+/).map(x=>x.trim()).filter(x=>x);
+  const _la=parseFloat($('edLat').value),_lo=parseFloat($('edLng').value);
+  if(!isNaN(_la)&&!isNaN(_lo)){S.geo=S.geo||{};const _old=(S.geo[k]&&!Array.isArray(S.geo[k]))?S.geo[k]:{};S.geo[k]=Object.assign({},_old,{c:[+_la.toFixed(6),+_lo.toFixed(6)]});GEOX[k]=S.geo[k].c;}
   S.geo=S.geo||{};
   const prev=(!Array.isArray(S.geo[k])&&S.geo[k])||{};
   const c=Array.isArray(S.geo[k])?S.geo[k]:(prev.c||GEOX[k]);
