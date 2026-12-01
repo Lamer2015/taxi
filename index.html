@@ -218,11 +218,11 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  </div>
 
  </div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine"></div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка — свяжитесь с руководителем</div><a id="supBtnDisp" class="btn sm hidden" href="tel:">☎ Позвонить в техподдержку</a></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine"></div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка — свяжитесь с руководителем</div><a id="supBtnDisp" class="btn sm hidden" href="tel:">☎ Позвонить в техподдержку</a><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
  <div id="p-map" class="panel hidden">
- <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><button class="btn sm" onclick="geoBtn()" style="margin-bottom:10px">📍 Моё место</button></div>
+ <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray streetTgl" onclick="toggleStreets()">🛣 Улицы: выкл</button></div></div>
  <div id="fullMap" style="height:62vh;border-radius:14px;overflow:hidden"></div>
  <div id="fullMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div>
  </div>
@@ -233,7 +233,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <button data-t="drvm">Карта</button>
  </div>
  <div id="p-driver" class="panel hidden">
- <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><button class="btn sm" onclick="geoBtn()" style="margin-bottom:10px">📍 Моё место</button></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
+ <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray streetTgl" onclick="toggleStreets()">🛣 Улицы: выкл</button></div></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
  <div id="drvInfo"></div>
  <div id="drvOrders"></div>
  <div id="drvSettingsBox" class="hidden"><div class="tabs" id="drvSetTabs" style="margin-bottom:10px">
@@ -251,7 +251,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=73;
+const APP_V=75;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -813,9 +813,12 @@ function clearMyHist(){
  const d=S.drivers.find(x=>String(x.id)===String(uid));if(!d)return;
  d.histClear=Date.now();save();
 }
-function setStatsReset(){
- if(!confirm('Обнулить сводку «за всё время»? Счёт начнётся заново с текущего момента. Заказы в истории не удаляются.'))return;
- S.statsReset=Date.now();save();render();
+function setStatsReset(k){
+ const nm={day:'за сегодня',mon:'за месяц',all:'за всё время'}[k]||'';
+ if(!confirm('Обнулить счёт «'+nm+'»? Счёт начнётся заново с текущего момента. Заказы в истории не удаляются.'))return;
+ const t=Date.now();
+ if(k==='day')S.statsResetDay=t;else if(k==='mon')S.statsResetMon=t;else S.statsReset=t;
+ save();render();
 }
 function resetDrv(id){
  if(!profile||!profile.chief)return;
@@ -1734,16 +1737,16 @@ function render(){
  fillOrderDrvSel();
  const _d=new Date();_d.setHours(0,0,0,0);const _day0=_d.getTime();
  const _m=new Date();_m.setDate(1);_m.setHours(0,0,0,0);const _mon0=_m.getTime();
- const _SR=S.statsReset||0;
  const _rs=(from)=>{const taken=S.orders.filter(o=>o.created>from&&o.status!=='dec').length;
   const dn=S.orders.filter(o=>o.status==='done'&&(o.doneT||o.created)>from);
   const dcn=S.orders.filter(o=>o.status==='dec'&&o.created>from).length;
   return {t:taken,dn:dn.length,dc:dcn,rv:dn.reduce((s,o)=>s+(+o.price||0),0)};};
- const _s1=_rs(_day0),_sM=_rs(_mon0),_sA=_rs(_SR);
+ const _s1=_rs(Math.max(_day0,S.statsResetDay||0)),_sM=_rs(Math.max(_mon0,S.statsResetMon||0)),_sA=_rs(S.statsReset||0);
  const _row=(t,v)=>`<div class="stat"><span>${t}</span><b>${v}</b></div>`;
- $('summaryBox').innerHTML=`<div class="card"><div class="h2">За сегодня</div>${_row('Принято',_s1.t)}${_row('Выполнено',_s1.dn)}${_row('Отменено',_s1.dc)}${_row('Выручка',_s1.rv+' ₽')}</div>`
- +`<div class="card"><div class="h2">За месяц</div>${_row('Принято',_sM.t)}${_row('Выполнено',_sM.dn)}${_row('Отменено',_sM.dc)}${_row('Выручка',_sM.rv+' ₽')}</div>`
- +`<div class="card"><div style="display:flex;gap:8px;align-items:center"><div class="h2" style="margin:0">За всё время</div>${profile.chief?`<button class="btn sm gray" onclick="setStatsReset()" style="margin-left:auto">🔄 Сброс</button>`:''}</div><div style="color:#8b93a7;font-size:12px;margin-bottom:4px">счёт с: ${_SR?(fmtD(_SR)+' '+fmtT(_SR)):'самого начала'} · заказы в истории не удаляются</div>${_row('Принято',_sA.t)}${_row('Выполнено',_sA.dn)}${_row('Отменено',_sA.dc)}${_row('Выручка',_sA.rv+' ₽')}</div>`;
+ const _rst=(k)=>`<div style="display:flex;gap:8px;margin-top:4px">${profile.chief?`<button class="btn sm gray" onclick="setStatsReset('${k}')">🔄 Сброс</button>`:''}</div>`;
+ $('summaryBox').innerHTML=`<div class="card"><div class="h2">За сегодня</div>${_row('Принято',_s1.t)}${_row('Выполнено',_s1.dn)}${_row('Отменено',_s1.dc)}${_row('Выручка',_s1.rv+' ₽')}${_rst('day')}</div>`
+ +`<div class="card"><div class="h2">За месяц</div>${_row('Принято',_sM.t)}${_row('Выполнено',_sM.dn)}${_row('Отменено',_sM.dc)}${_row('Выручка',_sM.rv+' ₽')}${_rst('mon')}</div>`
+ +`<div class="card"><div class="h2">За всё время</div><div style="color:#8b93a7;font-size:12px;margin-bottom:4px">счёт с: ${(S.statsReset||0)?(fmtD(S.statsReset)+' '+fmtT(S.statsReset)):'самого начала'} · заказы в истории не удаляются</div>${_row('Принято',_sA.t)}${_row('Выполнено',_sA.dn)}${_row('Отменено',_sA.dc)}${_row('Выручка',_sA.rv+' ₽')}${_rst('all')}</div>`;
  $('sumsBox').innerHTML=(S.drivers.length?S.drivers.map(d=>{
   const hc=d.histClear||0;
   const wk=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
@@ -1762,18 +1765,35 @@ function checkVer(){
  fetch('ver.json?nocache='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{
   if(!j||!(+j.v>APP_V))return;
   verBusy=true;
+  const isVerFile=/\/versions\/index_v\d+\.html/.test(location.pathname);
+  const prefV=(+localStorage.getItem('tvPrefV')||0);
+  if(profile&&profile.chief&&prefV&&prefV<APP_V&&!isVerFile){
+   location.replace('versions/index_v'+prefV+'.html');
+   return;
+  }
   if(document.getElementById('verbar'))return;
   const b=document.createElement('div');
   b.id='verbar';
   b.style.cssText='position:fixed;left:10px;right:10px;bottom:14px;z-index:9999;background:#ffd54a;color:#111;padding:10px 12px;border-radius:12px;font-weight:700;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.45)';
   b.innerHTML='<div style="flex:1">🆕 Вышло обновление приложения</div><button id="verBtn" style="padding:9px 16px;border:none;border-radius:10px;background:#1a2140;color:#fff;font-weight:700">Обновить</button>';
   document.body.appendChild(b);
-  document.getElementById('verBtn').onclick=()=>location.replace(location.pathname+'?v='+j.v);
+  document.getElementById('verBtn').onclick=()=>{try{localStorage.setItem('tvPrefV',j.v);}catch(e){}location.replace((isVerFile?'../':'')+'?v='+j.v);};
  }).catch(()=>{});
 }
 checkVer();
 setInterval(checkVer,5*60*1000);
 (function(){const t='Версия: '+APP_V;const a=document.getElementById('dispVerLine');if(a)a.textContent=t;const b=document.getElementById('drvVerLine');if(b)b.textContent=t;})();
+const VER_LIST=[71,72,73,74];
+function verRollFill(){
+ const el=document.getElementById('verRoll');
+ if(!el||!(profile&&profile.chief))return;
+ const prefV=(+localStorage.getItem('tvPrefV')||0);
+ el.innerHTML='<div style="color:#cfd4e0;margin:6px 0">📦 Откат версии (для руководителя):</div>'
+  +(prefV&&prefV!==APP_V?`<div style="color:#ffd54a;font-size:12px;margin-bottom:4px">Сейчас закреплена: v${prefV}</div>`:'')
+  +VER_LIST.slice().reverse().map(v=>`<a class="btn sm" style="margin:0 6px 6px 0;display:inline-block" href="versions/index_v${v}.html">v${v}</a>`).join('')
+  +(prefV?`<button class="btn sm gray" onclick="localStorage.removeItem('tvPrefV');alert('Выбор версии снят — приложение снова будет открываться на последней версии')">Отменить откат</button>`:'');
+}
+verRollFill();const _vrOld=render;render=function(){_vrOld();verRollFill();};
 const SUPPORT_TEL='';
 if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElementById(id);if(b){b.href='tel:'+SUPPORT_TEL;b.classList.remove('hidden');}});}
 </script>
@@ -1968,13 +1988,21 @@ function closeRouteMap(){
  rSteps=[];rIdx=0;rPos=null;rDest=null;
 }
 let townMaps={};
+let showStreets=false;
+const GEO_STREETS=new Set(["40лет","гвардей","заводс","западн","колхозн","крестьян","крестьянская","ленинград","лермонт","лесная","луговая","молодежная","молодёж","московс","московская","н.раб","новораб","овражн","пацаева","песочн","пионерс","полевая","пушкин","пушкина","родников","садовая","советс","совецкая","совхозн","фабрич","фабричн","фрунз","фрунзе","хлебная","централ","чехов","шоссей","юбилейн","победы","фокина"]);
 function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
- Object.keys(GEO).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEO[k],{icon:ic}).addTo(m).bindPopup(k);});
+ Object.keys(GEO).filter(k=>showStreets||!GEO_STREETS.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEO[k],{icon:ic}).addTo(m).bindPopup(k);});
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
+}
+function toggleStreets(){
+ showStreets=!showStreets;
+ Object.keys(townMaps).forEach(k=>{try{townMaps[k].remove();}catch(e){}delete townMaps[k];});
+ document.querySelectorAll('.streetTgl').forEach(b=>b.textContent='🛣 Улицы: '+(showStreets?'вкл':'выкл'));
+ render();
 }
 function geoBtn(){
  if(!navigator.geolocation){alert('Геолокация недоступна');return;}
