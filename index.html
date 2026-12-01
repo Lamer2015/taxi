@@ -251,7 +251,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=66;
+const APP_V=68;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1779,12 +1779,15 @@ if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElem
 .map-box{background:#1b1e27;border-radius:14px;max-width:640px;width:100%;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.5)}
 .map-head{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;color:#fff;font-weight:700}
 .map-head button{background:#2a2f3d;color:#fff;border:0;border-radius:8px;padding:6px 10px;font-size:16px}
-#mapStep{background:#232838;color:#ffd54a;font-weight:700;padding:10px 14px;font-size:16px;min-height:24px}
+#mapEta{background:#232838;color:#ffd54a;font-weight:800;padding:8px 14px 2px;font-size:20px;min-height:26px}
+#mapStep{background:#232838;color:#fff;font-weight:700;padding:2px 14px 4px;font-size:17px;min-height:24px;display:flex;align-items:center;gap:8px}
+#mapStep .mi{font-size:24px;flex:0 0 auto}
+#mapNext{background:#1d2230;color:#8b93a7;font-size:13px;padding:2px 14px 8px;min-height:14px}
 #mapDiv{height:48vh;width:100%}
 @media(max-width:700px){#mapModal{padding:0;align-items:stretch}.map-box{max-width:100%;width:100%;height:100%;border-radius:0;box-shadow:none}#mapDiv{height:calc(100vh - 208px)}}
 #mapInfo{padding:8px 14px;color:#cfd4e0;font-size:13px}
 </style>
-<div id="mapModal" class="hidden"><div class="map-box"><div class="map-head"><span id="mapTitle">🗺 Маршрут</span><button onclick="closeRouteMap()">✕</button></div><div id="mapStep">Строим маршрут…</div><div id="mapDiv"></div><div id="mapInfo"></div></div></div>
+<div id="mapModal" class="hidden"><div class="map-box"><div class="map-head"><span id="mapTitle">🗺 Маршрут</span><button onclick="navCenterMe()">📍</button><button onclick="closeRouteMap()">✕</button></div><div id="mapEta"></div><div id="mapStep"></div><div id="mapNext"></div><div id="mapDiv"></div><div id="mapInfo"></div></div></div>
 <script>
 const GEO={"40лет": [53.22973, 50.04182], "аэродром": [53.25, 50.053], "больница": [53.23043, 50.05917], "гаврил": [53.36541, 50.12231], "гаврил ост": [53.36541, 50.12231], "гвардей": [53.24292, 50.05306], "заводс": [53.22657, 50.03545], "западн": [53.22742, 50.01733], "зебр": [53.2304, 50.0597], "кладбище": [53.2463, 50.03252], "колония": [53.25677, 50.02125], "колх": [53.24026, 50.05013], "колхозн": [53.24026, 50.05013], "комсомол": [53.23088, 50.04604], "крестьян": [53.23583, 50.06439], "крестьянская": [53.23583, 50.06439], "ленинград": [53.24548, 50.06051], "лермонт": [53.24382, 50.0544], "лесная": [53.22233, 50.05481], "луговая": [53.22581, 50.05298], "маг": [53.31213, 50.11063], "магаз": [53.31213, 50.11063], "молодежная": [53.23185, 50.04212], "молодёж": [53.23185, 50.04212], "московс": [53.24488, 50.05962], "московская": [53.24488, 50.05962], "новинки": [53.24756, 49.91103], "пацаева": [53.23419, 50.05249], "песочн": [53.22335, 50.05332], "пионерс": [53.22969, 50.0379], "победы": [53.22973, 50.04182], "подгоры": [53.31666, 50.11057], "подгоры источник": [53.3199, 50.11466], "полевая": [53.2369, 50.06182], "пушкин": [53.24432, 50.05872], "пушкина": [53.24432, 50.05872], "родников": [53.22274, 50.06088], "рождеств": [53.22534, 50.06429], "садовая": [53.23982, 50.06057], "советс": [53.23456, 50.06695], "совецкая": [53.23456, 50.06695], "совхозн": [53.22999, 50.05623], "спирт": [53.22544, 50.02625], "усинк": [53.25708, 50.08484], "фабрич": [53.23942, 50.04919], "фабричн": [53.23942, 50.04919], "фокина": [53.23383, 50.06957], "фрунз": [53.24623, 50.06273], "фрунзе": [53.24623, 50.06273], "хлебная": [53.24131, 50.05212], "централ": [53.23101, 50.0433], "центральная 19": [53.22942, 50.04221], "церковь": [53.22955, 50.05727], "чехов": [53.24222, 50.0523], "шоссей": [53.22833, 50.04181], "тарновое": [53.27634, 49.94801], "выполз": [53.29433, 50.11878], "н.раб": [53.237, 50.05326], "новораб": [53.237, 50.05326], "парников": [53.22456, 50.01976], "овражн": [53.22772, 50.0494], "полиц": [53.22948, 50.0586], "школа": [53.22968, 50.05992], "гребная": [53.23732, 50.07312], "лодки": [53.22617, 50.0641], "лодки самарец": [53.2261, 50.0647], "рыбк": [53.2258, 50.0654], "омик": [53.22529, 50.06438], "аптек": [53.23, 50.0596], "двухэтаж": [53.23256, 50.05123], "техникум": [53.2328, 50.051], "стадион": [53.232, 50.05], "банк": [53.2319, 50.0515], "гастрон": [53.2318, 50.0516], "площадь": [53.2293, 50.0601], "настен": [53.2258, 50.0315], "чер_м": [53.2203, 50.057], "чёртик": [53.2203, 50.057], "разд": [53.24386, 50.05718], "пожар": [53.239, 50.0433], "лесопункт": [53.24092, 50.05729], "заправка": [53.23968, 50.03942], "юр.к": [53.2408, 50.038], "островс": [53.2245, 50.053], "шелехм": [53.24403, 49.86444], "шелехм лес": [53.246, 49.86], "учхоз": [53.22924, 50.06572], "конюшня": [53.24846, 50.07723], "центр": [53.2293, 50.0601], "усов": [53.23057, 50.05787], "мясоед": [53.231, 50.0565], "юбилейн": [53.24846, 50.07723]};
 function normPt(s){return (s||'').toLowerCase().replace(/ё/g,'е').trim();}
@@ -1802,12 +1805,21 @@ function findPt(name){
 const RU={depart:'Начинайте движение',new_name:'Продолжайте движение',turn:'Поверните',arrive:'Прибыли на место',merge:'Выезжайте',onramp:'Выезд',offramp:'Съезд',fork:'Развилка',endofroad:'В конце дороги',roundabout:'Круговое движение',rotary:'Круговое движение',continue:'Продолжайте'};
 const MOD={left:'налево',right:'направо','slight left':'левее','slight right':'правее','sharp left':'резко налево','sharp right':'резко направо',straight:'прямо',uturn:'развернитесь'};
 function distM(a,b){const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1])*Math.PI/180;const x=Math.sin(dLat/2)**2+Math.cos(a[0]*Math.PI/180)*Math.cos(b[0]*Math.PI/180)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
-let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0;
+let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null;
+function manIcon(st){const m=(st&&st.maneuver)||{};const t=m.type||'';const md=m.modifier||'';
+ if(t==='arrive')return '🏁';if(t==='depart')return '⬆';if(t==='roundabout'||t==='rotary')return '⭮';
+ if(md==='left')return '⬅';if(md==='right')return '➡';if(md==='slight left')return '↖';if(md==='slight right')return '↗';
+ if(md==='sharp left')return '↰';if(md==='sharp right')return '↱';if(md==='uturn')return '⤺';
+ return '⬆';}
+function arrowLabel(st){return '<span class="mi">'+manIcon(st)+'</span><span>'+stepText(st)+'</span>';}
+function navCenterMe(){rUserDragged=0;if(rPos&&rMap)rMap.setView(rPos,17);}
+function posMarkerIcon(deg){const h='<div style="width:0;height:0;border-left:10px solid transparent;border-right:10px solid transparent;border-bottom:24px solid #2f7de1;filter:drop-shadow(0 2px 4px rgba(0,0,0,.6));transform:rotate('+(deg||0)+'deg)"></div>';
+ return L.divIcon({className:'',iconSize:[24,26],iconAnchor:[12,13],html:h});}
 function stepText(st){
  const m=st.maneuver||{};
  if(m.type==='arrive')return '🏁 Вы на месте';
- const t=RU[m.type]||'Двигайтесь';const mod=MOD[m.modifier]||'';const nm=st.name?(' на '+st.name):'';
- return Math.round(st.distance)+' м — '+t+(mod?' '+mod:'')+nm;
+ const t=RU[m.type]||'Двигайтесь';const mod=MOD[m.modifier]||'';
+ return Math.round(st.distance)+' м — '+t+(mod?' '+mod:'');
 }
 function clearRouteLayers(){if(!rMap)return;rMap.eachLayer(l=>{if(l._routeLayer)rMap.removeLayer(l);});rPosMarker=null;}
 function markerAt(latlng,label,color){
@@ -1830,11 +1842,14 @@ function buildRoute(start,dest,destLabel){
   }
   const rt=j.routes[0];
   const c=rt.geometry.coordinates.map(x=>[x[1],x[0]]);
-  const pl=L.polyline(c,{color:'#2ecc71',weight:6,opacity:.9}).addTo(rMap);pl._routeLayer=1;
+  const pl1=L.polyline(c,{color:'#ffffff',weight:10,opacity:.9}).addTo(rMap);pl1._routeLayer=1;
+  const pl=L.polyline(c,{color:'#2ecc71',weight:6,opacity:.95}).addTo(rMap);pl._routeLayer=1;
   rSteps=rt.legs[0].steps||[];rIdx=0;rLine=c;
   const km=(rt.distance/1000).toFixed(1),min=Math.round(rt.duration/60);
-  $info.textContent='~'+km+' км · ~'+min+' мин · пункт: '+destLabel;
-  if(rSteps.length)document.getElementById('mapStep').textContent='➡ '+stepText(rSteps[0]);else document.getElementById('mapStep').textContent='Идите к: '+destLabel;
+  $info.textContent='пункт: '+destLabel;
+  document.getElementById('mapEta').textContent='~'+km+' км · ~'+min+' мин';
+  if(rSteps.length){document.getElementById('mapStep').innerHTML=arrowLabel(rSteps[0]);const nx=rSteps[1];document.getElementById('mapNext').textContent=nx?('потом: '+stepText(nx)):'';}
+  else document.getElementById('mapStep').textContent='Идите к: '+destLabel;
  }).catch(()=>{
   clearRouteLayers();markerAt(start,'A','#2f7de1');markerAt(dest,'B','#2ecc71');
   const pl=L.polyline([start,dest],{color:'#ffd23f',dashArray:'8 8',weight:4}).addTo(rMap);pl._routeLayer=1;
@@ -1848,18 +1863,32 @@ function startWatch(destLabel){
   rPos=[p.coords.latitude,p.coords.longitude];
   if(!rDest)return;
   if(!rPosMarker){
-   rPosMarker=L.marker(rPos,{icon:L.divIcon({className:'',html:'<div style="width:18px;height:18px;border-radius:50%;background:#2f7de1;border:3px solid #fff;box-shadow:0 2px 8px rgba(0,0,0,.5)"></div>',iconSize:[18,18],iconAnchor:[9,9]})}).addTo(rMap);
+   rPosMarker=L.marker(rPos,{icon:posMarkerIcon(rHeadDeg)}).addTo(rMap);
    rPosMarker._routeLayer=1;
   }
+  if(rPrev){
+   const dP=distM(rPrev,rPos);
+   if(dP>5){
+    const dy=Math.sin((rPos[1]-rPrev[1])*Math.PI/180)*20037.5, dx=Math.cos(rPos[0]*Math.PI/180)*Math.sin((rPos[1]-rPrev[1])*Math.PI/180)*20037.5;
+    let brg=Math.atan2(0,0);
+    const y=Math.sin((rPos[1]-rPrev[1])*Math.PI/180)*Math.cos(rPos[0]*Math.PI/180);
+    const x=Math.cos(rPrev[0]*Math.PI/180)*Math.sin(rPos[0]*Math.PI/180)-Math.sin(rPrev[0]*Math.PI/180)*Math.cos(rPos[0]*Math.PI/180)*Math.cos((rPos[1]-rPrev[1])*Math.PI/180);
+    brg=(Math.atan2(y,x)*180/Math.PI+360)%360;
+    rHeadDeg=brg;
+   }
+  }
+  rPrev=rPos;
   rPosMarker.setLatLng(rPos);
-  rMap.setView(rPos,17);
+  rPosMarker.setIcon(posMarkerIcon(rHeadDeg));
+  if(!rUserDragged)rMap.setView(rPos,17);
   const dTo=distM(rPos,rDest);
-  if(dTo<60){document.getElementById('mapStep').textContent='🏁 Вы на месте — '+destLabel;return;}
+  if(dTo<60){document.getElementById('mapStep').innerHTML='<span class="mi">🏁</span><span>Вы на месте — '+destLabel+'</span>';document.getElementById('mapNext').textContent='';return;}
   if(rLine){
    let mn=1e9;for(let i=0;i<rLine.length;i+=2){const d=distM(rPos,rLine[i]);if(d<mn)mn=d;}
    const now=Date.now();
    if(mn>180&&now-rRecalcT>10000){rRecalcT=now;buildRoute(rPos,rDest,destLabel);return;}
   }
+  let rem=0,remT=0;
   if(rSteps.length){
    while(rIdx<rSteps.length-1){
     const nxt=rSteps[rIdx+1];if(!nxt)break;
@@ -1867,11 +1896,21 @@ function startWatch(destLabel){
     if(!loc)break;
     if(distM(rPos,[loc[1],loc[0]])<45)rIdx++;else break;
    }
+   for(let i=rIdx;i<rSteps.length;i++){rem+=(rSteps[i].distance||0);remT+=(rSteps[i].duration||0);}
+   const $eta=document.getElementById('mapEta');
+   if($eta)$eta.textContent='~'+(rem/1000).toFixed(1)+' км · '+Math.round(remT/60)+' мин';
    const st=rSteps[rIdx];const loc=st.maneuver&&st.maneuver.location;
    let dd=loc?distM(rPos,[loc[1],loc[0]]):st.distance;
    if(dd>st.distance)dd=st.distance;
-   document.getElementById('mapStep').textContent=(st.maneuver.type==='arrive'?'🏁':Math.round(dd)+' м — ')+stepText(st);
-  }else document.getElementById('mapStep').textContent=Math.round(dTo)+' м — идите к: '+destLabel;
+   const txt=(st.maneuver.type==='arrive'?'Вы на месте':Math.round(dd)+' м — '+stepText(st));
+   document.getElementById('mapStep').innerHTML='<span class="mi">'+manIcon(st)+'</span><span>'+txt+'</span>';
+   const nx2=rSteps[rIdx+1];
+   document.getElementById('mapNext').textContent=nx2?('потом: '+stepText(nx2)):'';
+  }else{
+   document.getElementById('mapStep').textContent=Math.round(dTo)+' м — идите к: '+destLabel;
+   const $eta=document.getElementById('mapEta');
+   if($eta)$eta.textContent='';
+  }
  },()=>{},{enableHighAccuracy:true,maximumAge:2000,timeout:12000});
 }
 function openRouteMap(id){
@@ -1882,7 +1921,10 @@ function openRouteMap(id){
  document.getElementById('mapModal').classList.remove('hidden');
  document.getElementById('mapTitle').textContent=isWay?('🗺 Едем: '+destName):('🗺 Забрать: '+destName);
  document.getElementById('mapStep').textContent='Строим маршрут…';
- if(!rMap){rMap=L.map('mapDiv');L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(rMap);}
+ const $etaEl=document.getElementById('mapEta');if($etaEl)$etaEl.textContent='';
+ const $nxt=document.getElementById('mapNext');if($nxt)$nxt.textContent='';
+ rPrev=null;rHeadDeg=null;rUserDragged=0;
+ if(!rMap){rMap=L.map('mapDiv',{zoomControl:true});L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;});}
  setTimeout(()=>rMap.invalidateSize(),150);
  rMap.setView([53.2303,50.0603],13);
  const target=findPt(destName);
@@ -1916,7 +1958,7 @@ let townMaps={};
 function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
- L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(m);
+ L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}{r}.png',{maxZoom:19,subdomains:'abcd',attribution:'© OpenStreetMap © CARTO'}).addTo(m);
  Object.keys(GEO).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEO[k],{icon:ic}).addTo(m).bindPopup(k);});
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
