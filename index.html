@@ -200,8 +200,8 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div style="color:#8b93a7;font-size:13px;margin:4px 0 8px">Перетаскивай точку на нужное место — она сразу сохранится для всех. Пункты, отмеченные ✏️, уже двигали.</div>
  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
-  <button class="btn sm gray" onclick="resetGeo()">↩ Сбросить все правки</button>
   <button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые точки</button>
+  <button class="btn sm gray" onclick="checkGeoPts()">🔍 Проверить точки</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=108;
+const APP_V=109;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2129,6 +2129,31 @@ function payClose(){const m=document.getElementById('payModal');if(m)m.classList
 let GEOX=null;
 let GEO_MAIN=new Set();
 let GEO_HIDE=true;
+function saveGeoOnly(){
+ if(!S)return;
+ if(useRest){restPut('taxi_rozh/geo',S.geo||{__empty:1}).catch(()=>{});}
+ else{rootDb.child('geo').set(S.geo||{__empty:1}).catch(()=>{});}
+}
+function checkGeoPts(){
+ if(!isChief())return;
+ const loc=[];const ov=S.geo||{};
+ for(const k in ov){if(k==='__empty'||k==='__show')continue;const v=ov[k];if(!v)continue;loc.push((v&&v.name)?v.name:k);}
+ const show=arr=>arr.length?('('+arr.length+') '+arr.join(', ')):'— нет —';
+ edInfo('Ищу точки в базе...');
+ const fin=db=>{
+  let msg='ЛОКАЛЬНО '+show(loc)+'\n\nВ БАЗЕ '+show(db);
+  if(db.length===0&&loc.length){msg+='\n\nБаза пуста — сейчас запишу локальные точки в базу.';}
+  alert(msg);
+  if(db.length===0&&loc.length){saveGeoOnly();edInfo('📤 Точки записаны в базу');}
+ };
+ const cb=g=>{
+  const arr=[];const o=(g&&typeof g==='object')?g:{};
+  for(const k in o){if(k==='__empty'||k==='__show')continue;if(!o[k])continue;arr.push((o[k]&&o[k].name)?o[k].name:k);}
+  fin(arr);
+ };
+ if(useRest){restGet('taxi_rozh/geo').then(cb).catch(()=>fin([]));}
+ else{rootDb.child('geo').once('value').then(s=>cb(s.val())).catch(()=>fin([]));}
+}
 function geoWipe(){
  if(!S||role!=='disp')return;
  if(S.geo&&S.geo.__empty)return;
@@ -2226,7 +2251,7 @@ function renderEdPts(){
    const ll=m.getLatLng();
    S.geo=S.geo||{};S.geo[k]=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];
    GEOX[k]=S.geo[k];
-   save();
+   saveGeoOnly();
    edInfo('✅ «'+k+'» сохранено: '+ll.lat.toFixed(5)+', '+ll.lng.toFixed(5));
    renderEdPts();
   });
@@ -2279,7 +2304,7 @@ function openEdPt(k){
    if(name!==k)obj.name=name;
    S.geo[k]=obj;
   }
-  save();geoApply();renderEdPts();redrawTownPts();
+  saveGeoOnly();geoApply();renderEdPts();redrawTownPts();
   $('edModal').classList.add('hidden');
   edInfo('✅ «'+(k==='_new'?name:mapName(k))+'» сохранено');
  };
@@ -2296,14 +2321,14 @@ function delEdPt(){
  S.geo=S.geo||{};
  if(k==='_new'){delete S.geo._new;}
  else{const old=(typeof S.geo[k]==='object'&&S.geo[k]&&!Array.isArray(S.geo[k]))?S.geo[k]:{c:S.geo[k]||GEOX[k]};S.geo[k]=Object.assign({},old,{del:true});}
- save();geoApply();renderEdPts();redrawTownPts();
+ saveGeoOnly();geoApply();renderEdPts();redrawTownPts();
  $('edModal').classList.add('hidden');
  edInfo('🗑 Точка удалена');
 }
 function clearAllPts(){
  if(!isChief())return;
  if(!confirm('Убрать ВСЕ точки с карты (вшитые и добавленные)? Карта останется, добавишь свои с нуля.\n\nВернуть вшитые можно кнопкой «Вернуть вшитые точки».'))return;
- S.geo={__empty:1};S.geoEmpty=true;save();geoApply();renderEdPts();redrawTownPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
+ S.geo={__empty:1};S.geoEmpty=true;saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
 }
 function restoreBuiltIn(){
  if(!isChief())return;
@@ -2311,16 +2336,16 @@ function restoreBuiltIn(){
  if(shown){
   if(!confirm('Снова скрыть вшитые точки?'))return;
   if(S.geo)delete S.geo.__show;
-  save();geoApply();renderEdPts();redrawTownPts();edInfo('🙈 Вшитые точки скрыты');
+  saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('🙈 Вшитые точки скрыты');
  }else{
   if(!confirm('Вернуть вшитый справочник точек? Твои добавленные точки останутся.'))return;
   if(!S.geo)S.geo={};S.geo.__show=1;
-  save();geoApply();renderEdPts();redrawTownPts();edInfo('✅ Вшитые точки возвращены');
+  saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('✅ Вшитые точки возвращены');
  }
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
- if(S.geo&&S.geo.__show){S.geo={__show:1};}else{S.geo={__empty:1};S.geoEmpty=true;}save();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены — карта чистая');
+ if(S.geo&&S.geo.__show){S.geo={__show:1};}else{S.geo={__empty:1};S.geoEmpty=true;}saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены — карта чистая');
 }
 function geoBtn(){
  if(!navigator.geolocation){alert('Геолокация недоступна');return;}
