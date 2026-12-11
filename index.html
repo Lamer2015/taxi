@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=109;
+const APP_V=110;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -306,7 +306,7 @@ function startRestPoll(){
    const ch=mergeDrv(next.orders,next.drivers,r.drv);
    const cur=JSON.stringify([S&&S.drivers,S&&S.orders]),nw=JSON.stringify([next.drivers,next.orders]);
    if(cur!==nw||ch){S=next;geoWipe();render();syncNotifs();if(ch)save();}
-  }).catch(()=>{});
+  }).catch(()=>{if(S&&role==='disp'){restGet('taxi_rozh/geo').then(g=>{S.geo=g||{};geoApply();render();}).catch(()=>{});}});
  },4000);
 }
 
@@ -482,11 +482,13 @@ function afterLogin(u){
  return;
  }
  retried(()=>rootDb.once('value')).then(sn=>sn.val()).catch(()=>retried(()=>restGet('taxi_rozh'),2).then(v=>{useRest=true;startRestPoll();return v;})).then(data=>{
- data=data||{};S={drivers:data.drivers||[],orders:data.orders||[]};norm();
+ data=data||{};S={drivers:data.drivers||[],orders:data.orders||[]};
+ if(data.geo)S.geo=data.geo;norm();
  const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
  const needMe=!data.drv||S.drivers.some(d=>d&&d.uid&&!(data.drv[String(d.uid)]&&data.drv[String(d.uid)].me));
  if(!data.drv||chM||needMe)save();
  attachUsers();
+ loadGeoOnce();
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
@@ -2153,6 +2155,12 @@ function checkGeoPts(){
  };
  if(useRest){restGet('taxi_rozh/geo').then(cb).catch(()=>fin([]));}
  else{rootDb.child('geo').once('value').then(s=>cb(s.val())).catch(()=>fin([]));}
+}
+function loadGeoOnce(){
+ if(role!=='disp')return;
+ const done=g=>{if(g&&typeof g==='object')S.geo=g;geoApply();render();redrawTownPts();};
+ if(useRest){restGet('taxi_rozh/geo').then(g=>done(g)).catch(()=>{});}
+ else{rootDb.child('geo').once('value').then(sn=>done(sn.val())).catch(()=>{});}
 }
 function geoWipe(){
  if(!S||role!=='disp')return;
