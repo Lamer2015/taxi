@@ -201,6 +201,8 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm gray" onclick="resetGeo()">↩ Сбросить все правки</button>
+  <button class="btn sm" onclick="clearAllPts()">🗑 Убрать все точки</button>
+  <button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые точки</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
@@ -266,7 +268,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=101;
+const APP_V=104;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -827,7 +829,7 @@ function toggleShift(id){const d=S.drivers.find(x=>String(x.id)===String(id));if
 function clearMyHist(){
  if(role!=='drv')return;
  const d=S.drivers.find(x=>String(x.id)===String(uid));if(!d)return;
- d.histClear=Date.now();save();
+ d.histClear=Date.now();d.paidComm=0;save();
 }
 function setStatsReset(k){
  const nm={day:'за сегодня',mon:'за месяц',all:'за всё время'}[k]||'';
@@ -836,11 +838,28 @@ function setStatsReset(k){
  if(k==='day')S.statsResetDay=t;else if(k==='mon')S.statsResetMon=t;else S.statsReset=t;
  save();render();
 }
+function markPaid(id){
+ if(!profile||!profile.chief)return;
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ const hc=d.histClear||0;
+ const wk=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
+ const comm=wk.reduce((s,o)=>s+drvCommission(o,(+d.rate||13)),0);
+ const paid=(+d.paidComm||0);
+ const v=prompt('Сколько оплатил «'+d.name+'» (комиссия за период '+Math.round(comm)+' ₽, уже оплачено '+Math.round(paid)+' ₽)?','0');
+ if(v===null)return;
+ const n=parseFloat(String(v).replace(',','.'));
+ if(isNaN(n)||n<=0){alert('Введите сумму больше нуля');return;}
+ d.paidComm=paid+n;
+ if(!d.paidLog)d.paidLog=[];
+ d.paidLog.push({t:Date.now(),amt:+n.toFixed(2)});
+ save();
+ render();
+}
 function resetDrv(id){
  if(!profile||!profile.chief)return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
  if(!confirm('Сбросить накопления водителя «'+(d.name||'')+'» (заработок и комиссия к оплате обнулятся, новый счёт начнётся с нуля)?\n\nИстория заказов у руководителя сохранится полностью.'))return;
- d.histClear=Date.now();
+ d.histClear=Date.now();d.paidComm=0;
  try{if(USERS[id])usersDb.child(id+'/events').push({t:Date.now(),act:'расчёт с руководителем — накопления сброшены'});}catch(e){}
  save();
 }
@@ -1729,7 +1748,7 @@ function render(){
  const doneSum=finAll.filter(o=>o.status==='done').reduce((s,o)=>s+oTotal(o)-drvCommission(o,drvRate),0);
  const commSum=finAll.filter(o=>o.status==='done').reduce((s,o)=>s+drvCommission(o,drvRate),0);
  const hcD=(d&&d.histClear)||0;
- $('drvSums').innerHTML=`<div class="card"><div class="h2">Суммы</div><div class="stat"><span>Счёт ведётся с</span><b>${hcD?fmtD(hcD)+' '+fmtT(hcD):'начала работы'}</b></div><div class="stat"><span>Комиссия к оплате</span><b style="color:#ff8a8a">${Math.round(commSum)} ₽</b></div><div class="oline" style="color:#8b93a7"><span>Сброс после расчёта делает руководитель</span></div></div>`;
+ $('drvSums').innerHTML=`<div class="card"><div class="h2">Суммы</div><div class="stat"><span>Счёт ведётся с</span><b>${hcD?fmtD(hcD)+' '+fmtT(hcD):'начала работы'}</b></div><div class="stat"><span>Комиссия к оплате</span><b style="color:#ff8a8a">${Math.round(commSum)} ₽</b></div><div class="oline" style="color:#8b93a7"><span>Сброс после расчёта делает руководитель</span></div><button class="btn" style="width:100%;margin-top:8px" onclick="payCommModal()">💳 Оплатить комиссию</button></div>`;
  $('drvOrders').innerHTML='<div class="h2">Мои заказы</div>'+(mine.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет активных заказов</div>');
  $('drvHist').innerHTML='<div class="h2">История заказов (последние 10)</div>'+(fin.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет выполненных заказов</div>');
  siteAutoCheck();
@@ -1808,7 +1827,9 @@ function render(){
   const pay=wk.reduce((s,o)=>s+oTotal(o)-drvCommission(o,(+d.rate||13)),0);
   const wsum=wk.reduce((s,o)=>s+(+o.waitFee||0),0);
   const comm=wk.reduce((s,o)=>s+drvCommission(o,(+d.rate||13)),0);
-  return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+(+d.rate||13)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px"><button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button></div></div>`;
+  const paidC=(+d.paidComm||0);
+  const restC=Math.max(0,comm-paidC);
+  return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+(+d.rate||13)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${d.id}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button></div></div>`;
  }).join(''):'<div class="card" style="color:#8b93a7">Водителей нет</div>');
  $('btnHistDel').classList.toggle('hidden',!(profile&&profile.chief));
  }
@@ -2070,9 +2091,43 @@ function closeRouteMap(){
 }
 const CHIEF_UID='G6rkaawZe2gVKpAIF8ANkx16hnp1';
 function isChief(){return role==='disp'&&(!!(profile&&profile.chief)||uid===CHIEF_UID);}
+const PAYEE={name:'ИП Чистяков Павел Геннадьевич',short:'ИП ЧИСТЯКОВ ПАВЕЛ ГЕННАДЬЕВИЧ',inn:'636706583745',ogrn:'325632700022782',acc:'40802810454740007649',accPretty:'40802 810 4 5474 0007649',bank:'ПОВОЛЖСКИЙ БАНК ПАО СБЕРБАНК',bic:'043601607',purpose:'Оплата комиссии такси'};
+function payCommCopy(){
+ const t='Получатель: '+PAYEE.short+'\nИНН: '+PAYEE.inn+'\nСчёт: '+PAYEE.accPretty+'\nБанк: '+PAYEE.bank+'\nБИК: '+PAYEE.bic+'\nНазначение: '+PAYEE.purpose;
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(()=>alert('Реквизиты скопированы — вставь их в приложение банка'),function(){payCopy2(t);});}else payCopy2(t);
+}
+function payCopy2(t){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();try{document.execCommand('copy');alert('Реквизиты скопированы');}catch(e){alert(t);}ta.remove();}
+function payCommModal(){
+ const d=S.drivers.find(x=>String(x.id)===String(uid));
+ const hc=(d&&d.histClear)||0;
+ const wk=S.orders.filter(o=>String(o.drvId)===String(uid)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
+ const comm=wk.reduce((s,o)=>s+drvCommission(o,(+(d&&d.rate)||13)),0);
+ const paid=(d&&d.paidComm)||0;
+ const rest=Math.max(0,comm-paid);
+ let m=document.getElementById('payModal');
+ if(!m){
+  m=document.createElement('div');m.id='payModal';m.className='ovl';
+  m.innerHTML=`<div style="background:#1b2237;border:1px solid #2c3859;border-radius:16px;padding:16px;max-width:420px;width:92vw;max-height:86vh;overflow:auto"><div class="h2">💳 Оплата комиссии</div><div class="stat"><span>Комиссия за период</span><b id="payTotal"></b></div><div class="stat"><span>Уже оплачено</span><b id="payPaid"></b></div><div class="stat"><span>Осталось оплатить</span><b style="color:#ff8a8a" id="payRest"></b></div><div style="background:#12182b;border:1px solid #2c3859;border-radius:12px;padding:12px;margin:10px 0;font-size:14px;line-height:1.7"><b>Получатель:</b> ${PAYEE.short}<br><b>Счёт:</b> ${PAYEE.accPretty}<br><b>Банк:</b> ${PAYEE.bank}<br><b>БИК:</b> ${PAYEE.bic}<br><b>ИНН:</b> ${PAYEE.inn}<br><b>Назначение платежа:</b> ${PAYEE.purpose}</div><div style="color:#8b93a7;font-size:12px;margin-bottom:8px">Открой приложение своего банка → «Перевод по реквизитам» → вставь скопированные реквизиты → сумму возьми из строки «Осталось оплатить».</div><div style="color:#cfd4e0;font-size:13px;margin:8px 0 4px">Или открой приложение банка (реквизиты скопируются сами):</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><button class="btn sm" onclick="payOpenBank('Сбербанк','bank100000000004://')">🟢 Сбербанк</button><button class="btn sm" onclick="payOpenBank('Т-Банк','bank500000000111://')">🟡 Т-Банк</button><button class="btn sm" onclick="payOpenBank('Альфа-Банк','bank100000000001://')">🔴 Альфа</button><button class="btn sm" onclick="payOpenBank('ВТБ','bank100000000022://')">🔵 ВТБ</button></div><div style="color:#8b93a7;font-size:11px;margin-top:4px">Не открылось? Установи приложение банка или переведи по реквизитам вручную.</div><div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm gray" style="flex:1" onclick="payCommCopy()">📋 Скопировать реквизиты</button><button class="btn sm gray" style="flex:1" onclick="payClose()">Закрыть</button></div><div style="color:#8b93a7;font-size:12px;margin-top:8px">После перевода напиши руководителю — он отметит оплату, и сумма спадёт.</div></div>`;
+  document.body.appendChild(m);
+ }
+ $('payTotal').textContent=Math.round(comm)+' ₽';
+ $('payPaid').textContent=Math.round(paid)+' ₽';
+ $('payRest').textContent=Math.round(rest)+' ₽';
+ m.classList.remove('hidden');
+}
+
+function payOpenBank(nm,scheme){
+ payCommCopy();
+ const t=navigator.userAgent;
+ if(/iPhone|iPad/.test(t)){const f=document.createElement('iframe');f.style.display='none';document.body.appendChild(f);f.src=scheme;setTimeout(()=>{f.remove();},2500);}
+ else{try{window.location.assign(scheme);}catch(e){}}
+ setTimeout(()=>{try{document.getElementById('payModal').classList.add('hidden');}catch(e){}},1200);
+}
+function payClose(){const m=document.getElementById('payModal');if(m)m.classList.add('hidden');}
+
 let GEOX=null;
 function geoApply(){
- GEOX=Object.assign({},GEO);
+ if(S&&S.geoEmpty){GEOX={};}else{GEOX=Object.assign({},GEO);}
  const ov=(S&&S.geo)||{};
  for(const k in ov){const v=ov[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
   if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
@@ -2215,6 +2270,16 @@ function delEdPt(){
  save();geoApply();renderEdPts();
  $('edModal').classList.add('hidden');
  edInfo('🗑 Точка удалена');
+}
+function clearAllPts(){
+ if(!isChief())return;
+ if(!confirm('Убрать ВСЕ точки с карты (вшитые и добавленные)? Карта останется, добавишь свои с нуля.\n\nВернуть вшитые можно кнопкой «Вернуть вшитые точки».'))return;
+ S.geo={};S.geoEmpty=true;save();geoApply();renderEdPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
+}
+function restoreBuiltIn(){
+ if(!isChief())return;
+ if(!confirm('Вернуть вшитые точки справочника? Твои добавленные точки тоже вернутся.'))return;
+ S.geoEmpty=false;save();geoApply();renderEdPts();edInfo('✅ Вшитые точки возвращены');
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
