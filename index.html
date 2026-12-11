@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=112;
+const APP_V=113;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2216,6 +2216,19 @@ function initTownMap(elId){
 
 let edMap=null,edLayer=null,edAddMode=false;
 function edInfo(t){const e=document.getElementById('edMapInfo');if(e)e.textContent=t;}
+function edMsg(t){
+ edInfo(t);
+ try{
+  showOvl('<div class="h2">Сообщение</div><div style="color:#cfd4e0;white-space:pre-wrap;font-size:15px;line-height:1.5">'+esc(t)+'</div><div class="btnrow"><button class="btn" onclick="closeOvl()">Понятно</button></div>');
+ }catch(e){}
+}
+window.addEventListener('error',function(ev){
+ try{
+  var t='⚠ Ошибка: '+((ev&&ev.message)||'неизвестно')+(ev&&ev.lineno?' (строка '+ev.lineno+')':'');
+  var el=document.getElementById('edMapInfo');
+  if(el)el.textContent=t;
+ }catch(e){}
+});
 function startAddPt(){
  if(!edMap)return;
  edAddMode=true;
@@ -2289,16 +2302,17 @@ function openEdPt(k){
   $('edLng').value=Array.isArray(_c)?_c[1]:'';
   const _me=document.getElementById('edGeoMe');
   if(_me)_me.onclick=()=>{
-   if(!navigator.geolocation){alert('Геолокация недоступна');return;}
+   if(!navigator.geolocation){edMsg('Геолокация недоступна');return;}
    _me.textContent='📍 Определяю…';
    navigator.geolocation.getCurrentPosition(p=>{
     $('edLat').value=+p.coords.latitude.toFixed(6);
     $('edLng').value=+p.coords.longitude.toFixed(6);
     _me.textContent='📍 Взять моё местоположение';
     edInfo('📍 Место поймано — нажми «💾 Сохранить»');
-   },()=>{_me.textContent='📍 Взять моё местоположение';alert('Не смог определить местоположение — проверь разрешение');},{enableHighAccuracy:true,timeout:15000});
+   },()=>{_me.textContent='📍 Взять моё местоположение';edMsg('Не смог определить местоположение — проверь разрешение');},{enableHighAccuracy:true,timeout:15000});
   };
  $('edPtSave').onclick=()=>{
+ try{
   const name=$('edName').value.trim();
   const addr=$('edAddr').value.trim();
   const al=$('edAlias').value.split(/[,;]+/).map(x=>x.trim()).filter(x=>x);
@@ -2307,13 +2321,13 @@ function openEdPt(k){
   S.geo=S.geo||{};
   const prev=(!Array.isArray(S.geo[k])&&S.geo[k])||{};
   const c=Array.isArray(S.geo[k])?S.geo[k]:(prev.c||GEOX[k]);
-  if(!c||!c.length){alert('Не заданы координаты — кликни по карте или нажми «📍 Взять моё местоположение»');return;}
-  if(!name){alert('Впишите название точки');return;}
+  if(!c||!c.length){edMsg('Не заданы координаты — кликни по карте в редакторе или нажми «📍 Взять моё местоположение», потом «Сохранить»');return;}
+  if(!name){edMsg('Впишите название точки');return;}
   const obj={c:c};
   if(addr)obj.addr=addr;if(al.length)obj.al=al;
   if(k==='_new'){
    let key=normPt(name);
-   if(!key){alert('Название должно содержать буквы или цифры');return;}
+   if(!key){edMsg('Название должно содержать буквы или цифры');return;}
    if(GEOX[key]&&key!=='_new')key=key+'_2';
    obj.name=name;
    S.geo[key]=obj;delete S.geo._new;
@@ -2324,6 +2338,7 @@ function openEdPt(k){
   saveGeoOnly();geoApply();renderEdPts();redrawTownPts();
   $('edModal').classList.add('hidden');
   edInfo('✅ «'+(k==='_new'?name:mapName(k))+'» сохранено');
+ }catch(e){edMsg('⚠ Сохранение не сработало: '+((e&&e.message)||e)+'. Скинь мне этот текст.');}
  };
  $('edPtCancel').onclick=()=>{
   $('edModal').classList.add('hidden');
@@ -2365,7 +2380,7 @@ function resetGeo(){
  if(S.geo&&S.geo.__show){S.geo={__show:1};}else{S.geo={__empty:1};S.geoEmpty=true;}saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены — карта чистая');
 }
 function geoBtn(){
- if(!navigator.geolocation){alert('Геолокация недоступна');return;}
+ if(!navigator.geolocation){edMsg('Геолокация недоступна');return;}
  const el=Object.keys(townMaps)[0];if(!el)return;const m=townMaps[el];
  navigator.geolocation.getCurrentPosition(p=>{
   L.marker([p.coords.latitude,p.coords.longitude]).addTo(m);
