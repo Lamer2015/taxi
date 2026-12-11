@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=110;
+const APP_V=111;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -476,7 +476,7 @@ function afterLogin(u){
  if(role==='drv'){
  loadDrv().then(data=>{
  S={drivers:data.drivers,orders:data.orders};norm();
- attachUsers();attachDrvLive();
+ attachUsers();attachDrvLive();attachGeoLive();
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  return;
@@ -489,12 +489,13 @@ function afterLogin(u){
  if(!data.drv||chM||needMe)save();
  attachUsers();
  loadGeoOnce();
+ attachGeoLive();
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
 }
 auth.onAuthStateChanged(u=>{
- if(!u){uid=null;profile=null;S=null;USERS={};try{rootDb.off();usersDb.off();}catch(e){}usersAttached=false;drvAttached=false;if(restTimer){clearInterval(restTimer);restTimer=null;}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
+ if(!u){uid=null;profile=null;S=null;USERS={};try{rootDb.off();usersDb.off();}catch(e){}usersAttached=false;drvAttached=false;geoAttached=false;if(restTimer){clearInterval(restTimer);restTimer=null;}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
  afterLogin(u);
 });
 
@@ -2157,10 +2158,18 @@ function checkGeoPts(){
  else{rootDb.child('geo').once('value').then(s=>cb(s.val())).catch(()=>fin([]));}
 }
 function loadGeoOnce(){
- if(role!=='disp')return;
+ if(!S||!role)return;
  const done=g=>{if(g&&typeof g==='object')S.geo=g;geoApply();render();redrawTownPts();};
  if(useRest){restGet('taxi_rozh/geo').then(g=>done(g)).catch(()=>{});}
  else{rootDb.child('geo').once('value').then(sn=>done(sn.val())).catch(()=>{});}
+}
+function attachGeoLive(){
+ if(geoAttached)return;geoAttached=true;
+ rootDb.child('geo').on('value',snap=>{
+  if(!S)return;const g=snap.val();
+  if(g&&typeof g==='object')S.geo=g;
+  geoApply();render();redrawTownPts();
+ });
 }
 function geoWipe(){
  if(!S||role!=='disp')return;
