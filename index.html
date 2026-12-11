@@ -268,7 +268,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=105;
+const APP_V=106;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2126,11 +2126,15 @@ function payOpenBank(nm,scheme){
 function payClose(){const m=document.getElementById('payModal');if(m)m.classList.add('hidden');}
 
 let GEOX=null;
+let GEO_MAIN=new Set();
 function geoApply(){
  const _emptyF=(S&&(S.geoEmpty||(S.geo&&S.geo.__empty)))?true:false;
  if(_emptyF){GEOX={};}else{GEOX=Object.assign({},GEO);}
+ GEO_MAIN=new Set(Object.keys(GEOX));
  const ov=(S&&S.geo)||{};
  for(const k in ov){const v=ov[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
+  if(k==='__empty')continue;
+  GEO_MAIN.add(k);
   if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
 }
 function mapName(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.name?v.name:k;}
@@ -2138,11 +2142,18 @@ function mapAddr(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.addr?v.addr:'
 let townMaps={};
 let showStreets=false;
 const GEO_HIDDEN=new Set(["усов","мясоед","центр","совецкая","чёртик","почта фокина","комсомол 17"]);const GEO_STREETS=new Set(["40лет","гвардей","заводс","западн","колхозн","крестьян","крестьянская","ленинград","лермонт","лесная","луговая","молодежная","молодёж","московс","московская","н.раб","новораб","овражн","пацаева","песочн","пионерс","полевая","пушкин","пушкина","родников","садовая","советс","совецкая","совхозн","фабрич","фабричн","фрунз","фрунзе","хлебная","централ","чехов","шоссей","юбилейн","победы","фокина","центр"]);
+function drawTownPts(m,g){
+ if(!m||!g)return;g.clearLayers();
+ Object.keys(GEO_MAIN).filter(k=>!(S&&S.geo&&S.geo[k]&&S.geo[k].del)&&(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)&&GEOX[k]).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(g).bindPopup(mapName(k)+(mapAddr(k)?'<br><span style=\'color:#8b93a7\'>'+mapAddr(k)+'</span>':''));});
+}
+function redrawTownPts(){Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(m&&m.__geoLayer)drawTownPts(m,m.__geoLayer);});}
 function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
- Object.keys(GEO).filter(k=>!(S&&S.geo&&S.geo[k]&&S.geo[k].del)&&(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(m).bindPopup(mapName(k)+(mapAddr(k)?'<br><span style=\'color:#8b93a7\'>'+mapAddr(k)+'</span>':''));});
+ const gpts=L.layerGroup().addTo(m);
+ drawTownPts(m,gpts);
+ m.__geoLayer=gpts;
  townMaps[elId]=m;
  setTimeout(()=>m.invalidateSize(),100);
 }
@@ -2153,6 +2164,7 @@ function startAddPt(){
  if(!edMap)return;
  edAddMode=true;
  edInfo('👆 Кликни на карте место новой точки');
+ renderEdPts();
 }
 function initEdMap(){
  if(!isChief())return;
@@ -2189,10 +2201,11 @@ function renderEdPts(){
  const zoomed=edMap.getZoom()>=15;
  const ov=(S&&S.geo)||{};
  Object.keys(GEOX).forEach(k=>{
+  if(GEO_MAIN&&GEO_MAIN.size&&!GEO_MAIN.has(k))return;
   if(S&&S.geo&&S.geo[k]&&S.geo[k].del)return;
   const c=GEOX[k];
   const nm=mapName(k);
-  const m=L.marker(c,{draggable:true});
+  const m=L.marker(c,{draggable:true,interactive:!edAddMode});
   m.bindTooltip((zoomed?nm+' ':'')+(ov[k]?'✏️':''),{permanent:zoomed,direction:'right',offset:[8,0]});
   m.on('click',()=>{window.__edKey=k;openEdPt(k);});
   m.on('dragend',()=>{
@@ -2238,6 +2251,7 @@ function openEdPt(k){
   S.geo=S.geo||{};
   const prev=(!Array.isArray(S.geo[k])&&S.geo[k])||{};
   const c=Array.isArray(S.geo[k])?S.geo[k]:(prev.c||GEOX[k]);
+  if(!c||!c.length){alert('Не заданы координаты — кликни по карте или нажми «📍 Взять моё местоположение»');return;}
   if(!name){alert('Впишите название точки');return;}
   const obj={c:c};
   if(addr)obj.addr=addr;if(al.length)obj.al=al;
@@ -2251,7 +2265,7 @@ function openEdPt(k){
    if(name!==k)obj.name=name;
    S.geo[k]=obj;
   }
-  save();geoApply();renderEdPts();
+  save();geoApply();renderEdPts();redrawTownPts();
   $('edModal').classList.add('hidden');
   edInfo('✅ «'+mapName(k)+'» сохранено');
  };
@@ -2268,23 +2282,23 @@ function delEdPt(){
  S.geo=S.geo||{};
  if(k==='_new'){delete S.geo._new;}
  else{const old=(typeof S.geo[k]==='object'&&S.geo[k]&&!Array.isArray(S.geo[k]))?S.geo[k]:{c:S.geo[k]||GEOX[k]};S.geo[k]=Object.assign({},old,{del:true});}
- save();geoApply();renderEdPts();
+ save();geoApply();renderEdPts();redrawTownPts();
  $('edModal').classList.add('hidden');
  edInfo('🗑 Точка удалена');
 }
 function clearAllPts(){
  if(!isChief())return;
  if(!confirm('Убрать ВСЕ точки с карты (вшитые и добавленные)? Карта останется, добавишь свои с нуля.\n\nВернуть вшитые можно кнопкой «Вернуть вшитые точки».'))return;
- S.geo={__empty:1};S.geoEmpty=true;save();geoApply();renderEdPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
+ S.geo={__empty:1};S.geoEmpty=true;save();geoApply();renderEdPts();redrawTownPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
 }
 function restoreBuiltIn(){
  if(!isChief())return;
  if(!confirm('Вернуть вшитые точки справочника? Твои добавленные точки тоже вернутся.'))return;
- if(S.geo){delete S.geo.__empty;}S.geoEmpty=false;save();geoApply();renderEdPts();edInfo('✅ Вшитые точки возвращены');
+ if(S.geo){delete S.geo.__empty;}S.geoEmpty=false;save();geoApply();renderEdPts();redrawTownPts();edInfo('✅ Вшитые точки возвращены');
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
- S.geo={};save();geoApply();renderEdPts();edInfo('Правки сброшены');
+ S.geo={};save();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены');
 }
 function geoBtn(){
  if(!navigator.geolocation){alert('Геолокация недоступна');return;}
