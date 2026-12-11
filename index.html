@@ -268,7 +268,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=104;
+const APP_V=105;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2127,7 +2127,8 @@ function payClose(){const m=document.getElementById('payModal');if(m)m.classList
 
 let GEOX=null;
 function geoApply(){
- if(S&&S.geoEmpty){GEOX={};}else{GEOX=Object.assign({},GEO);}
+ const _emptyF=(S&&(S.geoEmpty||(S.geo&&S.geo.__empty)))?true:false;
+ if(_emptyF){GEOX={};}else{GEOX=Object.assign({},GEO);}
  const ov=(S&&S.geo)||{};
  for(const k in ov){const v=ov[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
   if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
@@ -2274,12 +2275,12 @@ function delEdPt(){
 function clearAllPts(){
  if(!isChief())return;
  if(!confirm('Убрать ВСЕ точки с карты (вшитые и добавленные)? Карта останется, добавишь свои с нуля.\n\nВернуть вшитые можно кнопкой «Вернуть вшитые точки».'))return;
- S.geo={};S.geoEmpty=true;save();geoApply();renderEdPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
+ S.geo={__empty:1};S.geoEmpty=true;save();geoApply();renderEdPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
 }
 function restoreBuiltIn(){
  if(!isChief())return;
  if(!confirm('Вернуть вшитые точки справочника? Твои добавленные точки тоже вернутся.'))return;
- S.geoEmpty=false;save();geoApply();renderEdPts();edInfo('✅ Вшитые точки возвращены');
+ if(S.geo){delete S.geo.__empty;}S.geoEmpty=false;save();geoApply();renderEdPts();edInfo('✅ Вшитые точки возвращены');
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
