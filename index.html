@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=111;
+const APP_V=112;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -378,7 +378,7 @@ function errTxt(e){
 }
 
 /* ---- живая синхронизация ---- */
-let usersAttached=false,drvAttached=false;
+let usersAttached=false,drvAttached=false,geoAttached=false;
 function attachUsers(){
  if(usersAttached||!uid)return;usersAttached=true;
  if(role==='disp'){usersDb.on('value',snap=>{USERS=snap.val()||{};if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();});return;}
