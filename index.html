@@ -201,7 +201,6 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm gray" onclick="resetGeo()">↩ Сбросить все правки</button>
-  <button class="btn sm" onclick="clearAllPts()">🗑 Убрать все точки</button>
   <button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые точки</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
@@ -268,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=107;
+const APP_V=108;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -306,7 +305,7 @@ function startRestPoll(){
    const next=Object.assign({drivers:[],orders:[]},r);delete next.pass;delete next.fb;normNext(next);
    const ch=mergeDrv(next.orders,next.drivers,r.drv);
    const cur=JSON.stringify([S&&S.drivers,S&&S.orders]),nw=JSON.stringify([next.drivers,next.orders]);
-   if(cur!==nw||ch){S=next;render();syncNotifs();if(ch)save();}
+   if(cur!==nw||ch){S=next;geoWipe();render();syncNotifs();if(ch)save();}
   }).catch(()=>{});
  },4000);
 }
@@ -423,7 +422,9 @@ function loadDrv(){
 rootDb.on('value',snap=>{
  if(!S||role!=='disp')return;
  const r=snap.val()||{};
- S={drivers:r.drivers||[],orders:r.orders||[]};norm();
+ S={drivers:r.drivers||[],orders:r.orders||[]};
+ if(r.geo)S.geo=r.geo;
+ geoWipe();norm();
  if(mergeDrv(S.orders,S.drivers,r.drv))save();
  render();syncNotifs();
 });
@@ -2127,10 +2128,23 @@ function payClose(){const m=document.getElementById('payModal');if(m)m.classList
 
 let GEOX=null;
 let GEO_MAIN=new Set();
+let GEO_HIDE=true;
+function geoWipe(){
+ if(!S||role!=='disp')return;
+ if(S.geo&&S.geo.__empty)return;
+ if(S.geo&&S.geo.__show)return;
+ const keep={},ov=S.geo||{};
+ for(const k in ov){if(k==='__empty')continue;if(!GEO[k])keep[k]=ov[k];}
+ S.geo=Object.assign({__empty:1},keep);
+ geoApply();
+ if(useRest){restPut('taxi_rozh/geo',S.geo).catch(()=>{});}
+ else{rootDb.child('geo').set(S.geo).catch(()=>{});}
+}
 function geoApply(){
+ const _showF=!!(S&&S.geo&&S.geo.__show);
  const _emptyF=(S&&(S.geoEmpty||(S.geo&&S.geo.__empty)))?true:false;
- if(_emptyF){GEOX={};}else{GEOX=Object.assign({},GEO);}
- GEO_MAIN=new Set(Object.keys(GEOX));
+ if((_emptyF||GEO_HIDE)&&!_showF){GEOX={};GEO_MAIN=new Set();}
+ else{GEOX=Object.assign({},GEO);GEO_MAIN=new Set(Object.keys(GEOX));}
  const ov=(S&&S.geo)||{};
  for(const k in ov){const v=ov[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
   if(k==='__empty')continue;
@@ -2293,12 +2307,20 @@ function clearAllPts(){
 }
 function restoreBuiltIn(){
  if(!isChief())return;
- if(!confirm('Вернуть вшитые точки справочника? Твои добавленные точки тоже вернутся.'))return;
- if(S.geo){delete S.geo.__empty;}S.geoEmpty=false;save();geoApply();renderEdPts();redrawTownPts();edInfo('✅ Вшитые точки возвращены');
+ const shown=!!(S&&S.geo&&S.geo.__show);
+ if(shown){
+  if(!confirm('Снова скрыть вшитые точки?'))return;
+  if(S.geo)delete S.geo.__show;
+  save();geoApply();renderEdPts();redrawTownPts();edInfo('🙈 Вшитые точки скрыты');
+ }else{
+  if(!confirm('Вернуть вшитый справочник точек? Твои добавленные точки останутся.'))return;
+  if(!S.geo)S.geo={};S.geo.__show=1;
+  save();geoApply();renderEdPts();redrawTownPts();edInfo('✅ Вшитые точки возвращены');
+ }
 }
 function resetGeo(){
  if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
- S.geo={};save();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены');
+ if(S.geo&&S.geo.__show){S.geo={__show:1};}else{S.geo={__empty:1};S.geoEmpty=true;}save();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены — карта чистая');
 }
 function geoBtn(){
  if(!navigator.geolocation){alert('Геолокация недоступна');return;}
