@@ -63,6 +63,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 .chk{display:flex;align-items:center;gap:8px;color:#8b93a7;font-size:14px;margin-top:8px}
 .chk input{width:auto;margin:0;transform:scale(1.2)}
 .ovl{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(10,12,18,.92);z-index:50;padding:16px;overflow:auto}
+body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 .pimg{width:100%;max-width:420px;border-radius:10px;margin:6px 0;display:block}
 .docwarn{color:#ff8a8a;font-size:13px;margin:4px 0}
 .docok{color:#7ee08a;font-size:13px;margin:4px 0}
@@ -267,7 +268,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=122;
+const APP_V=123;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2221,7 +2222,7 @@ function initTownMap(elId){
 }
 
 let edMap=null,edLayer=null,edAddMode=false;
-function edInfo(t){const e=document.getElementById('edMapInfo');if(e)e.textContent=t;}
+function edInfo(t){const e=document.getElementById('edMapInfo');if(e)e.textContent=t;const f=document.getElementById('fsMsg');if(f)f.textContent=t;}
 function edMsg(t){
  edInfo(t);
  try{
@@ -2270,12 +2271,15 @@ function initEdMap(){
  renderEdPts();
 }
 
+function fsInvalidate(id){const m=townMaps[id];if(m)m.invalidateSize();}
 function fsMap(id){
  const el=$(id);if(!el)return;
  if(el.__fs){
   document.body.classList.remove('fsOn');
   el.setAttribute('style',el.__fs);el.__fs=null;
   const x=$('fsExit');if(x)x.remove();
+  const bar=$('fsBar');if(bar)bar.remove();
+  const msg=$('fsMsg');if(msg)msg.remove();
  }else{
   el.__fs=el.getAttribute('style')||'';
   document.body.classList.add('fsOn');
@@ -2284,6 +2288,19 @@ function fsMap(id){
   b.id='fsExit';b.className='btn sm';b.textContent='✕ Свернуть карту';
   b.style.cssText='position:fixed;top:10px;right:10px;z-index:3001';
   b.onclick=()=>fsMap(id);document.body.appendChild(b);
+  const bar=document.createElement('div');
+  bar.id='fsBar';
+  bar.style.cssText='position:fixed;top:10px;left:60px;right:60px;z-index:3001;display:flex;gap:6px;flex-wrap:wrap';
+  bar.innerHTML=(id==='edMap')
+   ?'<button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button><button class="btn sm gray" onclick="checkGeoPts()">🔍 Проверить точки</button><button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые</button><button class="btn sm" onclick="edMap.invalidateSize()">🔄 Обновить</button>'
+   :'<button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm" onclick="fsInvalidate(\''+id+'\')">🔄 Обновить</button>';
+  document.body.appendChild(bar);
+  if(id==='edMap'){
+   const msg=document.createElement('div');
+   msg.id='fsMsg';msg.textContent='Работа с точками: нажми на точку — откроется карточка';
+   msg.style.cssText='position:fixed;bottom:12px;left:12px;z-index:3001;color:#ffd54a;font-size:13px;background:rgba(13,27,51,.85);padding:8px 12px;border-radius:10px;max-width:70vw';
+   document.body.appendChild(msg);
+  }
  }
  setTimeout(()=>{if(id==='edMap'&&edMap)edMap.invalidateSize();else if(townMaps[id])townMaps[id].invalidateSize();},120);
 }
