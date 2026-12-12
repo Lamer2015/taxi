@@ -202,7 +202,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые точки</button>
   <button class="btn sm gray" onclick="checkGeoPts()">🔍 Проверить точки</button>
-  <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
+  <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button><button class="btn sm gray" onclick="fsMap('edMap')">⛶ Во весь экран</button>
  </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
  <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
@@ -238,7 +238,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  </div>
 
  <div id="p-map" class="panel hidden">
- <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button></div></div>
+ <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray" onclick="fsMap('fullMap')">⛶ Во весь экран</button></div></div>
  <div id="fullMap" style="height:62vh;border-radius:14px;overflow:hidden"></div>
  <div id="fullMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div>
  </div>
@@ -249,7 +249,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <button data-t="drvm">Карта</button>
  </div>
  <div id="p-driver" class="panel hidden">
- <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button></div></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
+ <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray" onclick="fsMap('drvMapBox')">⛶ Во весь экран</button></div></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
  <div id="drvInfo"></div>
  <div id="drvOrders"></div>
  <div id="drvSettingsBox" class="hidden"><div class="tabs" id="drvSetTabs" style="margin-bottom:10px">
@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=120;
+const APP_V=121;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -494,7 +494,15 @@ function showPanel(p){
  $('p-driver').classList.toggle('hidden',role!=='drv');
  if(role==='drv')$('drvTabs').classList.remove('hidden');
  document.querySelectorAll('#mainTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===p));
- const _mt=$('setTabs').querySelector('[data-s=map]');if(_mt)_mt.classList.toggle('hidden',!isChief());
+ const _mt=$('setTabs').querySelector('[data-s=map]');if(_mt)_mt.classList.add('hidden');
+ const _fm=$('fullMap');if(_fm)_fm.classList.toggle('hidden',role==='disp'&&isChief()&&curPanel==='map');
+ const _fi=$('fullMapInfo');if(_fi)_fi.classList.toggle('hidden',role==='disp'&&isChief()&&curPanel==='map');
+ if(role==='disp'&&isChief()&&curPanel==='map'){
+  const _sm=$('setSubMap'),_pm=$('p-map');
+  if(_sm&&_pm&&_sm.parentElement!==_pm)_pm.appendChild(_sm);
+  if(_sm)_sm.classList.remove('hidden');
+  setTimeout(()=>initEdMap(),140);
+ }
  render();
 }
 document.querySelectorAll('#mainTabs button').forEach(b=>b.onclick=()=>{showPanel(b.dataset.t);if(b.dataset.t==='map')setTimeout(()=>initTownMap('fullMap'),120);});
@@ -2264,6 +2272,24 @@ function initEdMap(){
  setTimeout(()=>{if(edMap)edMap.invalidateSize();},60);
  setTimeout(()=>{if(edMap)edMap.invalidateSize();},700);
  renderEdPts();
+}
+
+function fsMap(id){
+ const el=$(id);if(!el)return;
+ if(el.__fs){
+  document.body.classList.remove('fsOn');
+  el.setAttribute('style',el.__fs);el.__fs=null;
+  const x=$('fsExit');if(x)x.remove();
+ }else{
+  el.__fs=el.getAttribute('style')||'';
+  document.body.classList.add('fsOn');
+  el.setAttribute('style','position:fixed;inset:0;z-index:3000;height:100vh;width:100vw;border-radius:0;overflow:hidden;background:#0d1b33');
+  const b=document.createElement('button');
+  b.id='fsExit';b.className='btn sm';b.textContent='✕ Свернуть карту';
+  b.style.cssText='position:fixed;top:10px;right:10px;z-index:3001';
+  b.onclick=()=>fsMap(id);document.body.appendChild(b);
+ }
+ setTimeout(()=>{if(id==='edMap'&&edMap)edMap.invalidateSize();else if(townMaps[id])townMaps[id].invalidateSize();},120);
 }
 function renderEdPts(){
  if(!edMap||!edLayer)return;
