@@ -215,7 +215,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div class="h2">📊 Сводка</div>
  <div id="summaryBox"></div>
  </div>
- <div id="setSubDrv" class="hidden"><div id="p-drivers" class="panel hidden">
+ <div id="setSubDrv" class="hidden"><div id="p-drivers" class="panel">
  <div class="h2">Водители</div>
  <div id="manualRow" style="margin-bottom:8px"></div>
  <div id="drvList"></div>
@@ -228,7 +228,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
  <div id="docAllRow" style="margin-bottom:8px"></div>
  <div id="docsBox"></div>
  </div>
- <div id="setSubHist" class="hidden"><div id="p-history" class="panel hidden">
+ <div id="setSubHist" class="hidden"><div id="p-history" class="panel">
  <div style="display:flex;gap:8px;align-items:center"><div class="h2" style="margin:0">История заказов</div><button class="btn sm" id="btnHistTxt" style="margin-left:auto">⬇ Скачать Excel</button><button class="btn sm red hidden" id="btnHistDel">🗑 Удалить историю</button></div>
  <div id="histList"></div>
  </div>
@@ -267,7 +267,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 </div>
 
 <script>
-const APP_V=114;
+const APP_V=119;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -280,40 +280,19 @@ connDb.on('value',snap=>{
  nb.classList.toggle('net-on',v);
  nb.classList.toggle('net-off',!v);
  nb.textContent=v?'✅ Подключено':'⛔ Нет связи с сервером…';
- if(v&&S&&!useRest&&typeof refreshS==='function')refreshS();/* при переподключении обновляем данные */
+ if(v&&S&&typeof refreshS==='function')refreshS();/* при переподключении обновляем данные */
 });
 
-/* ---- запасной канал: прямые HTTPS-запросы (если канал SDK не проходит) ---- */
-let useRest=false,restTimer=null;
+/* ---- запасной канал: чтение открытых точек карты по REST (geo) ---- */
+
 function restGet(path){return fetch(FB_DEFAULT.databaseURL+'/'+path+'.json').then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();});}
-function restPut(path,val){return fetch(FB_DEFAULT.databaseURL+'/'+path+'.json',{method:'PUT',body:JSON.stringify(val||null)});}
-function normNext(x){if(!Array.isArray(x.drivers))x.drivers=[];if(!Array.isArray(x.orders))x.orders=[];}
-function startRestPoll(){
- if(restTimer)return;
- restTimer=setInterval(()=>{
-  if(role==='drv'){
-  restGet('taxi_rozh/drv/'+uid).then(v=>{
-  const d=v||{};
-  S.orders=Object.values(d.orders||{});
-  if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}
-  restGet('taxi_rozh/geo').then(g=>{S.geo=g||{};norm();render();syncNotifs();}).catch(()=>{norm();render();syncNotifs();});
-  }).catch(()=>{});
-  return;
-  }
-  restGet('taxi_rozh').then(r=>{
-   if(!r)return;
-   const next=Object.assign({drivers:[],orders:[]},r);delete next.pass;delete next.fb;normNext(next);
-   const ch=mergeDrv(next.orders,next.drivers,r.drv);
-   const cur=JSON.stringify([S&&S.drivers,S&&S.orders]),nw=JSON.stringify([next.drivers,next.orders]);
-   if(cur!==nw||ch){S=next;geoWipe();render();syncNotifs();if(ch)save();}
-  }).catch(()=>{if(S&&role==='disp'){restGet('taxi_rozh/geo').then(g=>{S.geo=g||{};geoApply();render();}).catch(()=>{});}});
- },4000);
-}
+
+
 
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
 const $=id=>document.getElementById(id);
-function esc(s){return (s||'').replace(/</g,'&lt;');}
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function fmtT(ts){const d=new Date(ts);return d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');}
 function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));}
 function norm(){if(!S)return;if(!Array.isArray(S.drivers))S.drivers=[];if(!Array.isArray(S.orders))S.orders=[];}
@@ -324,11 +303,10 @@ function drvMapOf(orders,drivers){
  return m;
 }
 function putDrvField(field,val){
- if(useRest){restPut('taxi_rozh/drv/'+uid+'/me/'+field,val).catch(()=>{});}
- else{rootDb.child('drv/'+uid+'/me/'+field).set(val).catch(()=>{});}
+ rootDb.child('drv/'+uid+'/me/'+field).set(val).catch(()=>{});
 }
-function putOrderCopy(o){if(useRest){restPut('taxi_rozh/drv/'+uid+'/orders/'+o.id,o).catch(()=>{});}else{rootDb.child('drv/'+uid+'/orders/'+o.id).set(o).catch(()=>{});}}
-function putPend(p){if(useRest){restPut('taxi_rozh/drv/'+uid+'/pend',p).catch(()=>{});}else{rootDb.child('drv/'+uid+'/pend').set(p).catch(()=>{});}}
+function putOrderCopy(o){rootDb.child('drv/'+uid+'/orders/'+o.id).set(o).catch(()=>{});}
+function putPend(p){rootDb.child('drv/'+uid+'/pend').set(p).catch(()=>{});}
 function save(){
  if(!S)return;norm();
  if(role==='drv'){
@@ -340,8 +318,8 @@ function save(){
   S.orders.forEach(o=>{if(String(o.drvId)===String(uid))putOrderCopy(o);});
   render();return;
  }
- const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders,S.drivers),geo:S.geo||null};
- if(useRest){restPut('taxi_rozh',raw).catch(()=>{});}else{rootDb.set(raw).catch(()=>{});}
+ const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders,S.drivers),geo:S.geo||null,statsReset:S.statsReset||0,statsResetDay:S.statsResetDay||0,statsResetMon:S.statsResetMon||0};
+ rootDb.set(raw).catch(()=>{});
  render();
 }
 function mergeDrv(orders,drivers,drv){
@@ -415,15 +393,14 @@ function loadDrv(){
  }
  return {drivers:me?[me]:[],orders:orders};
  }).catch(()=>{
- useRest=true;startRestPoll();
- return restGet('taxi_rozh/drv/'+uid).then(v=>{const d=v||{};return {drivers:d.me?[d.me]:[],orders:Object.values(d.orders||{})};}).catch(()=>({drivers:[],orders:[]}));
+ return {drivers:[],orders:[]};
  });
 }
 rootDb.on('value',snap=>{
  if(!S||role!=='disp')return;
  const r=snap.val()||{};
  S={drivers:r.drivers||[],orders:r.orders||[]};
- if(r.geo)S.geo=r.geo;
+ if(r.geo)S.geo=r.geo;else if(!S.geo)S.geo={};S.statsReset=r.statsReset||0;S.statsResetDay=r.statsResetDay||0;S.statsResetMon=r.statsResetMon||0;
  geoWipe();norm();
  if(mergeDrv(S.orders,S.drivers,r.drv))save();
  render();syncNotifs();
@@ -461,10 +438,10 @@ let waitMsg='';
 
 /* ---- авторизация ---- */
 function retried(fn,tries,delay){tries=tries===undefined?5:tries;delay=delay||3000;
- return fn().catch(e=>{if(tries<=0)throw e;return new Promise(r=>setTimeout(r,delay)).then(()=>retried(fn,tries-1,delay));});}
+ return fn().catch(e=>{if(e&&e.code&&String(e.code).indexOf('auth/')===0)throw e;if(tries<=0)throw e;return new Promise(r=>setTimeout(r,delay)).then(()=>retried(fn,tries-1,delay));});}
 function afterLogin(u){
  uid=u.uid;
- retried(()=>usersDb.child(u.uid).once('value')).then(p=>p.val()).catch(()=>retried(()=>restGet('taxi_users/'+u.uid),2).then(v=>{useRest=true;startRestPoll();return v;})).then(p=>{
+ retried(()=>usersDb.child(u.uid).once('value')).then(p=>p.val()).then(p=>{
  profile=p;
  if(!profile){profile={role:'drv',fio:'',phone:'',email:u.email,status:'pending'};usersDb.child(u.uid).set(profile);}
  // Проверка почты письмом не блокирует вход: письма Firebase плохо доходят до российских почтовых сервисов.
@@ -481,9 +458,9 @@ function afterLogin(u){
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  return;
  }
- retried(()=>rootDb.once('value')).then(sn=>sn.val()).catch(()=>retried(()=>restGet('taxi_rozh'),2).then(v=>{useRest=true;startRestPoll();return v;})).then(data=>{
+ retried(()=>rootDb.once('value')).then(sn=>sn.val()).then(data=>{
  data=data||{};S={drivers:data.drivers||[],orders:data.orders||[]};
- if(data.geo)S.geo=data.geo;norm();
+ if(data.geo)S.geo=data.geo;else if(S.geo===undefined)S.geo={};norm();
  const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
  const needMe=!data.drv||S.drivers.some(d=>d&&d.uid&&!(data.drv[String(d.uid)]&&data.drv[String(d.uid)].me));
  if(!data.drv||chM||needMe)save();
@@ -495,7 +472,7 @@ function afterLogin(u){
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
 }
 auth.onAuthStateChanged(u=>{
- if(!u){uid=null;profile=null;S=null;USERS={};try{rootDb.off();usersDb.off();}catch(e){}usersAttached=false;drvAttached=false;geoAttached=false;if(restTimer){clearInterval(restTimer);restTimer=null;}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
+ if(!u){uid=null;profile=null;S=null;USERS={};try{rootDb.off();usersDb.off();}catch(e){}usersAttached=false;drvAttached=false;geoAttached=false;if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
  afterLogin(u);
 });
 
@@ -573,10 +550,11 @@ function zipMake(files){
 }
 function makeXlsx(sheets){
  const escXml=s=>String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  const unesc=s=>String(s).replace(/&lt;/g,'<').replace(/&gt;/g,'>').replace(/&quot;/g,'"').replace(/&#39;/g,"'").replace(/&amp;/g,'&');
  const col=n=>{let s='';n++;while(n>0){n--;s=String.fromCharCode(65+n%26)+s;n=Math.floor(n/26);}return s;};
  const widths='<cols><col min="1" max="1" width="5" customWidth="1"/><col min="2" max="2" width="34" customWidth="1"/><col min="3" max="3" width="30" customWidth="1"/><col min="4" max="4" width="9" customWidth="1"/><col min="5" max="5" width="9" customWidth="1"/><col min="6" max="6" width="11" customWidth="1"/><col min="7" max="7" width="26" customWidth="1"/></cols>';
- const sheetXml=rows=>'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+widths+'<sheetData>'+rows.map((_,r)=>{let h='<row r="'+(r+1)+'">';(rows[r]||[]).forEach((c,i)=>{let v=c,s=0;if(Array.isArray(c)){v=c[0];s=c[1]||0;}if(v!==''&&v!==null&&v!==undefined){const str=String(v);if(/^-?\d+(\.\d+)?$/.test(str.trim()))h+='<c r="'+col(i)+(r+1)+'" s="'+s+'"><v>'+str.trim()+'</v></c>';else h+='<c r="'+col(i)+(r+1)+'" t="inlineStr" s="'+s+'"><is><t xml:space="preserve">'+escXml(str)+'</t></is></c>';}});return h+'</row>';}).join('')+'</sheetData></worksheet>';
- const workbook='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>'<sheet name="'+escXml(s.name)+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets></workbook>';
+ const sheetXml=rows=>'<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'+widths+'<sheetData>'+rows.map((_,r)=>{let h='<row r="'+(r+1)+'">';(rows[r]||[]).forEach((c,i)=>{let v=c,s=0;if(Array.isArray(c)){v=c[0];s=c[1]||0;}if(v!==''&&v!==null&&v!==undefined){const str=String(v);if(/^-?\d+(\.\d+)?$/.test(str.trim()))h+='<c r="'+col(i)+(r+1)+'" s="'+s+'"><v>'+str.trim()+'</v></c>';else h+='<c r="'+col(i)+(r+1)+'" t="inlineStr" s="'+s+'"><is><t xml:space="preserve">'+escXml(unesc(str))+'</t></is></c>';}});return h+'</row>';}).join('')+'</sheetData></worksheet>';
+ const workbook='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'+sheets.map((s,i)=>'<sheet name="'+escXml(unesc(s.name))+'" sheetId="'+(i+1)+'" r:id="rId'+(i+1)+'"/>').join('')+'</sheets></workbook>';
  const wbRels='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+sheets.map((s,i)=>'<Relationship Id="rId'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet'+(i+1)+'.xml"/>').join('')+'<Relationship Id="rId'+(sheets.length+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>';
  const rootRels='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>';
  const types='<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>'+sheets.map((s,i)=>'<Override PartName="/xl/worksheets/sheet'+(i+1)+'.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>').join('')+'<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/></Types>';
@@ -659,7 +637,7 @@ $('btnIn').onclick=()=>{
  if(!email||!p){$('authErr').textContent='Введите почту и пароль';return;}
  $('authErr').textContent='Связываемся с сервером…';
  retried(()=>auth.signInWithEmailAndPassword(email,p),3,3000).then(()=>{
- try{localStorage.setItem('txRemember',JSON.stringify({email:email,pass:$('remember').checked?p:''}));}catch(e){}
+ try{localStorage.setItem('txRemember',JSON.stringify({email:email}));}catch(e){}
  }).catch(e=>{$('authErr').textContent=errTxt(e);});
 };
 $('inPass').onkeydown=e=>{if(e.key==='Enter')$('btnIn').click();};
@@ -669,7 +647,7 @@ $('btnReset').onclick=()=>{
  auth.sendPasswordResetEmail(email).then(()=>$('authErr').textContent='Письмо для сброса пароля отправлено на почту').catch(e=>$('authErr').textContent=errTxt(e));
 };
 
-try{const rSaved=JSON.parse(localStorage.getItem('txRemember')||'{}');if(rSaved.email){$('inEmail').value=rSaved.email;$('inPass').value=rSaved.pass||'';}}catch(e){}
+try{const rSaved=JSON.parse(localStorage.getItem('txRemember')||'{}');if(rSaved.email){$('inEmail').value=rSaved.email;}}catch(e){}
 function shrinkImg(file,maxW){
  maxW=maxW||1100;
  return new Promise((res,rej)=>{
@@ -744,7 +722,8 @@ function approveUser(id){
  }
  render();
 }
-function rejectUser(id){if(!profile||!profile.chief)return;usersDb.child(id).update({status:'rejected'});usersDb.child(id+'/events').push({t:Date.now(),act:'заявка отклонена'});}
+function rejectUser(id){if(!profile||!profile.chief)return;
+ if(!confirm('Отклонить заявку этого пользователя?'))return;usersDb.child(id).update({status:'rejected'});usersDb.child(id+'/events').push({t:Date.now(),act:'заявка отклонена'});}
 function drvCardOpen(id){
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
  const u=USERS[d.id]||{};const docs=u.docs||{};
@@ -766,6 +745,7 @@ function drvCardOpen(id){
  showOvl(h);
 }
 function drvCardSave(id){
+ if(!profile||!profile.chief)return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
  const name=$('cdName').value.trim(),phone=$('cdPhone').value.trim(),car=$('cdCar').value.trim(),cn=$('cdCarNum').value.trim().toUpperCase(),birth=$('cdBirth').value;
  if(!name){alert('Укажите ФИО');return;}
@@ -800,6 +780,7 @@ function addManualDrv(){
 }
 function fireUser(id){
  if(!profile||!profile.chief)return;
+ if(!confirm('Отстранить водителя от работы?'))return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
  if(!d.uid){delDrv(id);return;}
  usersDb.child(d.uid).update({status:'fired',firedAt:Date.now()});
@@ -876,7 +857,7 @@ function setRate(id){
  if(isNaN(v)||v<0||v>100){alert('Введите число от 0 до 100');return;}
  d.rate=v;save();
 }
-function delDrv(id){S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));save();}
+function delDrv(id){if(!confirm('Удалить водителя? Действие необратимо.'))return;S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));save();}
 function approvePend(id){
  if(!profile||!profile.chief)return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d||!d.pend)return;
@@ -954,7 +935,7 @@ function docsZipAll(){
 
 /* ---- заказы ---- */
 
-$('oCancel').onclick=()=>{['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');};
+$('oCancel').onclick=()=>{['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';};
 function busyIds(){return S.orders.filter(o=>o.drvId&&(o.status==='new'||o.status==='acc'||o.status==='way')).map(o=>String(o.drvId));}
 function drvLbl(d,bs){return d.name+(d.carNum?' · №'+d.carNum:'')+(d.onShift?'':' (не на смене)')+(bs.includes(String(d.id))?' (занят)':'');}
 function fillOrderDrvSel(){
@@ -964,11 +945,11 @@ function fillOrderDrvSel(){
 }
 function refreshS(){
  if(role==='drv'){
- const p=useRest?restGet('taxi_rozh/drv/'+uid).then(v=>({v:v})):rootDb.child('drv/'+uid).once('value').then(sn=>({v:sn.val()}));
+ const p=rootDb.child('drv/'+uid).once('value').then(sn=>({v:sn.val()}));
  return p.then(r=>{if(r&&r.v!=null){const d=r.v||{};S.orders=Object.values(d.orders||{});if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}norm();render();syncNotifs();}}).catch(()=>{});
  }
- const p=useRest?restGet('taxi_rozh'):rootDb.once('value').then(sn=>sn.val());
- return p.then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>restGet('taxi_rozh').then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>{}));
+ const p=rootDb.once('value').then(sn=>sn.val());
+ return p.then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>rootDb.once('value').then(sn=>sn.val()).then(r=>{if(r){S={drivers:r.drivers||[],orders:r.orders||[]};if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>{}));
 }
 let editId=null;
 function openEdit(id){
@@ -994,11 +975,17 @@ $('eDel').onclick=()=>{
 $('oSave').onclick=()=>{
  const from=$('oFrom').value.trim(),to=$('oTo').value.trim();
  if(!from||!to){alert('Укажите, откуда и куда везти');return;}
- S.orders.push({id:Date.now(),phone:$('oPhone').value.trim(),from,to,price:$('oPrice').value.trim(),type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now()});
+ S.orders.push({id:Date.now()*10+Math.floor(Math.random()*10),phone:$('oPhone').value.trim(),from,to,price:$('oPrice').value.trim(),type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now()});
  save();beep();$('newOrderForm').classList.add('hidden');
- ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');
+ ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
 };
-function beep(){try{const c=new (window.AudioContext||window.webkitAudioContext)();const o=c.createOscillator(),g=c.createGain();o.connect(g);g.connect(c.destination);o.frequency.value=880;g.gain.value=.3;o.start();setTimeout(()=>o.frequency.value=660,150);setTimeout(()=>o.stop(),350);}catch(e){}}
+let beepCtx=null;
+function beep(){try{
+ const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+ if(!beepCtx)beepCtx=new AC();
+ if(beepCtx.state==='suspended')beepCtx.resume();
+ const o=beepCtx.createOscillator(),g=beepCtx.createGain();o.connect(g);g.connect(beepCtx.destination);o.frequency.value=880;g.gain.value=.3;o.start();setTimeout(()=>o.frequency.value=660,150);setTimeout(()=>o.stop(),350);
+}catch(e){}}
 
 /* ---- настройки и документы водителя ---- */
 let lastPendKey=null;
@@ -1063,7 +1050,7 @@ function fillDrvSettings(){
 let etaPickId=null;
 function pickEta(id){etaPickId=(String(etaPickId)===String(id))?null:id;render();}
 function acceptEta(id,m){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;o.eta=m;etaPickId=null;
- if(o.status==='new')setStatus(id,'acc',m);else{save();beep();}}
+ if(o.status==='new')setStatus(id,'acc',m);else{o.statusT=Date.now();save();beep();}}
 function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id));
  if(st==='acc'){
  const other=S.orders.filter(x=>String(x.id)!==String(id)&&String(x.drvId)===String(uid)&&(x.status==='acc'||x.status==='way'));
@@ -1075,8 +1062,8 @@ function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id
 function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  o.onSite=true;o.onSiteT=nowS();o.statusT=Date.now();save();beep();}
 let lastSiteCheck=0;
-function checkSite(id,lat,lon){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite||o.status!=='way')return;
- const b=findPt(o.to);if(!b)return;const d=distM([lat,lon],b);if(d<150)markOnSite(id);}
+function checkSite(id,lat,lon){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
+ const b=findPt(o.status==='way'?o.to:o.from);if(!b)return;const d=distM([lat,lon],b);if(d<150)markOnSite(id);}
 function siteAutoCheck(){
  if(role!=='drv')return;
  const w=S.orders.find(o=>o.status==='acc'&&String(o.drvId)===String(uid)&&!o.onSite);
@@ -1713,7 +1700,7 @@ function orderCard(o,isDrv){
  let h=`<div class="card order ${cls}"${editable?` onclick="openEdit(${o.id})"`:''}><div class="oline"><span class="big">${esc(o.from)} → ${esc(o.to)}</span><span class="pill p-${cls}">${st}</span></div>`;
  if(o.comment)h+=`<div class="oline"><span>💬 ${esc(o.comment)}</span></div>`;
  h+=`<div class="oline"><span>🚗 ${d?esc(d.name)+(d.carNum?' №'+d.carNum:''):'— не назначен —'}</span>${o.status==='done'&&o.doneT?`<span>✅ выполнено в ${fmtT(o.doneT)}</span>`:''}</div>`;
- h+=`<div class="oline"><span style="font-size:17px;font-weight:700">${o.phone?`<a class="link" href="tel:${o.phone}">${esc(o.phone)}</a>`:'—'}</span></div>`;
+ h+=`<div class="oline"><span style="font-size:17px;font-weight:700">${o.phone?`<a class="link" href="tel:${esc(o.phone)}">${esc(o.phone)}</a>`:'—'}</span></div>`;
  h+=`<div class="oline"><span>💵 ${o.price?esc(o.price)+' ₽':''} · ${o.type}</span></div>`;
  if(isDrv&&o.status==='done'){const rr=(d&&+d.rate)||13,c=drvCommission(o,rr);h+=`<div class="oline" style="color:#8b93a7"><span>комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;}
  if(o.accT&&o.status!=='done'&&o.status!=='dec')h+=`<div class="accline">принял в ${fmtT(o.accT)}${o.wayT?' · выехал в '+fmtT(o.wayT):''}</div>`;
@@ -1743,7 +1730,7 @@ function render(){
  geoApply();
  if(role==='drv'){
  const d=S.drivers.find(x=>String(x.id)===String(uid));
- $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${d.phone}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${!(profile&&profile.docs&&profile.docs.passport&&profile.docs.license)?'<br><span class="docwarn">⚠️ Загрузите фото паспорта и прав во вкладке «Настройки»</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
+ $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${!(profile&&profile.docs&&profile.docs.passport&&profile.docs.license)?'<br><span class="docwarn">⚠️ Загрузите фото паспорта и прав во вкладке «Настройки»</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
  if(!$('drvSettings').classList.contains('hidden')){const pdKey=(d&&d.pend)?JSON.stringify(d.pend):'';if(pdKey!==lastPendKey)fillDrvSettings();}
  const mine=S.orders.filter(o=>String(o.drvId)===String(uid)&&!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
  const finAll=S.orders.filter(o=>String(o.drvId)===String(uid)&&['done','dec'].includes(o.status)&&(!(d&&d.histClear)||(o.doneT||o.created)>(d&&d.histClear))).sort((a,b)=>b.created-a.created);
@@ -1780,7 +1767,7 @@ function render(){
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
  return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)}</span><span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span></div>
  ${busy?`<div class="oline"><span>🚕 сейчас везёт: ${esc(busy.from)} → ${esc(busy.to)}</span></div>`:''}
- <div class="oline"><span style="font-size:17px;font-weight:700">${d.phone?`<a class="link" href="tel:${d.phone}">${esc(d.phone)}</a>`:'—'}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
+ <div class="oline"><span style="font-size:17px;font-weight:700">${d.phone?`<a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)}</a>`:'—'}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
  <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
  
  <button class="btn sm" onclick="expandDrv('${d.id}')">📄 История</button>
@@ -1935,7 +1922,7 @@ const RU={depart:'Начинайте движение',new_name:'Продолж�
 const MOD={left:'налево',right:'направо','slight left':'левее','slight right':'правее','sharp left':'резко налево','sharp right':'резко направо',straight:'прямо',uturn:'развернитесь'};
 function distM(a,b){const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1])*Math.PI/180;const x=Math.sin(dLat/2)**2+Math.cos(a[0]*Math.PI/180)*Math.cos(b[0]*Math.PI/180)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
 let srvOff=0;
-try{db.ref('.info/serverTimeOffset').on('value',s=>{srvOff=+s.val()||0;});}catch(e){}
+try{firebase.database().ref('.info/serverTimeOffset').on('value',s=>{srvOff=+s.val()||0;});}catch(e){}
 function nowS(){return Date.now()+srvOff;}
 let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null,rBuiltFrom=null;
 function manIcon(st){const m=(st&&st.maneuver)||{};const t=m.type||'';const md=m.modifier||'';
@@ -2153,8 +2140,7 @@ function fixGeoKeys(){
 function saveGeoOnly(){
  if(!S)return;
  fixGeoKeys();
- if(useRest){restPut('taxi_rozh/geo',S.geo||{__empty:1}).catch(()=>{});}
- else{rootDb.child('geo').set(S.geo||{__empty:1}).catch(()=>{});}
+ rootDb.child('geo').set(S.geo||{__empty:1}).catch(()=>{});
 }
 function checkGeoPts(){
  if(!isChief())return;
@@ -2173,14 +2159,12 @@ function checkGeoPts(){
   for(const k in o){if(k==='__empty'||k==='__show')continue;if(!o[k])continue;arr.push((o[k]&&o[k].name)?o[k].name:k);}
   fin(arr);
  };
- if(useRest){restGet('taxi_rozh/geo').then(cb).catch(()=>fin([]));}
- else{rootDb.child('geo').once('value').then(s=>cb(s.val())).catch(()=>fin([]));}
+ rootDb.child('geo').once('value').then(s=>cb(s.val())).catch(()=>restGet('taxi_rozh/geo').then(cb).catch(()=>fin([])));
 }
 function loadGeoOnce(){
  if(!S||!role)return;
  const done=g=>{if(g&&typeof g==='object')S.geo=g;geoApply();render();redrawTownPts();};
- if(useRest){restGet('taxi_rozh/geo').then(g=>done(g)).catch(()=>{});}
- else{rootDb.child('geo').once('value').then(sn=>done(sn.val())).catch(()=>{});}
+ rootDb.child('geo').once('value').then(sn=>done(sn.val())).catch(()=>restGet('taxi_rozh/geo').then(g=>done(g)).catch(()=>{}));
 }
 function attachGeoLive(){
  if(geoAttached)return;geoAttached=true;
@@ -2198,8 +2182,7 @@ function geoWipe(){
  for(const k in ov){if(k==='__empty')continue;if(!GEO[k])keep[k]=ov[k];}
  S.geo=Object.assign({__empty:1},keep);
  geoApply();
- if(useRest){restPut('taxi_rozh/geo',S.geo).catch(()=>{});}
- else{rootDb.child('geo').set(S.geo).catch(()=>{});}
+ rootDb.child('geo').set(S.geo).catch(()=>{});
 }
 function geoApply(){
  const _showF=!!(S&&S.geo&&S.geo.__show);
