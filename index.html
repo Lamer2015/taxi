@@ -64,6 +64,7 @@ button:active{transform:scale(.95);filter:brightness(.85)}
 .chk input{width:auto;margin:0;transform:scale(1.2)}
 .ovl{position:fixed;left:0;top:0;right:0;bottom:0;background:rgba(10,12,18,.92);z-index:50;padding:16px;overflow:auto}
 body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
+#fsBar{pointer-events:none}#fsBar button{pointer-events:auto}#fsMsg{pointer-events:none}
 .pimg{width:100%;max-width:420px;border-radius:10px;margin:6px 0;display:block}
 .docwarn{color:#ff8a8a;font-size:13px;margin:4px 0}
 .docok{color:#7ee08a;font-size:13px;margin:4px 0}
@@ -268,7 +269,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=123;
+const APP_V=124;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2277,6 +2278,7 @@ function fsMap(id){
  if(el.__fs){
   document.body.classList.remove('fsOn');
   el.setAttribute('style',el.__fs);el.__fs=null;
+  if(el.__escH){document.removeEventListener('keydown',el.__escH);el.__escH=null;}
   const x=$('fsExit');if(x)x.remove();
   const bar=$('fsBar');if(bar)bar.remove();
   const msg=$('fsMsg');if(msg)msg.remove();
@@ -2288,6 +2290,9 @@ function fsMap(id){
   b.id='fsExit';b.className='btn sm';b.textContent='✕ Свернуть карту';
   b.style.cssText='position:fixed;top:10px;right:10px;z-index:3001';
   b.onclick=()=>fsMap(id);document.body.appendChild(b);
+  const escH=e=>{if(e.key==='Escape')fsMap(id);};
+  document.addEventListener('keydown',escH);
+  el.__escH=escH;
   const bar=document.createElement('div');
   bar.id='fsBar';
   bar.style.cssText='position:fixed;top:10px;left:60px;right:60px;z-index:3001;display:flex;gap:6px;flex-wrap:wrap';
