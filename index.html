@@ -72,6 +72,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1a2140">
 </head>
 <body>
 
@@ -236,7 +237,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  </div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine"></div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка — свяжитесь с руководителем</div><a id="supBtnDisp" class="btn sm hidden" href="tel:">☎ Позвонить в техподдержку</a><div id="verRoll" style="margin-top:8px"></div></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine"></div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm hidden" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
  <div id="p-map" class="panel hidden">
@@ -262,14 +263,14 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="dSubData"><div id="drvSettings"></div></div>
  <div id="dSubHist" class="hidden"><div id="drvHist"></div></div>
  <div id="dSubSums" class="hidden"><div id="drvSums"></div></div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine"></div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка — свяжитесь с руководителем</div><a id="supBtnDrv" class="btn sm hidden" href="tel:">☎ Позвонить в техподдержку</a></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine"></div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDrv" class="btn sm hidden" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a></div>
  </div>
  </div>
  </div>
 </div>
 
 <script>
-const APP_V=125;
+const APP_V=127;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -736,7 +737,7 @@ function drvCardOpen(id){
  const u=USERS[d.id]||{};const docs=u.docs||{};
  const hasDocs=!!(docs.passport||docs.license);
  let h='<div class="h2">👤 Карточка водителя</div>';
- h+='<div style="color:#8b93a7;font-size:12px;margin-bottom:6px">Исправьте нужные поля и нажмите «Сохранить» — данные обновятся и у водителя</div>';
+ h+='<div style="color:#8b93a7;font-size:12px;margin-bottom:6px">'+(profile&&profile.chief?'Исправьте нужные поля и нажмите «Сохранить» — данные обновятся и у водителя':'Просмотр карточки. Редактирование — только у руководителя')+'</div>';
  h+='<input id="cdName" placeholder="ФИО" value="'+esc(d.name||'')+'">';
  h+='<input id="cdPhone" placeholder="Телефон" inputmode="tel" value="'+esc(d.phone||'')+'">';
  h+='<input id="cdCar" placeholder="Машина" value="'+esc(d.car||'')+'">';
@@ -748,7 +749,8 @@ function drvCardOpen(id){
  else{h+='<div class="stat"><span>Документы</span><b style="color:'+(hasDocs?'#7ee08a':'#ff8a8a')+'">'+(hasDocs?'загружены':'не загружены')+'</b></div>'+(hasDocs?'<div class="btnrow">'+(docs.passport?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'passport\')">🖼 Паспорт</button>':'')+(docs.license?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'license\')">🖼 Права</button>':'')+'</div>':'');}
  if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
  if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+(d.rate||13)+'">';}
- h+='<div class="btnrow"><button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>';
+ h+='<div class="btnrow">'+(profile&&profile.chief?'<button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button>':'')+'<button class="btn gray" onclick="closeOvl()">Закрыть</button></div>'+(profile&&profile.chief?'':'<div style="color:#8b93a7;font-size:12px;margin-top:8px">Просмотр карточки — редактирование только у руководителя</div>');
+ if(!(profile&&profile.chief)){['cdName','cdPhone','cdCar','cdCarNum','cdBirth'].forEach(function(pi){const e=document.getElementById(pi);if(e){e.readOnly=true;e.style.opacity='.75';}});}
  showOvl(h);
 }
 function drvCardSave(id){
@@ -1865,8 +1867,8 @@ function verRollFill(){
  el.innerHTML='';
 }
 verRollFill();const _vrOld=render;render=function(){_vrOld();verRollFill();};
-const SUPPORT_TEL='';
-if(SUPPORT_TEL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElementById(id);if(b){b.href='tel:'+SUPPORT_TEL;b.classList.remove('hidden');}});}
+const SUPPORT_EMAIL='chistp007@mail.ru';
+if(SUPPORT_EMAIL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElementById(id);if(b){b.href='mailto:'+SUPPORT_EMAIL;b.classList.remove('hidden');}});}
 </script>
 <div id="edModal" class="ovl hidden">
  <div style="background:#1b2237;border:1px solid #2c3859;border-radius:16px;padding:16px;max-width:420px;width:92vw;max-height:86vh;overflow:auto">
@@ -2438,5 +2440,6 @@ function geoBtn(){
  },()=>alert('Не удалось получить геолокацию — разрешите доступ в настройках браузера'),{enableHighAccuracy:true,timeout:9000});
 }
 </script>
+<script>if('serviceWorker' in navigator){navigator.serviceWorker.register('./sw.js').catch(function(){});}</script>
 </body>
 </html>
