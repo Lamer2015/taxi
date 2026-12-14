@@ -270,7 +270,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=127;
+const APP_V=128;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -750,8 +750,8 @@ function drvCardOpen(id){
  if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
  if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+(d.rate||13)+'">';}
  h+='<div class="btnrow">'+(profile&&profile.chief?'<button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button>':'')+'<button class="btn gray" onclick="closeOvl()">Закрыть</button></div>'+(profile&&profile.chief?'':'<div style="color:#8b93a7;font-size:12px;margin-top:8px">Просмотр карточки — редактирование только у руководителя</div>');
- if(!(profile&&profile.chief)){['cdName','cdPhone','cdCar','cdCarNum','cdBirth'].forEach(function(pi){const e=document.getElementById(pi);if(e){e.readOnly=true;e.style.opacity='.75';}});}
  showOvl(h);
+ if(!(profile&&profile.chief)){['cdName','cdPhone','cdCar','cdCarNum','cdBirth'].forEach(function(pi){const e=document.getElementById(pi);if(e){e.readOnly=true;e.style.opacity='.75';}});}
 }
 function drvCardSave(id){
  if(!profile||!profile.chief)return;
