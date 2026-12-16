@@ -67,9 +67,9 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 .docwarn{color:#ff8a8a;font-size:13px;margin:4px 0}
 .docok{color:#7ee08a;font-size:13px;margin:4px 0}
 </style>
-<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
-<script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
+<script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
+<script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 <link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1a2140">
 </head>
 <body>
@@ -206,7 +206,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button><button class="btn sm gray" onclick="fsMap('edMap')">⛶ Во весь экран</button>
  </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
- <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">⚠ Ошибка: Script error.</div>
+ <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
  </div>
  <div id="setSubReq" class="hidden">
  <div class="h2">👥 Заявки на регистрацию</div>
@@ -268,7 +268,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=130;
+const APP_V=131;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -1893,7 +1893,7 @@ if(SUPPORT_EMAIL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getEl
 <div id="ovlBox" class="ovl hidden"></div>
 
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script crossorigin="anonymous" src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
 <style>
 #mapModal{position:fixed;inset:0;background:rgba(0,0,0,.65);z-index:9999;display:flex;align-items:center;justify-content:center;padding:10px}
 #mapModal.hidden{display:none}
