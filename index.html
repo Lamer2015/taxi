@@ -235,7 +235,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  </div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 128</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><div id="verRoll" style="margin-top:8px"></div></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
  <div id="p-map" class="panel hidden">
@@ -261,14 +261,14 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="dSubData"><div id="drvSettings"></div></div>
  <div id="dSubHist" class="hidden"><div id="drvHist"></div></div>
  <div id="dSubSums" class="hidden"><div id="drvSums"></div></div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 128</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDrv" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDrv" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a></div>
  </div>
  </div>
  </div>
 </div>
 
 <script>
-const APP_V=129;
+const APP_V=130;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -2195,14 +2195,15 @@ function geoApply(){
  const _showF=!!(S&&S.geo&&S.geo.__show);
  const _ov0=(S&&S.geo)||{};
  const _hasCustom=Object.keys(_ov0).some(k=>k!=='__empty'&&k!=='__show'&&_ov0[k]&&!_ov0[k].del);
- const _emptyF=(S&&(S.geoEmpty||(S.geo&&S.geo.__empty)))&&!_hasCustom;
- if((_emptyF||GEO_HIDE)&&!_showF){GEOX={};GEO_MAIN=new Set();}
- else{GEOX=Object.assign({},GEO);GEO_MAIN=new Set(Object.keys(GEOX));}
- const ov=(S&&S.geo)||{};
- for(const k in ov){const v=ov[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
-  if(k==='__empty')continue;
-  GEO_MAIN.add(k);
-  if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
+ const _emptyAll=!!(S&&(S.geoEmpty||(S.geo&&S.geo.__empty)))&&!_hasCustom;
+ GEOX={};GEO_MAIN=new Set();
+ if(_showF&&!_emptyAll){Object.keys(GEO).forEach(k=>{GEOX[k]=GEO[k];GEO_MAIN.add(k);});}
+ if(!_emptyAll){
+  for(const k in _ov0){const v=_ov0[k];if(!v||v.del)continue;const c=Array.isArray(v)?v:v.c;if(!c||!c.length)continue;GEOX[k]=c;
+   if(k==='__empty')continue;
+   GEO_MAIN.add(k);
+   if(v.al)for(const a of v.al){const ak=normPt(a);if(ak)GEOX[ak]=c;}}
+ }
 }
 function mapName(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.name?v.name:k;}
 function mapAddr(k){const v=(S&&S.geo&&S.geo[k])||null;return v&&v.addr?v.addr:'';}
@@ -2439,6 +2440,7 @@ function geoBtn(){
 }
 </script>
 <script>if('serviceWorker' in navigator){navigator.serviceWorker.register('./sw.js').catch(function(){});}</script>
+
 
 
 </body></html>
