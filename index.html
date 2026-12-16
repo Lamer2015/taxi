@@ -268,7 +268,10 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=131;
+const APP_V=133;
+const $=id=>document.getElementById(id);
+let S=null,USERS={};
+let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
 const FB_DEFAULT={apiKey:'AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4',appId:'1:494671943271:web:c02c5a26f8253ac42526c2',authDomain:'taxi-rozhdestveno.firebaseapp.com',databaseURL:'https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app',messagingSenderId:'494671943271',projectId:'taxi-rozhdestveno',storageBucket:'taxi-rozhdestveno.firebasestorage.app'};
 firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
@@ -290,9 +293,6 @@ function restGet(path){return fetch(FB_DEFAULT.databaseURL+'/'+path+'.json').the
 
 
 
-let S=null,USERS={};
-let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
-const $=id=>document.getElementById(id);
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function fmtT(ts){const d=new Date(ts);return d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');}
 function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));}
@@ -2125,7 +2125,6 @@ function payClose(){const m=document.getElementById('payModal');if(m)m.classList
 
 let GEOX=null;
 let GEO_MAIN=new Set();
-let GEO_HIDE=true;
 function fixGeoKeys(){
  if(!S||!S.geo)return;
  const bad=/[.$#[\]]/;
