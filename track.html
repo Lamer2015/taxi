@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Такси Рождествено — где машина</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="anonymous">
+<style>
+html,body{margin:0;padding:0;background:#12141a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef1f8;height:100%}
+#wrap{display:flex;flex-direction:column;height:100vh}
+#status{padding:12px 14px;font-size:15px;font-weight:700;line-height:1.45;background:#1b2237;border-bottom:1px solid #2c3859;min-height:22px}
+#status.stale{color:#ffd54a}
+#status.ok{color:#7ee08a}
+#map{flex:1;min-height:0}
+</style>
+</head>
+<body>
+<div id="wrap">
+ <div id="status">⏳ Ищу заказ…</div>
+ <div id="map"></div>
+</div>
+<script crossorigin="anonymous" src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function(){
+ var DB='https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app';
+ var q=new URLSearchParams(location.search);
+ var oid=q.get('track'),k=q.get('k');
+ var stEl=document.getElementById('status');
+ var map=L.map('map').setView([53.2303,50.0603],14);
+ L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap'}).addTo(map);
+ var marker=null;
+ function say(t,cls){stEl.textContent=t;stEl.className=cls||'';}
+ function tick(){
+ if(!oid||!k){say('Ссылка недействительна');return;}
+ fetch(DB+'/taxi_rozh/track/'+encodeURIComponent(oid)+'/'+encodeURIComponent(k)+'.json').then(function(r){return r.ok?r.json():null;}).then(function(d){
+ if(!d){say('Заказ не найден или ссылка недействительна');return;}
+ if(d.st==='done'){say('🏁 Заказ выполнен. Спасибо, что пользуетесь такси Рождествено!','ok');return;}
+ if(d.st==='dec'){say('❌ Заказ отменён');return;}
+ if(typeof d.lat!=='number'||typeof d.lon!=='number'){say('⏳ Машина ещё не начала передавать координаты — карта скоро обновится');return;}
+ var age=Math.max(0,Math.round((Date.now()-(d.t||0))/1000));
+ var stale=age>300;
+ var st=(d.st==='way')?'🚗 Машина в пути':'🚕 Машина едет к вам';
+ say(st+' · обновлено '+age+' с назад'+(stale?' (устарело — нет сигнала)':''),stale?'stale':'ok');
+ if(!marker){marker=L.marker([d.lat,d.lon]).addTo(map);map.setView([d.lat,d.lon],16);}
+ else marker.setLatLng([d.lat,d.lon]);
+ marker.bindTooltip('🚕 Машина').openTooltip();
+ }).catch(function(){say('Нет связи — проверь интернет');});
+ }
+ tick();
+ setInterval(tick,5000);
+})();
+</script>
+</body>
+</html>
