@@ -241,6 +241,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="p-map" class="panel hidden">
  <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray" onclick="fsMap('fullMap')">⛶ Во весь экран</button></div></div>
  <div id="fullMap" style="height:62vh;border-radius:14px;overflow:hidden"></div>
+ <div id="liveBox" style="margin-top:10px"></div>
  <div id="fullMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div>
  </div>
 
@@ -268,7 +269,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=135;
+const APP_V=137;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -316,6 +317,7 @@ function save(){
   if(d){
    if('onShift' in d)putDrvField('onShift',d.onShift);
    if(d.histClear!=null)putDrvField('histClear',d.histClear);
+   if(d.trackDeny!==undefined)putDrvField('trackDeny',!!d.trackDeny);
   }
   S.orders.forEach(o=>{if(String(o.drvId)===String(uid))putOrderCopy(o);});
   render();return;
@@ -377,7 +379,7 @@ function attachDrvLive(){
  if(!S||role!=='drv')return;const d=snap.val()||{};
  S.orders=Object.values(d.orders||{});
  if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}
- norm();render();syncNotifs();
+ norm();render();syncNotifs();updTrackWatch();
  });
 }
 function loadDrv(){
@@ -470,6 +472,7 @@ function afterLogin(u){
  attachUsers();
  loadGeoOnce();
  attachGeoLive();
+ attachTrackLive();
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
@@ -978,12 +981,14 @@ $('eSave').onclick=()=>{
 $('eCancel').onclick=()=>{$('editForm').classList.add('hidden');editId=null;};
 $('eDel').onclick=()=>{
  const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
- o.status='dec';o.eta=null;save();beep();$('editForm').classList.add('hidden');editId=null;
+ o.status='dec';o.eta=null;
+ if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});
+ save();beep();$('editForm').classList.add('hidden');editId=null;
 };
 $('oSave').onclick=()=>{
  const from=$('oFrom').value.trim(),to=$('oTo').value.trim();
  if(!from||!to){alert('Укажите, откуда и куда везти');return;}
- S.orders.push({id:Date.now()*10+Math.floor(Math.random()*10),phone:$('oPhone').value.trim(),from,to,price:$('oPrice').value.trim(),type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now()});
+ S.orders.push({id:Date.now()*10+Math.floor(Math.random()*10),phone:$('oPhone').value.trim(),from,to,price:$('oPrice').value.trim(),type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now(),trackKey:tkeyGen()});
  save();beep();$('newOrderForm').classList.add('hidden');
  ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
 };
@@ -1014,6 +1019,7 @@ function fillDrvSettings(){
  +'<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Дата рождения</div>'
  +'<input id="sBirth" type="date" value="'+esc(d&&d.birth||'')+'"'+(pd?' disabled':'')+'>'
  +(pd?'':'<button class="btn" id="sSave">Отправить на подтверждение</button>')
+ +'<div style="margin-top:10px"><label style="display:flex;gap:8px;align-items:center;color:#cfd4e0;font-size:13px;line-height:1.4"><input type="checkbox" id="sTrackDeny"'+((d&&d.trackDeny)?' checked':'')+'> <span>Запретить трекинг — клиент не увидит, где едет машина</span></label></div>'
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
  +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Документы пока не загружены — загрузите фото паспорта и водительского удостоверения</div>')
@@ -1054,6 +1060,13 @@ function fillDrvSettings(){
  };
  const cb=$('cBtn');
  if(cb)cb.onclick=()=>{usersDb.child(uid+'/consent').set({t:Date.now()}).then(()=>{try{if(!profile)profile={};profile.consent={t:Date.now()};}catch(e){}alert('Согласие зафиксировано');fillDrvSettings();}).catch(()=>alert('Ошибка сети — попробуйте ещё раз'));};
+ const td=$('sTrackDeny');
+ if(td)td.onchange=()=>{
+ const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
+ dd.trackDeny=!!td.checked;save();
+ alert(dd.trackDeny?'Трекинг запрещён — клиент не увидит машину':'Трекинг разрешён — клиент увидит машину на карте');
+ updTrackWatch();
+ };
 }
 let etaPickId=null;
 function pickEta(id){etaPickId=(String(etaPickId)===String(id))?null:id;render();}
@@ -1066,7 +1079,10 @@ function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id
  o.accT=nowS();o.eta=etaM||null;}
  if(st==='way'){o.wayT=nowS();fixWait(o);}
  if(st==='done'){o.doneT=nowS();fixWait(o);}
- o.statusT=Date.now();o.status=st;save();beep();}
+ o.statusT=Date.now();o.status=st;
+ if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);if(st==='done'||st==='dec')_tp.set({st:st,t:nowS()}).catch(()=>{});else _tp.update({st:st,t:nowS()}).catch(()=>{});}
+ if(role==='drv')updTrackWatch();
+ save();beep();}
 function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  o.onSite=true;o.onSiteT=nowS();o.statusT=Date.now();save();beep();}
 let lastSiteCheck=0;
@@ -1081,8 +1097,105 @@ function siteAutoCheck(){
  const now=Date.now();if(now-lastSiteCheck<15000)return;lastSiteCheck=now;
  if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>{checkSite(w.id,p.coords.latitude,p.coords.longitude);},()=>{},{enableHighAccuracy:true,timeout:8000,maximumAge:20000});
 }
-function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;o.status='dec';o.eta=null;save();}
+function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;o.status='dec';o.eta=null;if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save();}
 
+/* ---- live-трекинг машин (v137) ---- */
+let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0;
+function tkeyGen(){
+ const A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+ let s='';
+ try{const b=new Uint32Array(16);crypto.getRandomValues(b);for(let i=0;i<16;i++)s+=A[b[i]%A.length];}
+ catch(e){for(let i=0;i<16;i++)s+=A[Math.floor(Math.random()*A.length)];}
+ return s;
+}
+function ensureTrackKey(o){
+ if(!o)return null;
+ if(o.trackKey)return o.trackKey;
+ if(role!=='disp')return null;
+ o.trackKey=tkeyGen();
+ save();
+ return o.trackKey;
+}
+function trackLink(id){
+ if(role!=='disp'||!S)return;
+ const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;
+ const k=ensureTrackKey(o);
+ if(!k){alert('Сначала назначь водителя на заказ');return;}
+ const url='https://lamer2015.github.io/taxi/track.html?track='+o.id+'&k='+k;
+ const done=()=>alert('Ссылка для клиента:\n\n'+url+'\n\nОтправь её клиенту в WhatsApp или SMS.');
+ if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(function(){done();},function(){prompt('Скопируй ссылку для клиента:',url);});}
+ else prompt('Скопируй ссылку для клиента:',url);
+}
+function updTrackWatch(){
+ if(role!=='drv'||!S)return;
+ const d=(S.drivers||[]).find(x=>String(x.id)===String(uid))||null;
+ const deny=!!(d&&d.trackDeny);
+ const act=(S.orders||[]).find(o=>String(o.drvId)===String(uid)&&(o.status==='acc'||o.status==='way')&&o.trackKey);
+ if(!act||deny){
+  if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
+  tWatchOid=null;tWatchK=null;
+  return;
+ }
+ if(tWatchOid===String(act.id))return;
+ if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
+ tWatchOid=String(act.id);tWatchK=act.trackKey;tLastSend=0;
+ rootDb.child('track/'+act.id+'/'+act.trackKey).update({st:act.status,k:act.trackKey,t:nowS()}).catch(()=>{});
+ if(!navigator.geolocation)return;
+ tWatch=navigator.geolocation.watchPosition(function(p){
+  const now=nowS();
+  const o=(S.orders||[]).find(x=>String(x.id)===String(tWatchOid));
+  if(!o||!o.trackKey||o.status==='done'||o.status==='dec'){updTrackWatch();return;}
+  if(now-tLastSend<10000)return;
+  tLastSend=now;
+  rootDb.child('track/'+tWatchOid+'/'+tWatchK).update({lat:p.coords.latitude,lon:p.coords.longitude,t:now,st:o.status,k:tWatchK}).catch(()=>{});
+ },function(){},{enableHighAccuracy:true,maximumAge:10000,timeout:15000});
+}
+function attachTrackLive(){
+ if(T_TRACK||role!=='disp'||!uid)return;T_TRACK=true;
+ rootDb.child('track').on('value',snap=>{
+  T_LIVE=snap.val()||{};
+  renderLive();trackLayerSync();
+ });
+}
+function trackRows(){
+ const rows=[];
+ if(!S||role!=='disp')return rows;
+ const omap={};S.orders.forEach(o=>{if(o&&o.id)omap[String(o.id)]=o;});
+ Object.keys(T_LIVE).forEach(oid=>{
+  const o=omap[oid];if(!o||!['acc','way'].includes(o.status))return;
+  const recs=T_LIVE[oid]||{};const k0=Object.keys(recs)[0];if(!k0)return;
+  const rec=recs[k0];
+  const d=(S.drivers||[]).find(x=>String(x.id)===String(o.drvId))||{};
+  const age=nowS()-(rec.t||0);
+  const stale=age>300000;
+  const st=(o.status==='way')?'в пути':'принял заказ';
+  rows.push('<div class="card"><div class="oline"><span class="big">🚕 '+esc(d.name||'')+'</span><span class="pill '+(stale?'p-new':'p-acc')+'">'+(stale?'устарело':st)+'</span></div><div class="oline"><span>'+esc(o.from||'')+' → '+esc(o.to||'')+'</span><span style="color:#8b93a7">'+(stale?'более 5 мин назад':(age<60000?Math.max(0,Math.round(age/1000))+' с назад':Math.round(age/60000)+' мин назад'))+'</span></div></div>');
+ });
+ return rows;
+}
+function renderLive(){
+ const el=document.getElementById('liveBox');if(!el)return;
+ const rows=trackRows();
+ el.innerHTML=rows.length?'<div class="h2">🛰 Кто в пути — где</div>'+rows.join(''):'<div style="color:#8b93a7;font-size:12px;padding:4px 2px">Машины в пути появятся здесь — когда водитель примет заказ и включится трекинг</div>';
+ trackLayerSync();
+}
+function trackLayerSync(){
+ const m=townMaps['fullMap'];if(!m||!window.L)return;
+ if(!m.__trackLayer)m.__trackLayer=L.layerGroup().addTo(m);
+ const g=m.__trackLayer;g.clearLayers();
+ if(!S||role!=='disp')return;
+ const omap={};S.orders.forEach(o=>{if(o&&o.id)omap[String(o.id)]=o;});
+ Object.keys(T_LIVE).forEach(oid=>{
+  const o=omap[oid];if(!o||!['acc','way'].includes(o.status))return;
+  const recs=T_LIVE[oid]||{};const k0=Object.keys(recs)[0];if(!k0)return;
+  const rec=recs[k0];
+  if(typeof rec.lat!=='number'||typeof rec.lon!=='number')return;
+  const d=(S.drivers||[]).find(x=>String(x.id)===String(o.drvId))||{};
+  const stale=nowS()-(rec.t||0)>300000;
+  const ic=L.divIcon({className:'',iconSize:[30,30],iconAnchor:[15,15],html:'<div style="width:30px;height:30px;border-radius:50%;background:'+(stale?'#8a8f9c':'#2f7de1')+';border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font-size:16px">🚕</div>'});
+  L.marker([rec.lat,rec.lon],{icon:ic}).addTo(g).bindPopup(esc(d.name||'')+'<br><span style="color:#8b93a7">'+(stale?'обновление устарело':'обновлено '+Math.max(0,Math.round((nowS()-(rec.t||0))/1000))+' с назад')+'</span>');
+ });
+}
 /* ---- уведомления ---- */
 let lastNotif=null;
 function notify(title,body){
@@ -1730,6 +1843,7 @@ function orderCard(o,isDrv){
  if(o.status==='way')h+=(o.onSite?waitBox(o)+`<div class="oline"><b>💰 К оплате: ${oTotal(o)} ₽</b></div>`:'')+`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`;
  }else{
  if(o.status==='new')h+=`<button class="btn sm red" onclick="event.stopPropagation();setStatus(${o.id},'dec')">Отменить</button>`;
+ if(o.status==='acc'||o.status==='way')h+=`<div class="btnrow"><button class="btn sm" onclick="event.stopPropagation();trackLink(${o.id})">🔗 Ссылка клиенту</button></div>`;
  }
  return h+'</div>';
 }
@@ -1831,6 +1945,7 @@ function render(){
   return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+(+d.rate||13)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${d.id}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button></div></div>`;
  }).join(''):'<div class="card" style="color:#8b93a7">Водителей нет</div>');
  $('btnHistDel').classList.toggle('hidden',!(profile&&profile.chief));
+ renderLive();
  }
 }
 
@@ -2106,7 +2221,7 @@ function payCommModal(){
  let m=document.getElementById('payModal');
  if(!m){
   m=document.createElement('div');m.id='payModal';m.className='ovl';
-  m.innerHTML=`<div style="background:#1b2237;border:1px solid #2c3859;border-radius:16px;padding:16px;max-width:420px;width:92vw;max-height:86vh;overflow:auto"><div class="h2">💳 Оплата комиссии</div><div class="stat"><span>Комиссия за период</span><b id="payTotal"></b></div><div class="stat"><span>Уже оплачено</span><b id="payPaid"></b></div><div class="stat"><span>Осталось оплатить</span><b style="color:#ff8a8a" id="payRest"></b></div><div style="background:#12182b;border:1px solid #2c3859;border-radius:12px;padding:12px;margin:10px 0;font-size:14px;line-height:1.7"><b>Получатель:</b> ${PAYEE.short}<br><b>Счёт:</b> ${PAYEE.accPretty}<br><b>Банк:</b> ${PAYEE.bank}<br><b>БИК:</b> ${PAYEE.bic}<br><b>ИНН:</b> ${PAYEE.inn}<br><b>Назначение платежа:</b> ${PAYEE.purpose}</div><div style="color:#8b93a7;font-size:12px;margin-bottom:8px">Открой приложение своего банка → «Перевод по реквизитам» → вставь скопированные реквизиты → сумму возьми из строки «Осталось оплатить».</div><div style="color:#cfd4e0;font-size:13px;margin:8px 0 4px">Или открой приложение банка (реквизиты скопируются сами):</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><button class="btn sm" onclick="payOpenBank('Сбербанк','bank100000000004://')">🟢 Сбербанк</button><button class="btn sm" onclick="payOpenBank('Т-Банк','bank500000000111://')">🟡 Т-Банк</button><button class="btn sm" onclick="payOpenBank('Альфа-Банк','bank100000000001://')">🔴 Альфа</button><button class="btn sm" onclick="payOpenBank('ВТБ','bank100000000022://')">🔵 ВТБ</button></div><div style="color:#8b93a7;font-size:11px;margin-top:4px">СБП: откроется страница с QR — нажми «Открыть в приложении банка» и введи сумму. Работает в любом банке. Не открылось? Переведи по реквизитам вручную.</div><a class="btn" href="https://qr.nspk.ru/AS2A0012G3K945228GRAH8HCRR56DPQV" target="_blank" rel="noopener">⚡ Оплатить по СБП (QR)</a><div style="background:#fff;padding:10px;border-radius:12px;margin:10px auto;max-width:230px;text-align:center"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAXIAAAFyAQAAAADAX2ykAAACcUlEQVR4nO2bQWrkMBBFX40MWco3yFHkm4U50tzAPkofIGAvAzJ/FpKcTsgQQro9EZQWomm9RUFRpV9VsomvrOXXl3Bw3nnnnXfeeef/xVtdAyzjcbYN2LS1s+lEe5y/MZ8kSSuQ1t3MRmB5fDEgSJL0lr+3Pc7fmN9qhJrZg0gXM3taQ/FqCexz7XH+TnxaQb/HINjM/r89zn+LH97/sYyYALSMIcN2rj3O34ePkubyM4ikXG/iCZCUz7bH+Zvyi1lVVWkFm7YBmwgC9iKfz7XH+RvxJT9fNSmXEdMyYu3gbQPzp9nv/CerFD9pBSDUJH1dLrUDSdL80+x3/pNV/XtsRAlihrSG5uR26v7tjW/6eRvRUnLyPpDmHWA3iDU/6xx7nL8PH3PZpBU0E1Q6lelixjLurq/65Ku+KqG7DbBMQSWcy4aA7cH7k33yvDaXNUeV0rdpLr9/u+epwvjoYBQ3Ak1pSZpdP/fKH/59I53LRpDmmEv/yv3bJd/8FiUg6NW1XFW9Hr+98lyFbmq+bP3npqTTGvz+7ZM/+hv1/q2RXCqlI4hXj9/O+W0AomRPF7NaEMXcxg3xxevf/vl0qd0szezGUp5j7VZfYp1uj/Pf56/0c6uEa1aul/Dx9Mrv3x75q/4Gx/yoVEVzGzLg86Pe+SSVXpVNMVOu45KuY4akF38f2yd/Pf8tZdAK1Er4SM0r3t/ok//gfV3IRnw2sQ0Z4vNQX9qdYo/zd+bTuhvpMmD2mNFcpLPPBzvlW/xGARtoecwDELKlPwZpHYH43LifZr/zn6x3+vl1flSmCjOun3vmzb/vdt5555133vnT+b9x7ddt10G1qgAAAABJRU5ErkJggg==" style="width:210px;height:210px" alt="QR СБП"><div style="color:#111;font-size:11px;margin-top:6px;font-weight:700">Или сканируй этот QR камерой банковского приложения — откроется «Оплата по СБП», сумму введёшь там же</div></div><div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm gray" style="flex:1" onclick="payCommCopy()">📋 Скопировать реквизиты</button><button class="btn sm gray" style="flex:1" onclick="payClose()">Закрыть</button></div><div style="color:#8b93a7;font-size:12px;margin-top:8px">После перевода напиши руководителю — он отметит оплату, и сумма спадёт.</div></div>`;
+  m.innerHTML=`<div style="background:#1b2237;border:1px solid #2c3859;border-radius:16px;padding:16px;max-width:420px;width:92vw;max-height:86vh;overflow:auto"><div class="h2">💳 Оплата комиссии</div><div class="stat"><span>Комиссия за период</span><b id="payTotal"></b></div><div class="stat"><span>Уже оплачено</span><b id="payPaid"></b></div><div class="stat"><span>Осталось оплатить</span><b style="color:#ff8a8a" id="payRest"></b></div><div style="background:#12182b;border:1px solid #2c3859;border-radius:12px;padding:12px;margin:10px 0;font-size:14px;line-height:1.7"><b>Получатель:</b> ${PAYEE.short}<br><b>Счёт:</b> ${PAYEE.accPretty}<br><b>Банк:</b> ${PAYEE.bank}<br><b>БИК:</b> ${PAYEE.bic}<br><b>ИНН:</b> ${PAYEE.inn}<br><b>Назначение платежа:</b> ${PAYEE.purpose}</div><div style="color:#8b93a7;font-size:12px;margin-bottom:8px">Открой приложение своего банка → «Перевод по реквизитам» → вставь скопированные реквизиты → сумму возьми из строки «Осталось оплатить».</div><div style="color:#cfd4e0;font-size:13px;margin:8px 0 4px">Или открой приложение банка (реквизиты скопируются сами):</div><div style="display:grid;grid-template-columns:1fr 1fr;gap:6px"><button class="btn sm" onclick="payOpenBank('Сбербанк','bank100000000111://')">🟢 Сбербанк</button><button class="btn sm" onclick="payOpenBank('Т-Банк','bank100000000004://')">🟡 Т-Банк</button><button class="btn sm" onclick="payOpenBank('Альфа-Банк','bank100000000008://')">🔴 Альфа</button><button class="btn sm" onclick="payOpenBank('ВТБ','bank100000000005://')">🔵 ВТБ</button></div><div style="color:#8b93a7;font-size:11px;margin-top:4px">СБП: откроется страница с QR — нажми «Открыть в приложении банка» и введи сумму. Работает в любом банке. Не открылось? Переведи по реквизитам вручную.</div><a class="btn" href="https://qr.nspk.ru/AS2A0012G3K945228GRAH8HCRR56DPQV" target="_blank" rel="noopener">⚡ Оплатить по СБП (QR)</a><div style="background:#fff;padding:10px;border-radius:12px;margin:10px auto;max-width:230px;text-align:center"><img src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAXIAAAFyAQAAAADAX2ykAAACcUlEQVR4nO2bQWrkMBBFX40MWco3yFHkm4U50tzAPkofIGAvAzJ/FpKcTsgQQro9EZQWomm9RUFRpV9VsomvrOXXl3Bw3nnnnXfeeef/xVtdAyzjcbYN2LS1s+lEe5y/MZ8kSSuQ1t3MRmB5fDEgSJL0lr+3Pc7fmN9qhJrZg0gXM3taQ/FqCexz7XH+TnxaQb/HINjM/r89zn+LH97/sYyYALSMIcN2rj3O34ePkubyM4ikXG/iCZCUz7bH+Zvyi1lVVWkFm7YBmwgC9iKfz7XH+RvxJT9fNSmXEdMyYu3gbQPzp9nv/CerFD9pBSDUJH1dLrUDSdL80+x3/pNV/XtsRAlihrSG5uR26v7tjW/6eRvRUnLyPpDmHWA3iDU/6xx7nL8PH3PZpBU0E1Q6lelixjLurq/65Ku+KqG7DbBMQSWcy4aA7cH7k33yvDaXNUeV0rdpLr9/u+epwvjoYBQ3Ak1pSZpdP/fKH/59I53LRpDmmEv/yv3bJd/8FiUg6NW1XFW9Hr+98lyFbmq+bP3npqTTGvz+7ZM/+hv1/q2RXCqlI4hXj9/O+W0AomRPF7NaEMXcxg3xxevf/vl0qd0szezGUp5j7VZfYp1uj/Pf56/0c6uEa1aul/Dx9Mrv3x75q/4Gx/yoVEVzGzLg86Pe+SSVXpVNMVOu45KuY4akF38f2yd/Pf8tZdAK1Er4SM0r3t/ok//gfV3IRnw2sQ0Z4vNQX9qdYo/zd+bTuhvpMmD2mNFcpLPPBzvlW/xGARtoecwDELKlPwZpHYH43LifZr/zn6x3+vl1flSmCjOun3vmzb/vdt5555133vnT+b9x7ddt10G1qgAAAABJRU5ErkJggg==" style="width:210px;height:210px" alt="QR СБП"><div style="color:#111;font-size:11px;margin-top:6px;font-weight:700">Или сканируй этот QR камерой банковского приложения — откроется «Оплата по СБП», сумму введёшь там же</div></div><div style="display:flex;gap:8px;margin-top:8px"><button class="btn sm gray" style="flex:1" onclick="payCommCopy()">📋 Скопировать реквизиты</button><button class="btn sm gray" style="flex:1" onclick="payClose()">Закрыть</button></div><div style="color:#8b93a7;font-size:12px;margin-top:8px">После перевода напиши руководителю — он отметит оплату, и сумма спадёт.</div></div>`;
   document.body.appendChild(m);
  }
  $('payTotal').textContent=Math.round(comm)+' ₽';
