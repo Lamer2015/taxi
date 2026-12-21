@@ -42,13 +42,12 @@ html,body{margin:0;padding:0;background:#12141a;font-family:system-ui,-apple-sys
  var stale=age>300;
  var st=(d.st==='way')?'🚗 Машина в пути':'🚕 Машина едет к вам';
  say(st+' · обновлено '+age+' с назад'+(stale?' (устарело — нет сигнала)':''),stale?'stale':'ok');
- if(!marker){marker=L.marker([d.lat,d.lon]).addTo(map);map.setView([d.lat,d.lon],16);}
+ if(!marker){marker=L.marker([d.lat,d.lon]).addTo(map);map.setView([d.lat,d.lon],16);marker.bindTooltip('🚕 Машина').openTooltip();}
  else marker.setLatLng([d.lat,d.lon]);
- marker.bindTooltip('🚕 Машина').openTooltip();
  }).catch(function(){say('Нет связи — проверь интернет');});
  }
  tick();
- setInterval(tick,5000);
+ setInterval(tick,3000);
 })();
 </script>
 </body>
