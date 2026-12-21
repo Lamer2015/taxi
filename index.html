@@ -70,7 +70,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
-<link rel="manifest" href="manifest.json"><meta name="theme-color" content="#1a2140">
+
 </head>
 <body>
 
@@ -196,14 +196,13 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button data-s="req">Заявки</button>
  <button data-s="map" class="hidden">🗺 Карта</button>
  </div>
- <div id="setSubMap" class="hidden">
- <div class="h2">🗺 Редактор точек карты</div>
- <div style="color:#8b93a7;font-size:13px;margin:4px 0 8px">Перетаскивай точку на нужное место — она сразу сохранится для всех. Пункты, отмеченные ✏️, уже двигали.</div>
- <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:8px">
+ <div id="setSubMap" class="hidden" style="position:relative">
+ <button id="btnMapDone" class="btn sm green" onclick="toggleMapEditMode()" style="position:absolute;top:10px;right:10px;z-index:1000">✅ Готово</button>
+ <div class="h2" style="font-size:14px;margin:6px 0 4px">🗺 Редактор точек карты</div>
+ <div style="color:#8b93a7;font-size:12px;margin:2px 0 6px">Кликни ➕, затем тапни по карте</div>
+ <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
-  <button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые точки</button>
-  <button class="btn sm gray" onclick="checkGeoPts()">🔍 Проверить точки</button>
-  <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button><button class="btn sm gray" onclick="fsMap('edMap')">⛶ Во весь экран</button>
+  <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
  <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
@@ -239,8 +238,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  <div id="p-map" class="panel hidden">
- <div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray" onclick="fsMap('fullMap')">⛶ Во весь экран</button></div></div>
- <div id="fullMap" style="height:62vh;border-radius:14px;overflow:hidden"></div>
+ <div style="position:relative"><button id="btnMapEdit" class="btn sm" onclick="toggleMapEditMode()" style="position:absolute;top:10px;right:10px;z-index:1000;display:none">✏️ Редактировать точки</button><button class="btn sm" onclick="geoBtn()" style="position:absolute;top:10px;left:10px;z-index:1000">📍</button><div id="fullMap" style="height:75vh;border-radius:14px;overflow:hidden"></div></div>
  <div id="liveBox" style="margin-top:10px"></div>
  <div id="fullMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div>
  </div>
@@ -251,7 +249,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button data-t="drvm">Карта</button>
  </div>
  <div id="p-driver" class="panel hidden">
- <div id="drvMap" class="hidden"><div class="card"><div class="h2" style="margin-bottom:8px">🗺 Карта села</div><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm gray" onclick="fsMap('drvMapBox')">⛶ Во весь экран</button></div></div><div id="drvMapBox" style="height:55vh;border-radius:14px;overflow:hidden"></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
+ <div id="drvMap" class="hidden"><div style="position:relative"><button class="btn sm" onclick="geoBtn()" style="position:absolute;top:10px;left:10px;z-index:1000">📍</button><div id="drvMapBox" style="height:70vh;border-radius:14px;overflow:hidden"></div></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
  <div id="drvInfo"></div>
  <div id="drvOrders"></div>
  <div id="drvSettingsBox" class="hidden"><div class="tabs" id="drvSetTabs" style="margin-bottom:10px">
@@ -269,7 +267,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=137;
+const APP_V=138;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -506,7 +504,7 @@ function showPanel(p){
  if(role==='disp'&&isChief()&&curPanel==='map'){
   const _sm=$('setSubMap'),_pm=$('p-map');
   if(_sm&&_pm&&_sm.parentElement!==_pm)_pm.appendChild(_sm);
-  if(_sm)_sm.classList.remove('hidden');
+  mapEditMode=false;applyMapMode();
   setTimeout(()=>initEdMap(),140);
  }
  render();
@@ -1101,6 +1099,27 @@ function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)r
 
 /* ---- live-трекинг машин (v137) ---- */
 let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0;
+let mapEditMode=false;
+function applyMapMode(){
+ const fm=$('fullMap'),lb=$('liveBox'),fi=$('fullMapInfo'),sm=$('setSubMap'),be=$('btnMapEdit');
+ if(mapEditMode){
+  if(fm)fm.classList.add('hidden');
+  if(lb)lb.classList.add('hidden');
+  if(fi)fi.classList.add('hidden');
+  if(sm)sm.classList.remove('hidden');
+  if(be)be.style.display='none';
+  setTimeout(function(){initEdMap();},120);
+ }else{
+  if(fm)fm.classList.remove('hidden');
+  if(lb)lb.classList.remove('hidden');
+  if(fi)fi.classList.remove('hidden');
+  if(sm)sm.classList.add('hidden');
+  if(be)be.style.display=(role==='disp'&&isChief())?'':'none';
+ }
+ geoApply();
+ if(typeof trackLayerSync==='function')trackLayerSync();
+}
+function toggleMapEditMode(){mapEditMode=!mapEditMode;applyMapMode();}
 function tkeyGen(){
  const A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
  let s='';
@@ -1122,7 +1141,7 @@ function trackLink(id){
  const k=ensureTrackKey(o);
  if(!k){alert('Сначала назначь водителя на заказ');return;}
  const url='https://lamer2015.github.io/taxi/track.html?track='+o.id+'&k='+k;
- const done=()=>alert('Ссылка для клиента:\n\n'+url+'\n\nОтправь её клиенту в WhatsApp или SMS.');
+ const done=()=>alert('Ссылка для клиента:\n\n'+url+'\n\nОтправь её клиенту в Макс или SMS.');
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(function(){done();},function(){prompt('Скопируй ссылку для клиента:',url);});}
  else prompt('Скопируй ссылку для клиента:',url);
 }
@@ -1145,10 +1164,10 @@ function updTrackWatch(){
   const now=nowS();
   const o=(S.orders||[]).find(x=>String(x.id)===String(tWatchOid));
   if(!o||!o.trackKey||o.status==='done'||o.status==='dec'){updTrackWatch();return;}
-  if(now-tLastSend<10000)return;
+  if(now-tLastSend<3000)return;
   tLastSend=now;
   rootDb.child('track/'+tWatchOid+'/'+tWatchK).update({lat:p.coords.latitude,lon:p.coords.longitude,t:now,st:o.status,k:tWatchK}).catch(()=>{});
- },function(){},{enableHighAccuracy:true,maximumAge:10000,timeout:15000});
+ },function(){},{enableHighAccuracy:true,maximumAge:3000,timeout:15000});
 }
 function attachTrackLive(){
  if(T_TRACK||role!=='disp'||!uid)return;T_TRACK=true;
@@ -1184,17 +1203,20 @@ function trackLayerSync(){
  if(!m.__trackLayer)m.__trackLayer=L.layerGroup().addTo(m);
  const g=m.__trackLayer;g.clearLayers();
  if(!S||role!=='disp')return;
+ let cars=0;
  const omap={};S.orders.forEach(o=>{if(o&&o.id)omap[String(o.id)]=o;});
  Object.keys(T_LIVE).forEach(oid=>{
   const o=omap[oid];if(!o||!['acc','way'].includes(o.status))return;
   const recs=T_LIVE[oid]||{};const k0=Object.keys(recs)[0];if(!k0)return;
   const rec=recs[k0];
   if(typeof rec.lat!=='number'||typeof rec.lon!=='number')return;
+  cars++;
   const d=(S.drivers||[]).find(x=>String(x.id)===String(o.drvId))||{};
   const stale=nowS()-(rec.t||0)>300000;
   const ic=L.divIcon({className:'',iconSize:[30,30],iconAnchor:[15,15],html:'<div style="width:30px;height:30px;border-radius:50%;background:'+(stale?'#8a8f9c':'#2f7de1')+';border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font-size:16px">🚕</div>'});
   L.marker([rec.lat,rec.lon],{icon:ic}).addTo(g).bindPopup(esc(d.name||'')+'<br><span style="color:#8b93a7">'+(stale?'обновление устарело':'обновлено '+Math.max(0,Math.round((nowS()-(rec.t||0))/1000))+' с назад')+'</span>');
  });
+ if(m.__geoLayer){const _hidePts=cars>0||(role==='disp'&&isChief()&&!mapEditMode);if(_hidePts)m.__geoLayer.clearLayers();else drawTownPts(m,m.__geoLayer);}
 }
 /* ---- уведомления ---- */
 let lastNotif=null;
@@ -2307,7 +2329,8 @@ function geoWipe(){
  rootDb.child('geo').set(S.geo).catch(()=>{});
 }
 function geoApply(){
- const _showF=!!(S&&S.geo&&S.geo.__show);
+ const _editShow=(role==='disp'&&isChief()&&typeof mapEditMode!=='undefined'&&mapEditMode);
+ const _showF=!!(S&&S.geo&&S.geo.__show)||_editShow;
  const _ov0=(S&&S.geo)||{};
  const _hasCustom=Object.keys(_ov0).some(k=>k!=='__empty'&&k!=='__show'&&_ov0[k]&&!_ov0[k].del);
  const _emptyAll=!!(S&&(S.geoEmpty||(S.geo&&S.geo.__empty)))&&!_hasCustom;
