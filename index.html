@@ -66,6 +66,8 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 .pimg{width:100%;max-width:420px;border-radius:10px;margin:6px 0;display:block}
 .docwarn{color:#ff8a8a;font-size:13px;margin:4px 0}
 .docok{color:#7ee08a;font-size:13px;margin:4px 0}
+#notifBar{background:#14304d;border:1px solid #2f7de1;color:#dbe9ff;border-radius:12px;padding:10px 12px;margin:0 0 10px;font-size:14px;line-height:1.4;cursor:pointer}
+#notifBar b{color:#fff}
 </style>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -139,6 +141,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button class="btn sm gray" id="btnLogout">Выход</button>
  </div>
  <div id="netbar" class="netbar net-on">✅ Подключено</div>
+ <div id="notifBar" class="hidden" onclick="hideNotifBar()"></div>
  <button class="btn sm hidden" id="btnNotify" style="margin:0 0 10px">🔔 Включить уведомления</button>
 
  <div class="tabs" id="mainTabs">
@@ -170,6 +173,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <input id="eFrom" placeholder="Откуда забрать">
  <input id="eTo" placeholder="Куда доставить">
  <input id="ePrice" placeholder="Цена, ₽" inputmode="numeric">
+ <div id="ePriceHint" class="pricehint"></div>
  <select id="eType"><option value="Поездка">Поездка</option><option value="Доставка">Доставка</option><option value="С детьми">С детьми</option></select>
  <input id="eComment" placeholder="Комментарий (необязательно)">
  <select id="eDrv"></select>
@@ -204,6 +208,20 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
+ <div id="roadToolbar" style="border:1px solid #2c3859;border-radius:12px;padding:8px;margin-bottom:6px">
+  <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
+   <button class="btn sm" id="roadModeBtn" onclick="roadToggleMode()">🛣 Режим: точки</button>
+   <button class="btn sm" id="roadTypeAsf" onclick="roadSetNewType('asf')">Асфальт</button>
+   <button class="btn sm gray" id="roadTypeDirt" onclick="roadSetNewType('dirt')">Грунтовка</button>
+   <button class="btn sm green" onclick="roadFinishSegment()">✅ Завершить сегмент</button>
+   <button class="btn sm gray" onclick="roadCancelDraft()">✖ Черновик</button>
+   <button class="btn sm red" onclick="roadDeleteSelected()">🗑 Удалить сегмент</button>
+   <button class="btn sm gray" onclick="roadChangeSelType('asf')">→ Асфальт (выбр.)</button>
+   <button class="btn sm gray" onclick="roadChangeSelType('dirt')">→ Грунтовка (выбр.)</button>
+   <button class="btn sm" onclick="roadImportPrompt()">📥 Импорт JSON</button>
+  </div>
+  <div id="roadMsg" style="color:#8b93a7;font-size:12px;margin-top:4px">Режим «Дороги»: включите, выберите тип, кликайте вершины; двойной клик или «Завершить сегмент».</div>
+ </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
  <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
  </div>
@@ -234,6 +252,8 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  </div>
+ <div id="fmtBox" class="card hidden" style="margin-top:14px"></div>
+ <div id="roadTariffBox" class="card hidden" style="margin-top:14px"></div>
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
@@ -267,7 +287,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=138;
+const APP_V=147;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -276,6 +296,7 @@ firebase.initializeApp(FB_DEFAULT);
 const auth=firebase.auth();
 const rootDb=firebase.database().ref('taxi_rozh');
 const usersDb=firebase.database().ref('taxi_users');
+const docsDb=firebase.database().ref('taxi_docs');
 const connDb=firebase.database().ref('.info/connected');
 connDb.on('value',snap=>{
  const v=!!snap.val(),nb=$('netbar');
@@ -314,14 +335,12 @@ function save(){
   const d=S.drivers.find(x=>String(x.id)===String(uid));
   if(d){
    if('onShift' in d)putDrvField('onShift',d.onShift);
-   if(d.histClear!=null)putDrvField('histClear',d.histClear);
    if(d.trackDeny!==undefined)putDrvField('trackDeny',!!d.trackDeny);
   }
   S.orders.forEach(o=>{if(String(o.drvId)===String(uid))putOrderCopy(o);});
   render();return;
  }
- const raw={orders:S.orders,drivers:S.drivers,drv:drvMapOf(S.orders,S.drivers),statsReset:S.statsReset||0,statsResetDay:S.statsResetDay||0,statsResetMon:S.statsResetMon||0};
- rootDb.update(raw).catch(()=>{});
+ try{_dispSave();}catch(e){}
  render();
 }
 function mergeDrv(orders,drivers,drv){
@@ -332,14 +351,14 @@ function mergeDrv(orders,drivers,drv){
    const dr=drivers.find(x=>String(x.id)===String(u2));
    if(dr){
     if(dr.onShift!==!!me.onShift){dr.onShift=!!me.onShift;ch=true;}
-    if(me.histClear!=null&&dr.histClear!==me.histClear){dr.histClear=me.histClear;ch=true;}
+    if(!!dr.trackDeny!==!!me.trackDeny){dr.trackDeny=!!me.trackDeny;ch=true;}
     const pnd=dd.pend||null;
     if(JSON.stringify(dr.pend||null)!==JSON.stringify(pnd)){dr.pend=pnd;ch=true;}
    }
   }
   if(orders)Object.keys(om).forEach(oid=>{const copy=om[oid];if(!copy)return;
    const m=orders.find(o=>String(o.id)===String(oid));if(!m)return;
-   if((copy.statusT||0)>(m.statusT||0)){['status','eta','statusT','wayT','doneT','onSite','onSiteT'].forEach(k=>{if(copy[k]!=null)m[k]=copy[k];});ch=true;}
+   if((copy.statusT||0)>(m.statusT||0)){['status','eta','statusT','wayT','doneT','onSite','onSiteT','accT','waitFee','waitMin'].forEach(k=>{if(copy[k]!=null)m[k]=copy[k];});ch=true;}
   });
  });
  return ch;
@@ -358,27 +377,269 @@ function errTxt(e){
 }
 
 /* ---- живая синхронизация ---- */
-let usersAttached=false,drvAttached=false,geoAttached=false;
-function attachUsers(){
- if(usersAttached||!uid)return;usersAttached=true;
- if(role==='disp'){usersDb.on('value',snap=>{USERS=snap.val()||{};if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();});return;}
- usersDb.child(uid).on('value',snap=>{
+let usersAttached=false,drvAttached=false,geoAttached=false,rootAttached=false;
+/* v145: формат хранения (массив = legacy, объект fmt=2 = per-order, fmt=3 = locked), конвертеры и слепок SYNC */
+let FMT={orders:'legacy',drivers:'legacy'};
+let SYNC={orders:{},drivers:{}};
+function _isPlainObj(v){return !!v&&typeof v==='object'&&!Array.isArray(v);}
+function _fmtOfRaw(v){
+ if(Array.isArray(v))return 'legacy';
+ if(v==null)return 'legacy';
+ if(_isPlainObj(v)){
+  const m=v._meta;
+  const f=(m&&typeof m==='object')?(+m.fmt||0):0;
+  if(f===3)return 'locked';
+  if(f===2)return 'v2';
+  return 'unknown';
+ }
+ return 'unknown';
+}
+function _arrFromVal(v){
+ if(Array.isArray(v))return v.filter(_isPlainObj);
+ if(_isPlainObj(v)){
+  const out=[];
+  Object.keys(v).forEach(k=>{
+   if(k.charAt(0)==='_')return;
+   const x=v[k];
+   if(_isPlainObj(x))out.push(x);
+  });
+  return out;
+ }
+ return [];
+}
+function ordersValToArr(v){
+ const a=_arrFromVal(v);
+ if(!Array.isArray(v)){
+  a.sort((x,y)=>{
+   const cx=+x.created||0,cy=+y.created||0;
+   if(cx!==cy)return cx-cy;
+   const ix=String(x.id==null?'':x.id),iy=String(y.id==null?'':y.id);
+   return ix<iy?-1:ix>iy?1:0;
+  });
+ }
+ return a;
+}
+function driversValToArr(v){return _arrFromVal(v);}
+function ordersMapJson(arr){
+ const m={};
+ (arr||[]).forEach(o=>{if(_isPlainObj(o)&&o.id!=null)m[String(o.id)]=JSON.stringify(o);});
+ return m;
+}
+function driversMapJson(arr){
+ const m={};
+ (arr||[]).forEach(d=>{if(_isPlainObj(d)&&d.id!=null)m[String(d.id)]=JSON.stringify(d);});
+ return m;
+}
+function syncSnapOrders(){SYNC.orders=ordersMapJson(S&&S.orders);}
+function syncSnapDrivers(){SYNC.drivers=driversMapJson(S&&S.drivers);}
+function syncSnapAll(){syncSnapOrders();syncSnapDrivers();}
+function _applyRootData(r){
+ FMT.orders=_fmtOfRaw(r.orders);FMT.drivers=_fmtOfRaw(r.drivers);
+ S.drivers=driversValToArr(r.drivers);S.orders=ordersValToArr(r.orders);S.drvRaw=r.drv||{};
+ syncSnapAll();
+ if(mergeDrv(S.orders,S.drivers,r.drv))save();
+ norm();render();syncNotifs();
+}
+function _collectOrderChanges(){
+ const cur={},changed=[],removed=[];
+ (S.orders||[]).forEach(o=>{if(_isPlainObj(o)&&o.id!=null)cur[String(o.id)]=o;});
+ Object.keys(cur).forEach(id=>{
+  const js=JSON.stringify(cur[id]);
+  const prev=SYNC.orders[id];
+  if(prev===js)return;
+  let old=null;if(prev){try{old=JSON.parse(prev);}catch(e){}}
+  changed.push({id:id,o:cur[id],old:old,isNew:!prev});
+ });
+ Object.keys(SYNC.orders).forEach(id=>{
+  if(cur[id])return;
+  let old=null;try{old=JSON.parse(SYNC.orders[id]);}catch(e){}
+  removed.push({id:id,old:old});
+ });
+ return {changed:changed,removed:removed,cur:cur};
+}
+function _collectDriverChanges(){
+ const cur={},changed=[],removed=[];
+ (S.drivers||[]).forEach(d=>{if(_isPlainObj(d)&&d.id!=null)cur[String(d.id)]=d;});
+ Object.keys(cur).forEach(id=>{
+  const js=JSON.stringify(cur[id]);
+  const prev=SYNC.drivers[id];
+  if(prev===js)return;
+  let old=null;if(prev){try{old=JSON.parse(prev);}catch(e){}}
+  changed.push({id:id,d:cur[id],old:old,isNew:!prev});
+ });
+ Object.keys(SYNC.drivers).forEach(id=>{
+  if(cur[id])return;
+  let old=null;try{old=JSON.parse(SYNC.drivers[id]);}catch(e){}
+  removed.push({id:id,old:old});
+ });
+ return {changed:changed,removed:removed,cur:cur};
+}
+function _applyOrderDiffArr(curArr,oc){
+ let arr=(Array.isArray(curArr)?curArr:[]).filter(_isPlainObj).map(o=>Object.assign({},o));
+ const idx={};arr.forEach((o,i)=>{if(o&&o.id!=null)idx[String(o.id)]=i;});
+ oc.changed.forEach(c=>{const i=idx[c.id];if(i!=null)arr[i]=c.o;else{idx[c.id]=arr.length;arr.push(c.o);}});
+ if(oc.removed.length){
+  const del={};oc.removed.forEach(r=>{del[r.id]=1;});
+  arr=arr.filter(o=>!(o&&o.id!=null&&del[String(o.id)]));
+ }
+ return arr;
+}
+function _applyDriverDiffArr(curArr,dc){
+ let arr=(Array.isArray(curArr)?curArr:[]).filter(_isPlainObj).map(d=>Object.assign({},d));
+ const idx={};arr.forEach((d,i)=>{if(d&&d.id!=null)idx[String(d.id)]=i;});
+ dc.changed.forEach(c=>{const i=idx[c.id];if(i!=null)arr[i]=c.d;else{idx[c.id]=arr.length;arr.push(c.d);}});
+ if(dc.removed.length){
+  const del={};dc.removed.forEach(r=>{del[r.id]=1;});
+  arr=arr.filter(d=>!(d&&d.id!=null&&del[String(d.id)]));
+ }
+ return arr;
+}
+function _v2OrderPaths(oc){
+ const p={};
+ oc.changed.forEach(c=>{p['orders/'+c.id]=c.o;});
+ oc.removed.forEach(r=>{p['orders/'+r.id]=null;});
+ return p;
+}
+function _v2DriverPaths(dc){
+ const p={};
+ dc.changed.forEach(c=>{p['drivers/'+c.id]=c.d;});
+ dc.removed.forEach(r=>{p['drivers/'+r.id]=null;});
+ return p;
+}
+function _drvPathsFor(oc,dc){
+ const p={};
+ oc.changed.forEach(c=>{
+  const id=c.id,o=c.o;
+  const nd=(o&&o.drvId)?String(o.drvId):'';
+  const od=(c.old&&c.old.drvId)?String(c.old.drvId):'';
+  if(od&&od!==nd)p['drv/'+od+'/orders/'+id]=null;
+  if(nd)p['drv/'+nd+'/orders/'+id]=o;
+ });
+ oc.removed.forEach(r=>{
+  const od=(r.old&&r.old.drvId)?String(r.old.drvId):'';
+  if(od)p['drv/'+od+'/orders/'+r.id]=null;
+ });
+ dc.changed.forEach(c=>{
+  const d=c.d,uid2=(d&&d.uid)?String(d.uid):'';
+  const oldUid=(c.old&&c.old.uid)?String(c.old.uid):'';
+  if(oldUid&&oldUid!==uid2)p['drv/'+oldUid]=null;
+  if(uid2){
+   const me=Object.assign({},d);delete me.pend;
+   p['drv/'+uid2+'/me']=me;
+   p['drv/'+uid2+'/pend']=d.pend?d.pend:null;
+  }
+ });
+ dc.removed.forEach(r=>{
+  const uid2=(r.old&&r.old.uid)?String(r.old.uid):'';
+  if(uid2){p['drv/'+uid2+'/me']=null;p['drv/'+uid2+'/pend']=null;}
+ });
+ return p;
+}
+function _missingDrvPaths(){
+ const p={};const raw=_isPlainObj(S.drvRaw)?S.drvRaw:{};
+ (S.drivers||[]).forEach(d=>{
+  if(!_isPlainObj(d)||!d.uid)return;
+  const u=String(d.uid);const ent=_isPlainObj(raw[u])?raw[u]:{};
+  if(!_isPlainObj(ent.me)){const me=Object.assign({},d);delete me.pend;p['drv/'+u+'/me']=me;}
+  if(d.pend&&!ent.pend)p['drv/'+u+'/pend']=d.pend;
+ });
+ (S.orders||[]).forEach(o=>{
+  if(!_isPlainObj(o)||o.id==null||!o.drvId)return;
+  const k=String(o.drvId);const ent=_isPlainObj(raw[k])?raw[k]:{};
+  const ords=_isPlainObj(ent.orders)?ent.orders:{};
+  if(!(String(o.id) in ords))p['drv/'+k+'/orders/'+String(o.id)]=o;
+ });
+ return p;
+}
+function _sendLegacyNode(node,ch,applyFn,v2PathsFn){
+ let abortFmt=null;
+ try{
+  rootDb.child(node).transaction(cur=>{
+   if(cur!=null&&!Array.isArray(cur)){abortFmt=_fmtOfRaw(cur);return;}
+   return applyFn(cur,ch);
+  }).then(res=>{
+   if(res&&res.committed)return;
+   if(abortFmt){
+    FMT[node]=abortFmt;
+    if(abortFmt==='v2'){const p=v2PathsFn(ch);if(Object.keys(p).length)rootDb.update(p).catch(()=>{});}
+   }
+  }).catch(()=>{});
+ }catch(e){}
+}
+function _dispSave(){
+ if(FMT.orders==='locked'||FMT.drivers==='locked'||FMT.orders==='unknown'||FMT.drivers==='unknown'){
+  try{console.debug('[fmt] запись остановлена, формат:',FMT.orders,FMT.drivers);}catch(e){}
+  return;
+ }
+ const oc=_collectOrderChanges(),dc=_collectDriverChanges();
+ const hasO=oc.changed.length||oc.removed.length;
+ const hasD=dc.changed.length||dc.removed.length;
+ if(hasO){
+  if(FMT.orders==='v2')rootDb.update(_v2OrderPaths(oc)).catch(()=>{});
+  else if(FMT.orders==='legacy')_sendLegacyNode('orders',oc,_applyOrderDiffArr,_v2OrderPaths);
+ }
+ if(hasD){
+  if(FMT.drivers==='v2')rootDb.update(_v2DriverPaths(dc)).catch(()=>{});
+  else if(FMT.drivers==='legacy')_sendLegacyNode('drivers',dc,_applyDriverDiffArr,_v2DriverPaths);
+ }
+ const drvPaths=_drvPathsFor(oc,dc);
+ const miss=_missingDrvPaths();
+ Object.keys(miss).forEach(k=>{if(!(k in drvPaths))drvPaths[k]=miss[k];});
+ if(Object.keys(drvPaths).length)rootDb.update(drvPaths).catch(()=>{});
+ if(profile&&profile.chief){
+  const raw={statsReset:S.statsReset||0,statsResetDay:S.statsResetDay||0,statsResetMon:S.statsResetMon||0};
+  rootDb.update(raw).catch(()=>{});
+ }
+}
+let usersSelfRef=null,drvLiveRef=null,dispSyncT=null;
+function onUsersAll(snap){USERS=snap.val()||{};if(profile&&profile.chief)migrateDocsOnce();if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();}
+function onUsersSelf(snap){
  const p=snap.val();if(!p)return;
  profile=p;
  const st=p.status;
  if((st==='fired'||st==='rejected')&&curWait!=='blocked'){curWait='blocked';showWait('blocked');}
  if(curWait==='blocked'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
  if(curWait==='pending'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
- });
 }
-function attachDrvLive(){
- if(drvAttached||role!=='drv'||!uid)return;drvAttached=true;
- rootDb.child('drv/'+uid).on('value',snap=>{
+function onDrvLive(snap){
  if(!S||role!=='drv')return;const d=snap.val()||{};
  S.orders=Object.values(d.orders||{});
  if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}
  norm();render();syncNotifs();updTrackWatch();
- });
+}
+function attachUsers(){
+ if(usersAttached||!uid)return;usersAttached=true;
+ if(role==='disp'){usersDb.on('value',onUsersAll);return;}
+ usersSelfRef=usersDb.child(uid);usersSelfRef.on('value',onUsersSelf);
+}
+function attachDrvLive(){
+ if(drvAttached||role!=='drv'||!uid)return;drvAttached=true;
+ drvLiveRef=rootDb.child('drv/'+uid);drvLiveRef.on('value',onDrvLive);
+}
+function detachLive(){
+ try{rootDb.child('orders').off('value',onOrdersLive);}catch(e){}
+ try{rootDb.child('drivers').off('value',onDriversLive);}catch(e){}
+ try{rootDb.child('drv').off('value',onDrvAllLive);}catch(e){}
+ try{rootDb.child('statsReset').off('value',onStatsResetLive);}catch(e){}
+ try{rootDb.child('statsResetDay').off('value',onStatsResetDayLive);}catch(e){}
+ try{rootDb.child('statsResetMon').off('value',onStatsResetMonLive);}catch(e){}
+ try{if(dispSyncT){clearTimeout(dispSyncT);dispSyncT=null;}}catch(e){}
+ try{rootDb.child('geo').off('value',onGeoLive);}catch(e){}
+ try{rootDb.child('track').off('value',onTrackLive);}catch(e){}
+ try{usersDb.off('value',onUsersAll);}catch(e){}
+ try{if(usersSelfRef)usersSelfRef.off('value',onUsersSelf);}catch(e){}
+ try{if(drvLiveRef)drvLiveRef.off('value',onDrvLive);}catch(e){}
+ try{if(typeof dispHeartbeatStop==='function')dispHeartbeatStop();}catch(e){}
+ try{if(typeof fmtStop==='function')fmtStop();}catch(e){}
+ try{if(typeof trackTtlStop==='function')trackTtlStop();}catch(e){}
+ usersSelfRef=null;drvLiveRef=null;
+ usersAttached=false;drvAttached=false;geoAttached=false;rootAttached=false;T_TRACK=false;T_LIVE={};
+ try{
+  if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
+  if(rWatch){try{navigator.geolocation.clearWatch(rWatch);}catch(e){}rWatch=null;}
+  if(tWatchRetry){clearTimeout(tWatchRetry);tWatchRetry=null;}
+  tWatchOid=null;tWatchK=null;tWatchErr=null;tWatchErrOid=null;
+ }catch(e){}
 }
 function loadDrv(){
  return retried(()=>rootDb.child('drv/'+uid).once('value'),4,2500).then(sn=>{
@@ -388,8 +649,8 @@ function loadDrv(){
  if(!me||!orders.length){
  return retried(()=>rootDb.once('value'),1,1000).then(sn3=>{const r=sn3.val()||{};
  if(r.drv&&r.drv[uid]){const dd=r.drv[uid]||{};orders=Object.values(dd.orders||{});me=dd.me||me;if(me&&dd.pend)me.pend=dd.pend;}
- if(!orders.length)orders=(r.orders||[]).filter(o=>String(o.drvId)===String(uid));
- if(!me)me=(r.drivers||[]).find(x=>String(x.id)===String(uid))||null;
+ if(!orders.length)orders=ordersValToArr(r.orders).filter(o=>String(o.drvId)===String(uid));
+ if(!me)me=driversValToArr(r.drivers).find(x=>String(x.id)===String(uid))||null;
  return {drivers:me?[me]:[],orders:orders};
  }).catch(()=>({drivers:me?[me]:[],orders:orders}));
  }
@@ -398,16 +659,46 @@ function loadDrv(){
  return {drivers:[],orders:[]};
  });
 }
-rootDb.on('value',snap=>{
+function dispSyncNow(){
  if(!S||role!=='disp')return;
- const r=snap.val()||{};
- S.drivers=r.drivers||[];
- S.orders=r.orders||[];
- if(r.geo)S.geo=r.geo;else if(!S.geo)S.geo={};S.statsReset=r.statsReset||0;S.statsResetDay=r.statsResetDay||0;S.statsResetMon=r.statsResetMon||0;
- norm();
- if(mergeDrv(S.orders,S.drivers,r.drv))save();
- render();syncNotifs();
-});
+ let ch=false;
+ try{ch=mergeDrv(S.orders,S.drivers,S.drvRaw||{});}catch(e){}
+ if(ch)save();else render();
+ syncNotifs();
+}
+function dispSyncSoon(){
+ if(dispSyncT)return;
+ dispSyncT=setTimeout(function(){dispSyncT=null;dispSyncNow();},250);
+}
+function onOrdersLive(snap){
+ if(!S||role!=='disp')return;
+ const raw=snap.val();
+ FMT.orders=_fmtOfRaw(raw);
+ S.orders=ordersValToArr(raw);
+ syncSnapOrders();
+ dispSyncSoon();
+}
+function onDriversLive(snap){
+ if(!S||role!=='disp')return;
+ const raw=snap.val();
+ FMT.drivers=_fmtOfRaw(raw);
+ S.drivers=driversValToArr(raw);
+ syncSnapDrivers();
+ dispSyncSoon();
+}
+function onDrvAllLive(snap){if(!S||role!=='disp')return;S.drvRaw=snap.val()||{};dispSyncSoon();}
+function onStatsResetLive(snap){if(!S||role!=='disp')return;S.statsReset=snap.val()||0;dispSyncSoon();}
+function onStatsResetDayLive(snap){if(!S||role!=='disp')return;S.statsResetDay=snap.val()||0;dispSyncSoon();}
+function onStatsResetMonLive(snap){if(!S||role!=='disp')return;S.statsResetMon=snap.val()||0;dispSyncSoon();}
+function attachRootLive(){
+ if(rootAttached||role!=='disp'||!uid)return;rootAttached=true;
+ rootDb.child('orders').on('value',onOrdersLive);
+ rootDb.child('drivers').on('value',onDriversLive);
+ rootDb.child('drv').on('value',onDrvAllLive);
+ rootDb.child('statsReset').on('value',onStatsResetLive);
+ rootDb.child('statsResetDay').on('value',onStatsResetDayLive);
+ rootDb.child('statsResetMon').on('value',onStatsResetMonLive);
+}
 
 /* ---- экраны ожидания ---- */
 function showWait(kind){curWait=kind;screen('waitScr');renderWait();}
@@ -417,11 +708,11 @@ function renderWait(){
  $('waitBox').innerHTML=`<div class="h2">📬 Подтвердите почту</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Мы отправили письмо на <b style="color:#eee">${esc(u&&u.email)}</b>. Откройте его и нажмите кнопку подтверждения, затем вернитесь сюда.</p>${wErr}<button class="btn" id="wCheck">Я подтвердил — проверить</button><button class="btn gray" id="wResend">Отправить письмо ещё раз</button><button class="btn gray" id="wOut">Выйти</button>`;
  $('wCheck').onclick=()=>{if(!u)return;u.reload().then(()=>{if(auth.currentUser.emailVerified)afterLogin(auth.currentUser);else $('wErr').textContent='⏳ Пока не подтверждено — проверьте папку «Спам» и попробуйте через пару минут';}).catch(()=>$('wErr').textContent='Не удалось проверить — нужен интернет');};
  $('wResend').onclick=()=>{if(!u)return;u.sendEmailVerification().then(()=>$('wErr').textContent='✅ Письмо отправлено — проверьте почту и папку «Спам»').catch(e=>$('wErr').textContent=errTxt(e));};
- $('wOut').onclick=()=>auth.signOut();
+ $('wOut').onclick=logoutAndReload;
  }
  if(curWait==='pending'){
  $('waitBox').innerHTML=`<div class="h2">⏳ Заявка на рассмотрении</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Ваша заявка отправлена диспетчеру. Как только её одобрят, вы сможете войти и работать. Обычно это занимает немного времени.</p>${wErr}<button class="btn gray" id="wOut">Выйти</button>`;
- $('wOut').onclick=()=>auth.signOut();
+ $('wOut').onclick=logoutAndReload;
  }
  if(curWait==='rejected'){
  $('waitBox').innerHTML=`<div class="h2">⛔ Доступ отклонён</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Диспетчер отклонил эту заявку. Если считаете это ошибкой, свяжитесь с диспетчерской напрямую.</p>${wErr}<button class="btn gray" id="wOut">Выйти</button>`;
@@ -429,12 +720,12 @@ function renderWait(){
  }
  if(curWait==='blocked'){
  $('waitBox').innerHTML=`<div class="h2">⛔ Доступ приостановлен</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Диспетчер отстранил вас от работы. Если считаете это ошибкой, свяжитесь с диспетчерской напрямую.</p>${wErr}<button class="btn gray" id="wOut">Выйти</button>`;
- $('wOut').onclick=()=>{location.reload();};
+ $('wOut').onclick=logoutAndReload;
  }
  if(curWait==='error'){
  $('waitBox').innerHTML=`<div class="h2">⚠️ ${esc(waitMsg||'Нет связи с сервером')}</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Проверьте интернет и попробуйте снова.</p>${wErr}<button class="btn" id="wRetry">Обновить</button><button class="btn gray" id="wOut">Выйти</button>`;
  $('wRetry').onclick=()=>location.reload();
- $('wOut').onclick=()=>auth.signOut();
+ $('wOut').onclick=logoutAndReload;
  }
 }
 let waitMsg='';
@@ -446,7 +737,7 @@ function afterLogin(u){
  uid=u.uid;
  retried(()=>usersDb.child(u.uid).once('value')).then(p=>p.val()).then(p=>{
  profile=p;
- if(!profile){profile={role:'drv',fio:'',phone:'',email:u.email,status:'pending'};usersDb.child(u.uid).set(profile);}
+ if(!profile){profile={role:'drv',fio:'',phone:'',email:u.email,status:'pending'};usersDb.child(u.uid).transaction(cur=>cur===null?profile:undefined).catch(()=>{});}
  // Проверка почты письмом не блокирует вход: письма Firebase плохо доходят до российских почтовых сервисов.
  // Доступ по-прежнему контролирует одобрение диспетчера.
  if(profile.status==='rejected'){auth.signOut();showWait('rejected');return;}
@@ -462,21 +753,28 @@ function afterLogin(u){
  return;
  }
  retried(()=>rootDb.once('value')).then(sn=>sn.val()).then(data=>{
- data=data||{};S={drivers:data.drivers||[],orders:data.orders||[]};
+ data=data||{};
+ FMT.orders=_fmtOfRaw(data.orders);FMT.drivers=_fmtOfRaw(data.drivers);
+ S={drivers:driversValToArr(data.drivers),orders:ordersValToArr(data.orders),drvRaw:data.drv||{},statsReset:data.statsReset||0,statsResetDay:data.statsResetDay||0,statsResetMon:data.statsResetMon||0};
  if(data.geo)S.geo=data.geo;else if(S.geo===undefined)S.geo={};norm();
+ syncSnapAll();
  const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
  const needMe=!data.drv||S.drivers.some(d=>d&&d.uid&&!(data.drv[String(d.uid)]&&data.drv[String(d.uid)].me));
  if(!data.drv||chM||needMe)save();
+ attachRootLive();
  attachUsers();
  loadGeoOnce();
  attachGeoLive();
  attachTrackLive();
+ try{if(typeof dispHeartbeatStart==='function')dispHeartbeatStart();}catch(e){}
+ try{if(typeof fmtStart==='function')fmtStart();}catch(e){}
+ try{if(typeof trackTtlStart==='function')trackTtlStart();}catch(e){}
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
 }
 auth.onAuthStateChanged(u=>{
- if(!u){uid=null;profile=null;S=null;USERS={};try{rootDb.off();usersDb.off();}catch(e){}usersAttached=false;drvAttached=false;geoAttached=false;if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
+ if(!u){uid=null;profile=null;S=null;USERS={};try{detachLive();}catch(e){}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
  afterLogin(u);
 });
 
@@ -490,7 +788,8 @@ function enterApp(){
  lastNotif=null;
  render();
 }
-$('btnLogout').onclick=()=>auth.signOut();
+function logoutAndReload(){try{auth.signOut().catch(()=>{}).then(()=>location.reload());}catch(e){location.reload();}}
+$('btnLogout').onclick=logoutAndReload;
 function showPanel(p){
  if(p==='requests')p='settings';
  curPanel=p;
@@ -597,7 +896,7 @@ function histXls(){
    no++;
    const dv=S.drivers.find(x=>String(x.id)===String(o.drvId));
    const name=dv?dv.name:'—';
-   const rate=(dv&&+dv.rate)||13;
+   const rate=drvRateOf(dv);
    const c=drvCommission(o,rate);
    const p=oTotal(o);
    totP+=p;totC+=c;
@@ -690,7 +989,7 @@ $('btnReg').onclick=async()=>{
  if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)){$('authErr').textContent='Некорректный адрес почты';return;}
  if(p1.length<6){$('authErr').textContent='Пароль — минимум 6 символов';return;}
  if(p1!==p2){$('authErr').textContent='Пароли не совпадают';return;}
- let docs=null;
+ let docs=null,docsFail=false;
  if(regRole==='drv'){
  if(!$('rPassp').files[0]){$('authErr').textContent='Загрузите фото паспорта — без него регистрация не пройдёт';return;}
  if(!$('rLic').files[0]){$('authErr').textContent='Загрузите фото водительского удостоверения — без него регистрация не пройдёт';return;}
@@ -708,10 +1007,14 @@ $('btnReg').onclick=async()=>{
  }
  auth.createUserWithEmailAndPassword(email,p1).then(cred=>{
  const u=cred.user;
- const prof=Object.assign({role:regRole,fio,phone,car,carNum,birth,email,status:'pending',created:Date.now()},docs?{docs:docs,consent:{t:Date.now()}}:{});
- return usersDb.child(u.uid).set(prof).then(()=>{usersDb.child(u.uid+'/events').push({t:Date.now(),act:'регистрация'});return u.sendEmailVerification().catch(()=>{});});
+ const prof=Object.assign({role:regRole,fio,phone,car,carNum,birth,email,status:'pending',created:Date.now()},docs?{hasDocs:{passport:true,license:true},consent:{t:Date.now()}}:{});
+ return usersDb.child(u.uid).set(prof).then(()=>{
+ if(!docs)return;
+ return docsDb.child(u.uid).set(docs).catch(()=>usersDb.child(u.uid+'/docs').set(docs)).catch(()=>{docsFail=true;});
+ }).then(()=>{usersDb.child(u.uid+'/events').push({t:Date.now(),act:'регистрация'});return u.sendEmailVerification().catch(()=>{});});
  }).then(()=>{
  btn.disabled=false;btn.textContent='Зарегистрироваться';
+ if(docsFail)alert('Аккаунт создан, но документы не сохранились — загрузите их в «Настройках» после входа в приложение.');
  }).catch(er=>{
  btn.disabled=false;btn.textContent='Зарегистрироваться';
  $('authErr').textContent=errTxt(er);
@@ -734,8 +1037,8 @@ function rejectUser(id){if(!profile||!profile.chief)return;
  if(!confirm('Отклонить заявку этого пользователя?'))return;usersDb.child(id).update({status:'rejected'});usersDb.child(id+'/events').push({t:Date.now(),act:'заявка отклонена'});}
 function drvCardOpen(id){
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- const u=USERS[d.id]||{};const docs=u.docs||{};
- const hasDocs=!!(docs.passport||docs.license);
+ const u=USERS[d.id]||{};const fl=uDocsFlags(u);
+ const hasDocs=!!(fl.passport||fl.license);
  let h='<div class="h2">👤 Карточка водителя</div>';
  h+='<div style="color:#8b93a7;font-size:12px;margin-bottom:6px">'+(profile&&profile.chief?'Исправьте нужные поля и нажмите «Сохранить» — данные обновятся и у водителя':'Просмотр карточки. Редактирование — только у руководителя')+'</div>';
  h+='<input id="cdName" placeholder="ФИО" value="'+esc(d.name||'')+'">';
@@ -746,9 +1049,9 @@ function drvCardOpen(id){
  h+='<input type="date" id="cdBirth" value="'+esc(d.birth||'')+'">';
  h+='<div class="stat"><span>Сейчас</span><b>'+(d.onShift?'на смене':'не на смене')+'</b></div>';
  if(d.manual){h+='<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную — документы не требуются</span></div>';}
- else{h+='<div class="stat"><span>Документы</span><b style="color:'+(hasDocs?'#7ee08a':'#ff8a8a')+'">'+(hasDocs?'загружены':'не загружены')+'</b></div>'+(hasDocs?'<div class="btnrow">'+(docs.passport?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'passport\')">🖼 Паспорт</button>':'')+(docs.license?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'license\')">🖼 Права</button>':'')+'</div>':'');}
+ else{h+='<div class="stat"><span>Документы</span><b style="color:'+(hasDocs?'#7ee08a':'#ff8a8a')+'">'+(hasDocs?'загружены':'не загружены')+'</b></div>'+((profile&&profile.chief&&hasDocs)?'<div class="btnrow">'+(fl.passport?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'passport\')">🖼 Паспорт</button>':'')+(fl.license?'<button class="btn sm" onclick="showDocOne(\''+id+'\',\'license\')">🖼 Права</button>':'')+'</div>':'');}
  if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
- if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+(d.rate||13)+'">';}
+ if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+drvRateOf(d)+'">';}
  h+='<div class="btnrow">'+(profile&&profile.chief?'<button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button>':'')+'<button class="btn gray" onclick="closeOvl()">Закрыть</button></div>'+(profile&&profile.chief?'':'<div style="color:#8b93a7;font-size:12px;margin-top:8px">Просмотр карточки — редактирование только у руководителя</div>');
  showOvl(h);
  if(!(profile&&profile.chief)){['cdName','cdPhone','cdCar','cdCarNum','cdBirth'].forEach(function(pi){const e=document.getElementById(pi);if(e){e.readOnly=true;e.style.opacity='.75';}});}
@@ -760,7 +1063,7 @@ function drvCardSave(id){
  if(!name){alert('Укажите ФИО');return;}
  if(!phone){alert('Укажите телефон');return;}
  d.name=name;d.phone=phone;d.car=car;d.carNum=cn;d.birth=birth;
- if(profile.chief&&$('cdRate')){const r=parseInt($('cdRate').value,10);if(!isNaN(r)&&r>0&&r<=100)d.rate=r;}
+ if(profile.chief&&$('cdRate')){const r=parseInt($('cdRate').value,10);if(!isNaN(r)&&r>=0&&r<=100)d.rate=r;}
  if(d.uid){
   try{usersDb.child(d.uid).update({fio:name,phone:phone,car:car,carNum:cn,birth:birth});}catch(e){}
   try{usersDb.child(d.uid+'/events').push({t:Date.now(),act:'данные изменены руководителем'});}catch(e){}
@@ -812,7 +1115,7 @@ function expandDrv(id){expandedDrv=(String(expandedDrv)===String(id))?null:id;re
 function drvHist(d){
  const all=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done').sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
  if(!all.length)return '<div class="card" style="color:#8b93a7">Выполненных заказов пока нет</div>';
- const rate=(+d.rate||13);
+ const rate=drvRateOf(d);
  const tot=all.reduce((s,o)=>s+oTotal(o)-drvCommission(o,rate),0);
  const comm=all.reduce((s,o)=>s+drvCommission(o,rate),0);
  return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round(oTotal(o)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+(profile&&profile.chief?`<div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс накоплений</button></div>`:'')+'</div>';
@@ -820,11 +1123,6 @@ function drvHist(d){
 
 /* ---- водители ---- */
 function toggleShift(id){const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;d.onShift=!d.onShift;save();}
-function clearMyHist(){
- if(role!=='drv')return;
- const d=S.drivers.find(x=>String(x.id)===String(uid));if(!d)return;
- d.histClear=Date.now();d.paidComm=0;save();
-}
 function setStatsReset(k){
  const nm={day:'за сегодня',mon:'за месяц',all:'за всё время'}[k]||'';
  if(!confirm('Обнулить счёт «'+nm+'»? Счёт начнётся заново с текущего момента. Заказы в истории не удаляются.'))return;
@@ -837,7 +1135,7 @@ function markPaid(id){
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
  const hc=d.histClear||0;
  const wk=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
- const comm=wk.reduce((s,o)=>s+drvCommission(o,(+d.rate||13)),0);
+ const comm=wk.reduce((s,o)=>s+drvCommission(o,drvRateOf(d)),0);
  const paid=(+d.paidComm||0);
  const v=prompt('Сколько оплатил «'+d.name+'» (комиссия за период '+Math.round(comm)+' ₽, уже оплачено '+Math.round(paid)+' ₽)?','0');
  if(v===null)return;
@@ -860,7 +1158,7 @@ function resetDrv(id){
 function setRate(id){
  if(!profile||!profile.chief)return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- const s=prompt('Процент водителя от заказа, %:',d.rate||13);
+ const s=prompt('Процент водителя от заказа, %:',drvRateOf(d));
  if(s===null)return;
  const v=parseFloat(s.replace(',','.'));
  if(isNaN(v)||v<0||v>100){alert('Введите число от 0 до 100');return;}
@@ -886,71 +1184,124 @@ function rejectPend(id){
 }
 function showOvl(html){const o=$('ovlBox');o.innerHTML=html;o.classList.remove('hidden');}
 function closeOvl(){$('ovlBox').classList.add('hidden');}
+/* ---- документы: новый узел taxi_docs (ПДн) + флаги hasDocs; fallback на старое место taxi_users/<uid>/docs ---- */
+let docsMigBusy=false;
+function uDocsFlags(u){
+ u=u||{};const h=u.hasDocs||{};const d=u.docs||{};
+ return {passport:!!(h.passport||d.passport),license:!!(h.license||d.license)};
+}
+function docsLoad(uid){
+ const legacy=()=>usersDb.child(uid+'/docs').once('value').then(s2=>{const o=s2.val();return (o&&typeof o==='object')?o:{};}).catch(()=>({}));
+ return docsDb.child(uid).once('value').then(sn=>{
+  const v=sn.val();
+  if(v&&typeof v==='object'&&(v.passport||v.license))return v;
+  return legacy();
+ }).catch(legacy);
+}
+function docsSave(uid,key,val){
+ const legacy=()=>usersDb.child(uid+'/docs/'+key).set(val);
+ const flag=()=>usersDb.child(uid+'/hasDocs/'+key).set(true).catch(()=>{});
+ return docsDb.child(uid+'/'+key).set(val).then(()=>usersDb.child(uid+'/docs/'+key).remove().catch(()=>{}).then(flag)).catch(()=>legacy().then(flag));
+}
+function migrateDocsOnce(){
+ if(!profile||!profile.chief)return;
+ if(docsMigBusy)return;
+ docsMigBusy=true;
+ usersDb.once('value').then(sn=>{
+  const all=sn.val()||{};
+  let id=null;for(const k in all){const d=all[k]&&all[k].docs;if(d&&(d.passport||d.license)){id=k;break;}}
+  if(!id)return null;
+  const d=all[id].docs;const p=d.passport,l=d.license;
+  const dl=docsDb.child(id);
+  return dl.once('value').then(s=>{
+   const cur=s.val();const merged=Object.assign({},(cur&&typeof cur==='object')?cur:{});
+   if(p)merged.passport=p;if(l)merged.license=l;
+   return dl.set(merged);
+  }).then(()=>{
+   const fl={};if(p)fl.passport=true;if(l)fl.license=true;
+   return usersDb.child(id+'/hasDocs').update(fl);
+  }).then(()=>usersDb.child(id+'/docs').remove()).then(()=>({more:true}));
+ }).then(res=>{
+  docsMigBusy=false;
+  if(res&&res.more)migrateDocsOnce();
+ }).catch(()=>{docsMigBusy=false;});
+}
 function showDocOne(id,key){
  if(!profile||!profile.chief)return;
- const u=USERS[id];if(!u||!u.docs||!u.docs[key])return alert('Этот документ ещё не загружен');
- const nm=(key==='passport')?'Паспорт':'Водительское удостоверение';
- showOvl('<div class="h2">'+nm+': '+esc(u.fio||'')+'</div>'
- +'<img src="'+u.docs[key]+'" style="max-width:100%;max-height:75vh;object-fit:contain;display:block;margin:0 auto 10px;border-radius:10px">'
- +'<div class="btnrow"><button class="btn" onclick="rotDoc(\''+id+'\',\''+key+'\')">↻ Повернуть</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
+ docsLoad(id).then(docs=>{
+  if(!docs||!docs[key])return alert('Этот документ ещё не загружен');
+  const u=USERS[id]||{};
+  const nm=(key==='passport')?'Паспорт':'Водительское удостоверение';
+  showOvl('<div class="h2">'+nm+': '+esc(u.fio||'')+'</div>'
+  +'<img src="'+docs[key]+'" style="max-width:100%;max-height:75vh;object-fit:contain;display:block;margin:0 auto 10px;border-radius:10px">'
+  +'<div class="btnrow"><button class="btn" onclick="rotDoc(\''+id+'\',\''+key+'\')">↻ Повернуть</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
+ }).catch(()=>alert('Не удалось загрузить документ — проверьте связь'));
 }
 function rotDoc(id,key){
  if(!profile||!profile.chief)return;
- const u=USERS[id];if(!u||!u.docs||!u.docs[key])return;
- const img=new Image();
- img.onload=()=>{
- const w=img.width,h=img.height;
- const cv=document.createElement('canvas');cv.width=h;cv.height=w;
- const ctx=cv.getContext('2d');ctx.translate(h,0);ctx.rotate(Math.PI/2);
- ctx.drawImage(img,0,0);
- const url=cv.toDataURL('image/jpeg',0.75);
- usersDb.child(id+'/docs/'+key).set(url).then(()=>{
- try{if(!USERS[id].docs)USERS[id].docs={};USERS[id].docs[key]=url;}catch(e){}
- showDocOne(id,key);
- }).catch(e=>alert('Не удалось повернуть: '+((e&&e.message)||'ошибка сети')));
- };
- img.onerror=()=>alert('Не удалось загрузить фото для поворота');
- img.src=u.docs[key];
-}
-function showDocPhotos(id){
- if(!profile||!profile.chief)return;
- const u=USERS[id];if(!u||!u.docs)return alert('Документы ещё не загружены');
- if(u.docs.passport)showDocOne(id,'passport');
+ docsLoad(id).then(docs=>{
+  const src=docs&&docs[key];if(!src)return alert('Этот документ ещё не загружен');
+  const img=new Image();
+  img.onload=()=>{
+   const w=img.width,h=img.height;
+   const cv=document.createElement('canvas');cv.width=h;cv.height=w;
+   const ctx=cv.getContext('2d');ctx.translate(h,0);ctx.rotate(Math.PI/2);
+   ctx.drawImage(img,0,0);
+   const url=cv.toDataURL('image/jpeg',0.75);
+   docsSave(id,key,url).then(()=>{showDocOne(id,key);}).catch(e=>alert('Не удалось повернуть: '+((e&&e.message)||'ошибка сети')));
+  };
+  img.onerror=()=>alert('Не удалось загрузить фото для поворота');
+  img.src=src;
+ }).catch(()=>alert('Не удалось загрузить документ — проверьте связь'));
 }
 function docsZipOne(id){
  if(!profile||!profile.chief)return;
- const u=USERS[id];if(!u||!u.docs)return alert('Документы ещё не загружены');
- const fn=(u.fio||'водитель').replace(/[\\/:*?"<>|]/g,'_');
- const files=[];
- if(u.docs.passport)files.push({name:fn+'/паспорт.jpg',data:b64ToU8(u.docs.passport)});
- if(u.docs.license)files.push({name:fn+'/права.jpg',data:b64ToU8(u.docs.license)});
- if(!files.length)return alert('Документы ещё не загружены');
- const blob=new Blob([zipMake(files)],{type:'application/zip'});
- const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='документы_'+fn+'.zip';document.body.appendChild(a);a.click();a.remove();
+ const u=USERS[id]||{};
+ docsLoad(id).then(docs=>{
+  const fn=(u.fio||'водитель').replace(/[\\/:*?"<>|]/g,'_');
+  const files=[];
+  if(docs.passport)files.push({name:fn+'/паспорт.jpg',data:b64ToU8(docs.passport)});
+  if(docs.license)files.push({name:fn+'/права.jpg',data:b64ToU8(docs.license)});
+  if(!files.length)return alert('Документы ещё не загружены');
+  const blob=new Blob([zipMake(files)],{type:'application/zip'});
+  const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='документы_'+fn+'.zip';document.body.appendChild(a);a.click();a.remove();
+ }).catch(()=>alert('Не удалось загрузить документы — проверьте связь'));
 }
 function docsZipAll(){
  if(!profile||!profile.chief)return;
- const files=[];let cnt=0;
- Object.entries(USERS).forEach(([id,u])=>{
- if(!u||!u.docs||(!u.docs.passport&&!u.docs.license))return;cnt++;
- const fn=((u.fio||'водитель')+'_'+String(id).slice(0,6)).replace(/[\\/:*?"<>|]/g,'_');
- if(u.docs.passport)files.push({name:fn+'/паспорт.jpg',data:b64ToU8(u.docs.passport)});
- if(u.docs.license)files.push({name:fn+'/права.jpg',data:b64ToU8(u.docs.license)});
- });
- if(!cnt)return alert('Ни у одного водителя документы ещё не загружены');
- const blob=new Blob([zipMake(files)],{type:'application/zip'});
- const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='документы_водителей.zip';document.body.appendChild(a);a.click();a.remove();
+ const list=[];
+ Object.keys(USERS).forEach(id=>{const u=USERS[id];if(!u)return;const f=uDocsFlags(u);if(f.passport||f.license)list.push({id:id,u:u});});
+ if(!list.length)return alert('Ни у одного водителя документы ещё не загружены');
+ const files=[];let i=0,cnt=0;
+ const next=()=>{
+  if(i>=list.length){
+   if(!cnt)return alert('Документы не найдены');
+   const blob=new Blob([zipMake(files)],{type:'application/zip'});
+   const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='документы_водителей.zip';document.body.appendChild(a);a.click();a.remove();
+   return;
+  }
+  const it=list[i++];
+  docsLoad(it.id).then(docs=>{
+   const fn=((it.u.fio||'водитель')+'_'+String(it.id).slice(0,6)).replace(/[\\/:*?"<>|]/g,'_');
+   if(docs.passport){files.push({name:fn+'/паспорт.jpg',data:b64ToU8(docs.passport)});cnt++;}
+   if(docs.license){files.push({name:fn+'/права.jpg',data:b64ToU8(docs.license)});cnt++;}
+  }).catch(()=>{}).then(next);
+ };
+ next();
 }
 
 /* ---- заказы ---- */
 
-$('oCancel').onclick=()=>{['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';};
+$('oCancel').onclick=()=>{['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';priceHintSet('');};
 function busyIds(){return S.orders.filter(o=>o.drvId&&(o.status==='new'||o.status==='acc'||o.status==='way')).map(o=>String(o.drvId));}
 function drvLbl(d,bs){return d.name+(d.carNum?' · №'+d.carNum:'')+(d.onShift?'':' (не на смене)')+(bs.includes(String(d.id))?' (занят)':'');}
 function fillOrderDrvSel(){
  if(!S)return;
+ const sel=$('oDrv');if(!sel)return;
+ const cur=sel.value;
  const bs=busyIds();
- $('oDrv').innerHTML='<option value="">— не назначен —</option>'+S.drivers.map(d=>`<option value="${d.id}">${esc(drvLbl(d,bs))}</option>`).join('');
+ sel.innerHTML='<option value="">— не назначен —</option>'+S.drivers.map(d=>`<option value="${d.id}">${esc(drvLbl(d,bs))}</option>`).join('');
+ if(cur&&S.drivers.some(d=>String(d.id)===String(cur)))sel.value=cur;
 }
 function refreshS(){
  if(role==='drv'){
@@ -958,7 +1309,7 @@ function refreshS(){
  return p.then(r=>{if(r&&r.v!=null){const d=r.v||{};S.orders=Object.values(d.orders||{});if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}norm();render();syncNotifs();}}).catch(()=>{});
  }
  const p=rootDb.once('value').then(sn=>sn.val());
- return p.then(r=>{if(r){S.drivers=r.drivers||[];S.orders=r.orders||[];if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>rootDb.once('value').then(sn=>sn.val()).then(r=>{if(r){S.drivers=r.drivers||[];S.orders=r.orders||[];if(mergeDrv(S.orders,S.drivers,r.drv))save();norm();render();syncNotifs();}}).catch(()=>{}));
+ return p.then(r=>{if(r)_applyRootData(r);}).catch(()=>rootDb.once('value').then(sn=>sn.val()).then(r=>{if(r)_applyRootData(r);}).catch(()=>{}));
 }
 let editId=null;
 function openEdit(id){
@@ -968,25 +1319,45 @@ function openEdit(id){
  $('ePrice').value=o.price||'';$('eType').value=o.type||'Поездка';$('eComment').value=o.comment||'';
  const bs=busyIds();$('eDrv').innerHTML='<option value="">— не назначен —</option>'+S.drivers.map(d=>`<option value="${d.id}"${String(d.id)===String(o.drvId)?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
  $('newOrderForm').classList.add('hidden');$('editForm').classList.remove('hidden');
+ try{if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(true);}catch(e){}
 }
 $('eSave').onclick=()=>{
  const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
  const from=$('eFrom').value.trim(),to=$('eTo').value.trim();
  if(!from||!to){alert('Укажите, откуда и куда везти');return;}
- o.phone=$('ePhone').value.trim();o.from=from;o.to=to;o.price=$('ePrice').value.trim();o.type=$('eType').value;o.comment=$('eComment').value.trim();o.drvId=$('eDrv').value||null;
+ const ep=parseOrderPrice($('ePrice').value);
+ if(!ep.ok){alert('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)');return;}
+ o.phone=$('ePhone').value.trim();o.from=from;o.to=to;o.price=ep.value;o.type=$('eType').value;o.comment=$('eComment').value.trim();o.drvId=$('eDrv').value||null;
  save();beep();$('editForm').classList.add('hidden');editId=null;
 };
 $('eCancel').onclick=()=>{$('editForm').classList.add('hidden');editId=null;};
 $('eDel').onclick=()=>{
  const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
- o.status='dec';o.eta=null;
+ o.status='dec';o.eta=null;o.statusT=Date.now();
  if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});
  save();beep();$('editForm').classList.add('hidden');editId=null;
 };
+function parseOrderPrice(raw){
+ const s=String(raw==null?'':raw).trim().replace(',','.');
+ if(s==='')return {ok:true,empty:true,value:''};
+ if(!/^\d+([.]\d{1,2})?$/.test(s))return {ok:false};
+ const n=Number(s);
+ if(!isFinite(n)||n<0)return {ok:false};
+ return {ok:true,empty:false,value:String(n)};
+}
+function priceHintSet(msg,isErr){
+ const h=$('priceHint');if(!h)return;
+ h.textContent=msg||'';
+ h.style.color=isErr?'#ff8a8a':'';
+}
+$('oPrice').addEventListener('input',()=>{priceHintSet('');});
 $('oSave').onclick=()=>{
  const from=$('oFrom').value.trim(),to=$('oTo').value.trim();
  if(!from||!to){alert('Укажите, откуда и куда везти');return;}
- S.orders.push({id:Date.now()*10+Math.floor(Math.random()*10),phone:$('oPhone').value.trim(),from,to,price:$('oPrice').value.trim(),type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now(),trackKey:tkeyGen()});
+ const pp=parseOrderPrice($('oPrice').value);
+ if(!pp.ok){priceHintSet('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)','err');return;}
+ S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.value,type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now(),trackKey:tkeyGen()});
+ priceHintSet('');
  save();beep();$('newOrderForm').classList.add('hidden');
  ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
 };
@@ -1005,7 +1376,8 @@ function fillDrvSettings(){
  const d=S.drivers.find(x=>String(x.id)===String(uid));
  const pd=(d&&d.pend)||null;
  const p=profile||{};
- const hasDocs=!!(p.docs&&p.docs.passport&&p.docs.license);
+ const pfl=uDocsFlags(p);
+ const hasDocs=!!(pfl.passport&&pfl.license);
  const note=pd?'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">⏳ Изменения данных на подтверждении у руководителя — ждём его решения</div>':'';
  const hint=pd?'Данные можно будет изменить после решения руководителя':'Если что-то изменилось (ФИО, телефон, машина) — впишите новое и отправьте на подтверждение';
  $('drvSettings').innerHTML='<div class="card"><div class="h2">Мои данные</div>'
@@ -1021,9 +1393,9 @@ function fillDrvSettings(){
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
  +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Документы пока не загружены — загрузите фото паспорта и водительского удостоверения</div>')
- +(hasDocs?'':(p.docs&&p.docs.passport?'<div class="h2" style="margin:8px 0 2px">Паспорт — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото паспорта</div>')
+ +(hasDocs?'':(pfl.passport?'<div class="h2" style="margin:8px 0 2px">Паспорт — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото паспорта</div>')
  +'<input type="file" id="dPassp" accept="image/*">'
- +(p.docs&&p.docs.license?'<div class="h2" style="margin:8px 0 2px">Водительское удостоверение — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото водительского удостоверения</div>')
+ +(pfl.license?'<div class="h2" style="margin:8px 0 2px">Водительское удостоверение — загружено, выберите файл, чтобы заменить</div>':'<div class="h2" style="margin:8px 0 2px">Фото водительского удостоверения</div>')
  +'<input type="file" id="dLic" accept="image/*">'
  +'<button class="btn" id="dSave">Сохранить документы</button>')
  +(p.consent?'<div class="docok" style="margin-top:8px">✅ Согласие на обработку данных подписано</div>':'<div class="docwarn" style="margin-top:8px">Требуется согласие на обработку персональных данных</div><button class="btn gray" id="cBtn">Подтвердить согласие</button>')
@@ -1047,10 +1419,10 @@ function fillDrvSettings(){
  if(!pf&&!lf)return alert('Выберите хотя бы один файл для загрузки');
  try{
  let dp=null,dl=null;
- if(pf){$('dSave').textContent='Обрабатываем паспорт…';dp=await shrinkImg(pf);await usersDb.child(uid+'/docs/passport').set(dp);}
- if(lf){$('dSave').textContent='Обрабатываем права…';dl=await shrinkImg(lf);await usersDb.child(uid+'/docs/license').set(dl);}
+ if(pf){$('dSave').textContent='Обрабатываем паспорт…';dp=await shrinkImg(pf);await docsSave(uid,'passport',dp);}
+ if(lf){$('dSave').textContent='Обрабатываем права…';dl=await shrinkImg(lf);await docsSave(uid,'license',dl);}
  if(!(profile&&profile.consent))await usersDb.child(uid+'/consent').set({t:Date.now()});
- try{if(!profile)profile={};if(!profile.docs)profile.docs={};if(pf&&dp)profile.docs.passport=dp;if(lf&&dl)profile.docs.license=dl;if(!profile.consent)profile.consent={t:Date.now()};}catch(e){}
+ try{if(!profile)profile={};if(!profile.hasDocs)profile.hasDocs={};if(pf&&dp)profile.hasDocs.passport=true;if(lf&&dl)profile.hasDocs.license=true;if(!profile.consent)profile.consent={t:Date.now()};}catch(e){}
  alert('Документы сохранены — руководитель уже видит их в своей базе');
  fillDrvSettings();
  }catch(e){alert('Не удалось сохранить: '+((e&&e.message)||'ошибка сети'));}
@@ -1095,10 +1467,10 @@ function siteAutoCheck(){
  const now=Date.now();if(now-lastSiteCheck<15000)return;lastSiteCheck=now;
  if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>{checkSite(w.id,p.coords.latitude,p.coords.longitude);},()=>{},{enableHighAccuracy:true,timeout:8000,maximumAge:20000});
 }
-function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;o.status='dec';o.eta=null;if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save();}
+function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;o.status='dec';o.eta=null;o.statusT=Date.now();if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save();}
 
 /* ---- live-трекинг машин (v137) ---- */
-let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0;
+let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0,tWatchErr=null,tWatchRetry=null,tWatchErrOid=null,tWatchTgt=null;
 let mapEditMode=false;
 function applyMapMode(){
  const fm=$('fullMap'),lb=$('liveBox'),fi=$('fullMapInfo'),sm=$('setSubMap'),be=$('btnMapEdit');
@@ -1118,20 +1490,23 @@ function applyMapMode(){
  }
  geoApply();
  if(typeof trackLayerSync==='function')trackLayerSync();
+ try{if(typeof roadSyncAll==='function')roadSyncAll();}catch(e){}
 }
 function toggleMapEditMode(){mapEditMode=!mapEditMode;applyMapMode();}
+/* случайная цифра 0–9 для id заказа (только crypto; без него — 0) */
+function ridDigit(){try{const b=new Uint8Array(1);crypto.getRandomValues(b);return b[0]%10;}catch(e){return 0;}}
 function tkeyGen(){
  const A='ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
  let s='';
  try{const b=new Uint32Array(16);crypto.getRandomValues(b);for(let i=0;i<16;i++)s+=A[b[i]%A.length];}
- catch(e){for(let i=0;i<16;i++)s+=A[Math.floor(Math.random()*A.length)];}
+ catch(e){return null;}
  return s;
 }
 function ensureTrackKey(o){
  if(!o)return null;
  if(o.trackKey)return o.trackKey;
  if(role!=='disp')return null;
- o.trackKey=tkeyGen();
+ o.trackKey=tkeyGen();if(!o.trackKey)return null;
  save();
  return o.trackKey;
 }
@@ -1139,11 +1514,37 @@ function trackLink(id){
  if(role!=='disp'||!S)return;
  const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;
  const k=ensureTrackKey(o);
- if(!k){alert('Сначала назначь водителя на заказ');return;}
+ if(!k){alert(o.drvId?'Трекинг недоступен в этом браузере':'Сначала назначь водителя на заказ');return;}
  const url='https://lamer2015.github.io/taxi/track.html?track='+o.id+'&k='+k;
  const done=()=>alert('Ссылка для клиента:\n\n'+url+'\n\nОтправь её клиенту в Макс или SMS.');
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(function(){done();},function(){prompt('Скопируй ссылку для клиента:',url);});}
  else prompt('Скопируй ссылку для клиента:',url);
+}
+function trackTgtOf(o){
+ try{
+  if(!o||!o.from||typeof findPt!=='function'||!GEOX)return null;
+  const k=findPt(o.from);if(!k||!GEOX[k])return null;
+  const c=GEOX[k];if(!Array.isArray(c)||typeof c[0]!=='number'||typeof c[1]!=='number')return null;
+  return [c[0],c[1]];
+ }catch(e){return null;}
+}
+function tWatchErrText(e){
+ const c=(e&&e.code)||0;
+ if(c===1)return 'Нет доступа к геолокации — разрешите геолокацию для сайта в настройках браузера';
+ if(c===2)return 'GPS недоступен — включите геолокацию на телефоне';
+ if(c===3)return 'GPS не отвечает — ищем сигнал…';
+ return 'Геолокация недоступна — трекинг не работает';
+}
+function tWatchFail(e){
+ tWatchErr=tWatchErrText(e);
+ if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(err){}tWatch=null;}
+ const oid=tWatchOid,k=tWatchK;
+ tWatchErrOid=oid||null;
+ if(oid&&k)rootDb.child('track/'+oid+'/'+k).set({st:'nogps',k:k,t:nowS()}).catch(()=>{});
+ tWatchOid=null;tWatchK=null;
+ if(tWatchRetry){clearTimeout(tWatchRetry);tWatchRetry=null;}
+ if(oid&&navigator.geolocation)tWatchRetry=setTimeout(function(){tWatchRetry=null;updTrackWatch();},15000);
+ try{render();}catch(err){}
 }
 function updTrackWatch(){
  if(role!=='drv'||!S)return;
@@ -1152,29 +1553,111 @@ function updTrackWatch(){
  const act=(S.orders||[]).find(o=>String(o.drvId)===String(uid)&&(o.status==='acc'||o.status==='way')&&o.trackKey);
  if(!act||deny){
   if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
-  tWatchOid=null;tWatchK=null;
+  if(tWatchRetry){clearTimeout(tWatchRetry);tWatchRetry=null;}
+  tWatchOid=null;tWatchK=null;tWatchErr=null;tWatchErrOid=null;tWatchTgt=null;
   return;
  }
- if(tWatchOid===String(act.id))return;
+ if(tWatchOid===String(act.id)){
+  const _tg=trackTgtOf(act);
+  if(_tg&&(!tWatchTgt||_tg[0]!==tWatchTgt[0]||_tg[1]!==tWatchTgt[1])){tWatchTgt=_tg;rootDb.child('track/'+act.id+'/'+act.trackKey).update({tgt:_tg}).catch(()=>{});}
+  return;
+ }
+ if(tWatchErr&&tWatchErrOid!==String(act.id)){tWatchErr=null;tWatchErrOid=null;}
+ if(tWatchRetry){clearTimeout(tWatchRetry);tWatchRetry=null;}
  if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
  tWatchOid=String(act.id);tWatchK=act.trackKey;tLastSend=0;
- rootDb.child('track/'+act.id+'/'+act.trackKey).update({st:act.status,k:act.trackKey,t:nowS()}).catch(()=>{});
- if(!navigator.geolocation)return;
+ tWatchTgt=trackTgtOf(act);
+ const _tstart={st:tWatchErr?'nogps':act.status,k:act.trackKey,t:nowS()};if(tWatchTgt)_tstart.tgt=tWatchTgt;
+ rootDb.child('track/'+act.id+'/'+act.trackKey).set(_tstart).catch(()=>{});
+ if(!navigator.geolocation){tWatchFail({code:0});return;}
  tWatch=navigator.geolocation.watchPosition(function(p){
   const now=nowS();
   const o=(S.orders||[]).find(x=>String(x.id)===String(tWatchOid));
   if(!o||!o.trackKey||o.status==='done'||o.status==='dec'){updTrackWatch();return;}
+  if(tWatchErr){tWatchErr=null;tWatchErrOid=null;try{render();}catch(e){}}
   if(now-tLastSend<3000)return;
   tLastSend=now;
   rootDb.child('track/'+tWatchOid+'/'+tWatchK).update({lat:p.coords.latitude,lon:p.coords.longitude,t:now,st:o.status,k:tWatchK}).catch(()=>{});
- },function(){},{enableHighAccuracy:true,maximumAge:3000,timeout:15000});
+ },tWatchFail,{enableHighAccuracy:true,maximumAge:3000,timeout:15000});
+}
+function onTrackLive(snap){
+ T_LIVE=snap.val()||{};
+ renderLive();
 }
 function attachTrackLive(){
  if(T_TRACK||role!=='disp'||!uid)return;T_TRACK=true;
- rootDb.child('track').on('value',snap=>{
-  T_LIVE=snap.val()||{};
-  renderLive();trackLayerSync();
+ rootDb.child('track').on('value',onTrackLive);
+}
+function liveTick(){
+ try{
+  if(!S||role!=='disp')return;
+  const p=$('p-map');if(!p||p.classList.contains('hidden')||mapEditMode)return;
+  if(!T_LIVE||!Object.keys(T_LIVE).length)return;
+  renderLive();
+ }catch(e){}
+}
+if(!window.__liveTick){window.__liveTick=1;setInterval(liveTick,30000);}
+function trackRec(recs){let best=null;Object.keys(recs||{}).forEach(k=>{const r=recs[k];if(!r||typeof r!=='object')return;if(!best||(+r.t||0)>(+best.t||0))best=r;});return best;}
+/* ---- ETA «до клиента» для диспетчера (v142): OSRM + кэш 60 с на заказ + очередь (≤2 параллельно) + фолбэк haversine 40 км/ч ---- */
+const ETA_TTL=60000,ETA_TIMEOUT=5000,ETA_MAXPAR=2,ETA_AVG_KMH=40;
+let ETA_CACHE={},ETA_PEND={},ETA_Q=[],ETA_ACTIVE=0;
+function etaHavKm(lat1,lon1,lat2,lon2){
+ const R=6371,r=Math.PI/180;
+ const dLa=(lat2-lat1)*r,dLo=(lon2-lon1)*r;
+ const h=Math.sin(dLa/2)*Math.sin(dLa/2)+Math.cos(lat1*r)*Math.cos(lat2*r)*Math.sin(dLo/2)*Math.sin(dLo/2);
+ return 2*R*Math.asin(Math.min(1,Math.sqrt(h)));
+}
+function etaRound(km){return Math.max(0.1,Math.round(km*10)/10);}
+function etaOsrm(lat,lon,tlat,tlon){
+ return new Promise((resolve,reject)=>{
+  const url='https://router.project-osrm.org/route/v1/driving/'+lon+','+lat+';'+tlon+','+tlat+'?overview=false&geometry=none';
+  let done=false;const ctrl=(typeof AbortController!=='undefined')?new AbortController():null;
+  const to=setTimeout(function(){if(done)return;done=true;try{if(ctrl)ctrl.abort();}catch(e){}reject(new Error('timeout'));},ETA_TIMEOUT);
+  const fin=(ok,val)=>{if(done)return;done=true;clearTimeout(to);if(ok)resolve(val);else reject(val);};
+  try{
+   fetch(url,ctrl?{signal:ctrl.signal}:undefined).then(r=>r.ok?r.json():Promise.reject(new Error('http '+r.status))).then(j=>{
+    const rt=j&&j.code==='Ok'&&j.routes&&j.routes[0];
+    if(!rt||typeof rt.distance!=='number'||typeof rt.duration!=='number')return fin(false,new Error('osrm: bad response'));
+    fin(true,{distance:rt.distance,duration:rt.duration});
+   },e=>fin(false,e));
+  }catch(e){fin(false,e);}
  });
+}
+function etaPump(){
+ while(ETA_ACTIVE<ETA_MAXPAR&&ETA_Q.length){
+  const j=ETA_Q.shift();ETA_ACTIVE++;
+  const fin=(res)=>{
+   ETA_ACTIVE--;
+   let min,km,src;
+   if(res&&res.distance!=null){
+    min=Math.max(1,Math.ceil(res.duration/60));km=etaRound(res.distance/1000);src='osrm';
+   }else{
+    const d=etaHavKm(j.lat,j.lon,j.tlat,j.tlon);min=Math.max(1,Math.ceil(d/ETA_AVG_KMH*60));km=etaRound(d);src='hav';
+   }
+   ETA_CACHE[j.oid]={ts:nowS(),min:min,km:km,tlat:j.tlat,tlon:j.tlon,src:src};
+   delete ETA_PEND[j.oid];
+   try{if(role==='disp')renderLive();}catch(e){}
+   etaPump();
+  };
+  etaOsrm(j.lat,j.lon,j.tlat,j.tlon).then(r=>r,()=>null).then(fin);
+ }
+}
+function etaEnsure(oid,lat,lon,tlat,tlon){
+ const c=ETA_CACHE[oid];
+ const fresh=c&&(nowS()-c.ts<ETA_TTL)&&c.tlat===tlat&&c.tlon===tlon;
+ if(!fresh&&!ETA_PEND[oid]){
+  ETA_PEND[oid]=1;ETA_Q.push({oid:oid,lat:lat,lon:lon,tlat:tlat,tlon:tlon});etaPump();
+ }
+ if(c&&c.tlat===tlat&&c.tlon===tlon)return c;
+ return null;
+}
+function etaFor(o,rec,stale){
+ if(!S||role!=='disp'||!o||!rec)return null;
+ if(o.status!=='acc'&&o.status!=='way')return null;
+ if(stale)return null;
+ if(typeof rec.lat!=='number'||typeof rec.lon!=='number')return null;
+ const t=rec.tgt;if(!Array.isArray(t)||typeof t[0]!=='number'||typeof t[1]!=='number')return null;
+ return etaEnsure(String(o.id),rec.lat,rec.lon,t[0],t[1]);
 }
 function trackRows(){
  const rows=[];
@@ -1182,13 +1665,14 @@ function trackRows(){
  const omap={};S.orders.forEach(o=>{if(o&&o.id)omap[String(o.id)]=o;});
  Object.keys(T_LIVE).forEach(oid=>{
   const o=omap[oid];if(!o||!['acc','way'].includes(o.status))return;
-  const recs=T_LIVE[oid]||{};const k0=Object.keys(recs)[0];if(!k0)return;
-  const rec=recs[k0];
+  const rec=trackRec(T_LIVE[oid]);if(!rec)return;
   const d=(S.drivers||[]).find(x=>String(x.id)===String(o.drvId))||{};
+  const nogps=rec.st==='nogps';
   const age=nowS()-(rec.t||0);
   const stale=age>300000;
-  const st=(o.status==='way')?'в пути':'принял заказ';
-  rows.push('<div class="card"><div class="oline"><span class="big">🚕 '+esc(d.name||'')+'</span><span class="pill '+(stale?'p-new':'p-acc')+'">'+(stale?'устарело':st)+'</span></div><div class="oline"><span>'+esc(o.from||'')+' → '+esc(o.to||'')+'</span><span style="color:#8b93a7">'+(stale?'более 5 мин назад':(age<60000?Math.max(0,Math.round(age/1000))+' с назад':Math.round(age/60000)+' мин назад'))+'</span></div></div>');
+  const st=nogps?'нет GPS':((o.status==='way')?'в пути':'принял заказ');
+  const _eta=etaFor(o,rec,stale);
+  rows.push('<div class="card"><div class="oline"><span class="big">🚕 '+esc(d.name||'')+(_eta?'<span style="color:#8b93a7;font-weight:400"> · до клиента ~'+_eta.min+' мин, '+_eta.km.toFixed(1)+' км</span>':'')+'</span><span class="pill '+((stale||nogps)?'p-new':'p-acc')+'">'+(stale?'устарело':st)+'</span></div><div class="oline"><span>'+esc(o.from||'')+' → '+esc(o.to||'')+'</span><span style="color:#8b93a7">'+(stale?'более 5 мин назад':(age<60000?Math.max(0,Math.round(age/1000))+' с назад':Math.round(age/60000)+' мин назад'))+'</span></div></div>');
  });
  return rows;
 }
@@ -1207,8 +1691,7 @@ function trackLayerSync(){
  const omap={};S.orders.forEach(o=>{if(o&&o.id)omap[String(o.id)]=o;});
  Object.keys(T_LIVE).forEach(oid=>{
   const o=omap[oid];if(!o||!['acc','way'].includes(o.status))return;
-  const recs=T_LIVE[oid]||{};const k0=Object.keys(recs)[0];if(!k0)return;
-  const rec=recs[k0];
+  const rec=trackRec(T_LIVE[oid]);if(!rec)return;
   if(typeof rec.lat!=='number'||typeof rec.lon!=='number')return;
   cars++;
   const d=(S.drivers||[]).find(x=>String(x.id)===String(o.drvId))||{};
@@ -1216,31 +1699,45 @@ function trackLayerSync(){
   const ic=L.divIcon({className:'',iconSize:[30,30],iconAnchor:[15,15],html:'<div style="width:30px;height:30px;border-radius:50%;background:'+(stale?'#8a8f9c':'#2f7de1')+';border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;font-size:16px">🚕</div>'});
   L.marker([rec.lat,rec.lon],{icon:ic}).addTo(g).bindPopup(esc(d.name||'')+'<br><span style="color:#8b93a7">'+(stale?'обновление устарело':'обновлено '+Math.max(0,Math.round((nowS()-(rec.t||0))/1000))+' с назад')+'</span>');
  });
- if(m.__geoLayer){const _hidePts=cars>0||(role==='disp'&&isChief()&&!mapEditMode);if(_hidePts)m.__geoLayer.clearLayers();else drawTownPts(m,m.__geoLayer);}
+ m.__cars=cars;
+ if(m.__geoLayer){if(typeof geoLayerAllowed==='function'?geoLayerAllowed(m):!(cars>0||(role==='disp'&&isChief()&&!mapEditMode)))drawTownPts(m,m.__geoLayer);else m.__geoLayer.clearLayers();}
 }
 /* ---- уведомления ---- */
 let lastNotif=null;
+function hideNotifBar(){const el=$('notifBar');if(el)el.classList.add('hidden');}
+function showNotifBar(title,body){
+ const el=$('notifBar');if(!el)return;
+ el.innerHTML='<b>'+esc(title)+'</b>'+(body?' — '+esc(body):'')+'<div style="color:#8b93a7;font-size:12px;margin-top:2px">'+fmtT(Date.now())+' · нажми, чтобы скрыть</div>';
+ el.classList.remove('hidden');
+}
 function notify(title,body){
- if(!('Notification' in window))return;
  try{beep();}catch(e){}
- if(Notification.permission==='granted'){
- try{new Notification(title,{body});}catch(e){}
- }else if(Notification.permission==='default'){updateNotifBtn();}
+ let sysOk=false;
+ try{
+  if(('Notification' in window)&&typeof Notification!=='undefined'){
+   if(Notification.permission==='granted'){
+    try{new Notification(title,{body:body||''});sysOk=true;}catch(e){sysOk=false;}
+   }else if(Notification.permission==='default'){updateNotifBtn();}
+  }
+ }catch(e){sysOk=false;}
+ if(!sysOk){try{showNotifBar(title,body);}catch(e){}}
 }
 $('btnNotify').onclick=()=>{
- if(!('Notification' in window))return;
- if(Notification.permission==='denied'){
-  alert('Браузер запретил уведомления. Разрешить можно так:\n\n1. Откройте настройки браузера (три точки вверху).\n2. «Настройки» → «Настройки сайтов» → «Уведомления».\n3. Найдите lamer2015.github.io и включите «Разрешить» (или удалите из списка запрещённых).\n4. Вернитесь на сайт и обновите страницу — кнопка станет зелёной.');
-  return;
- }
- Notification.requestPermission().then(p=>{
-  if(p==='granted')notify('✅ Готово','Уведомления включены');
-  updateNotifBtn();
- });
+ try{
+  if(!('Notification' in window)||typeof Notification==='undefined'||typeof Notification.requestPermission!=='function'){alert('Системные уведомления в этом браузере не поддерживаются — при новых событиях будут звук и сообщение в приложении.');return;}
+  if(Notification.permission==='denied'){
+   alert('Браузер запретил уведомления. Разрешить можно так:\n\n1. Откройте настройки браузера (три точки вверху).\n2. «Настройки» → «Настройки сайтов» → «Уведомления».\n3. Найдите lamer2015.github.io и включите «Разрешить» (или удалите из списка запрещённых).\n4. Вернитесь на сайт и обновите страницу — кнопка станет зелёной.');
+   return;
+  }
+  Notification.requestPermission().then(p=>{
+   if(p==='granted')notify('✅ Готово','Уведомления включены');
+   updateNotifBtn();
+  }).catch(()=>{});
+ }catch(e){}
 };
 function updateNotifBtn(){
- if(!('Notification' in window))return;
- const b=$('btnNotify');
+ if(!('Notification' in window)||typeof Notification==='undefined')return;
+ const b=$('btnNotify');if(!b)return;
  b.classList.remove('hidden');
  if(Notification.permission==='granted'){b.classList.remove('gray');b.classList.add('green');b.textContent='🔔 Уведомления включены';b.disabled=true;}
  else if(Notification.permission==='denied'){b.classList.remove('green');b.classList.add('gray');b.textContent='🔕 Уведомления запрещены — нажмите для инструкции';b.disabled=false;}
@@ -1768,9 +2265,11 @@ const ROUTES_RAW=[
 ROUTES.length=0;for(const _r of ROUTES_RAW)ROUTES.push(_r);
 ROUTES.forEach(r=>{r[2]=(+r[2]||0)+50;});/* фактическая цена заказа = цена из базы + 50 ₽ (в базе — цены, от которых считается комиссия руководителю) */
 const DRV_DEDUCT=50;const WAIT_FREE_MIN=5;const WAIT_RATE=10;
+function drvRateOf(d){const r=(d&&d.rate!==undefined&&d.rate!==null&&d.rate!=='')?Number(d.rate):NaN;return isFinite(r)?r:13;}
+function waitCalc(onSiteT,tEnd){const ms=Math.max(0,(+tEnd||0)-(+onSiteT||0));const min=Math.max(0,Math.ceil((ms-WAIT_FREE_MIN*60000)/60000));return {ms:ms,min:min,fee:min*WAIT_RATE};}
 function oTotal(o){return (+o.price||0)+(+o.waitFee||0);}
-function fixWait(o){if(!o||!o.onSiteT||o.waitFee!==undefined)return;const tEnd=o.wayT||o.doneT||nowS();const ms=Math.max(0,tEnd-o.onSiteT);o.waitMin=Math.max(0,Math.ceil((ms-WAIT_FREE_MIN*60000)/60000));o.waitFee=o.waitMin*WAIT_RATE;}
-function waitFeeOf(o){if(!o||!o.onSiteT)return{min:0,fee:0};const endT=(o.status==='done'&&o.doneT)?o.doneT:((o.status==='way'&&o.wayT)?o.wayT:nowS());const ms=Math.max(0,endT-o.onSiteT);const min=Math.max(0,Math.ceil((ms-WAIT_FREE_MIN*60000)/60000));return{min:min,fee:min*WAIT_RATE};}
+function fixWait(o){if(!o||!o.onSiteT||o.waitFee!==undefined)return;const w=waitCalc(o.onSiteT,o.wayT||o.doneT||nowS());o.waitMin=w.min;o.waitFee=w.fee;}
+function waitFeeOf(o){if(!o||!o.onSiteT)return{min:0,fee:0};return waitCalc(o.onSiteT,o.wayT||o.doneT||nowS());}
 function waitBox(o){
  if(!o||!o.onSiteT)return '';
  return '<div class="waitBox" data-t="'+o.onSiteT+'" data-st="'+(o.status||'')+'" data-w="'+(o.wayT||0)+'">⏳ Ожидание: <b class="waitTime">0:00</b> <span class="waitFee">· бесплатно</span></div>';
@@ -1779,11 +2278,10 @@ function tickWait(){
  document.querySelectorAll('.waitBox').forEach(el=>{
   const t=+el.dataset.t;if(!t)return;
   const end=(el.dataset.st==='way'&&+el.dataset.w)?+el.dataset.w:nowS();
-  const ms=Math.max(0,Math.min(end,nowS())-t);
-  const mm=Math.floor(ms/60000),ss=Math.floor(ms%60000/1000);
-  const fee=Math.max(0,Math.ceil((mm*60000+ss*1000-WAIT_FREE_MIN*60000)/60000))*WAIT_RATE;
-  const b=el.querySelector('.waitTime');if(b)b.textContent=mm+':'+String(ss).padStart(2,'0');el.classList.toggle('paid',mm*60000+ss*1000>=WAIT_FREE_MIN*60000);
-  const f=el.querySelector('.waitFee');if(f){f.textContent=fee>0?('· +'+fee+' ₽ к оплате'):'· бесплатно';}
+  const w=waitCalc(t,Math.min(end,nowS()));
+  const mm=Math.floor(w.ms/60000),ss=Math.floor(w.ms%60000/1000);
+  const b=el.querySelector('.waitTime');if(b)b.textContent=mm+':'+String(ss).padStart(2,'0');el.classList.toggle('paid',w.ms>=WAIT_FREE_MIN*60000);
+  const f=el.querySelector('.waitFee');if(f){f.textContent=w.fee>0?('· +'+w.fee+' ₽ к оплате'):'· бесплатно';}
  });
 }
 if(!window.__waitTick){window.__waitTick=1;setInterval(tickWait,1000);}/* с цены заказа вычитается 50 ₽ до расчёта комиссии руководителя (скидка пенсионеру) */
@@ -1814,8 +2312,9 @@ function routePrice(){
  return {p:200,note:'стандарт села'};
 }
 function updatePriceSuggest(){
- /* автоцена отключена по решению руководителя: цену вводит диспетчер вручную */
- const h=$('priceHint');if(h)h.textContent='';
+ /* автоцена по дорогам (road*) подставляется в roadAutoPriceNew; ручная правка приоритетна */
+ const h=$('priceHint');if(h){h.textContent='';h.style.color='';}
+ try{if(typeof roadAutoPriceNew==='function')roadAutoPriceNew();}catch(e){}
 }
 function sugRender(boxId,inputId,q){
  const box=$(boxId);if(!box)return;
@@ -1833,6 +2332,14 @@ $('oFrom').addEventListener('input',()=>sugRender('sugFrom','oFrom',$('oFrom').v
 $('oTo').addEventListener('input',()=>sugRender('sugTo','oTo',$('oTo').value));
 $('oFrom').addEventListener('input',updatePriceSuggest);
 $('oTo').addEventListener('input',updatePriceSuggest);
+try{
+ $('oPrice').addEventListener('input',()=>{if(typeof roadMarkNewManual==='function')roadMarkNewManual();});
+ $('ePrice').addEventListener('input',()=>{if(typeof roadMarkEditManual==='function')roadMarkEditManual();});
+ $('eFrom').addEventListener('input',()=>{if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(false);});
+ $('eTo').addEventListener('input',()=>{if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(false);});
+ $('o'+'Save').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof roadResetNewFormIfEmpty==='function')roadResetNewFormIfEmpty();}catch(e){}},0);});
+ $('oCancel').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof roadResetNewFormIfEmpty==='function')roadResetNewFormIfEmpty();}catch(e){}},0);});
+}catch(e){}
 
 /* ---- рендер ---- */
 function orderCard(o,isDrv){
@@ -1845,7 +2352,7 @@ function orderCard(o,isDrv){
  h+=`<div class="oline"><span>🚗 ${d?esc(d.name)+(d.carNum?' №'+d.carNum:''):'— не назначен —'}</span>${o.status==='done'&&o.doneT?`<span>✅ выполнено в ${fmtT(o.doneT)}</span>`:''}</div>`;
  h+=`<div class="oline"><span style="font-size:17px;font-weight:700">${o.phone?`<a class="link" href="tel:${esc(o.phone)}">${esc(o.phone)}</a>`:'—'}</span></div>`;
  h+=`<div class="oline"><span>💵 ${o.price?esc(o.price)+' ₽':''} · ${o.type}</span></div>`;
- if(isDrv&&o.status==='done'){const rr=(d&&+d.rate)||13,c=drvCommission(o,rr);h+=`<div class="oline" style="color:#8b93a7"><span>комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;}
+ if(isDrv&&o.status==='done'){const rr=drvRateOf(d),c=drvCommission(o,rr);h+=`<div class="oline" style="color:#8b93a7"><span>комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;}
  if(o.accT&&o.status!=='done'&&o.status!=='dec')h+=`<div class="accline">принял в ${fmtT(o.accT)}${o.wayT?' · выехал в '+fmtT(o.wayT):''}</div>`;
  if(!isDrv&&o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitBox(o);
  if(o.eta&&o.status==='acc'&&!o.onSite)h+=`<div class="eta">⏱ приедет через ~${o.eta} мин</div>`,h+=`<div class="accline">сейчас: принял — ожидает клиента</div>`;
@@ -1869,41 +2376,45 @@ function orderCard(o,isDrv){
  }
  return h+'</div>';
 }
+let histLimit=50;
+function histMore(){histLimit+=50;render();}
 function render(){
  if(!S||!role)return;
  geoApply();
  if(role==='drv'){
  const d=S.drivers.find(x=>String(x.id)===String(uid));
- $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${!(profile&&profile.docs&&profile.docs.passport&&profile.docs.license)?'<br><span class="docwarn">⚠️ Загрузите фото паспорта и прав во вкладке «Настройки»</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
+ const _dfl=uDocsFlags(profile||{});
+ $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${!(_dfl.passport&&_dfl.license)?'<br><span class="docwarn">⚠️ Загрузите фото паспорта и прав во вкладке «Настройки»</span>':''}${tWatchErr?'<br><span class="docwarn">📡 '+esc(tWatchErr)+'</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
  if(!$('drvSettings').classList.contains('hidden')){const pdKey=(d&&d.pend)?JSON.stringify(d.pend):'';if(pdKey!==lastPendKey)fillDrvSettings();}
  const mine=S.orders.filter(o=>String(o.drvId)===String(uid)&&!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
  const finAll=S.orders.filter(o=>String(o.drvId)===String(uid)&&['done','dec'].includes(o.status)&&(!(d&&d.histClear)||(o.doneT||o.created)>(d&&d.histClear))).sort((a,b)=>b.created-a.created);
  const fin=finAll.slice(0,10);
- const drvRate=(+((d&&d.rate))||13);
- const doneSum=finAll.filter(o=>o.status==='done').reduce((s,o)=>s+oTotal(o)-drvCommission(o,drvRate),0);
+ const drvRate=drvRateOf(d);
  const commSum=finAll.filter(o=>o.status==='done').reduce((s,o)=>s+drvCommission(o,drvRate),0);
+ const paidC=(+((d&&d.paidComm))||0);
+ const restC=Math.max(0,commSum-paidC);
  const hcD=(d&&d.histClear)||0;
- $('drvSums').innerHTML=`<div class="card"><div class="h2">Суммы</div><div class="stat"><span>Счёт ведётся с</span><b>${hcD?fmtD(hcD)+' '+fmtT(hcD):'начала работы'}</b></div><div class="stat"><span>Комиссия к оплате</span><b style="color:#ff8a8a">${Math.round(commSum)} ₽</b></div><div class="oline" style="color:#8b93a7"><span>Сброс после расчёта делает руководитель</span></div><button class="btn" style="width:100%;margin-top:8px" onclick="payCommModal()">💳 Оплатить комиссию</button></div>`;
+ $('drvSums').innerHTML=`<div class="card"><div class="h2">Суммы</div><div class="stat"><span>Счёт ведётся с</span><b>${hcD?fmtD(hcD)+' '+fmtT(hcD):'начала работы'}</b></div><div class="stat"><span>Комиссия за период</span><b>${Math.round(commSum)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось оплатить</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div class="oline" style="color:#8b93a7"><span>Сброс после расчёта делает руководитель</span></div><button class="btn" style="width:100%;margin-top:8px" onclick="payCommModal()">💳 Оплатить комиссию</button></div>`;
  $('drvOrders').innerHTML='<div class="h2">Мои заказы</div>'+(mine.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет активных заказов</div>');
  $('drvHist').innerHTML='<div class="h2">История заказов (последние 10)</div>'+(fin.map(o=>orderCard(o,true)).join('')||'<div class="card" style="color:#8b93a7">Пока нет выполненных заказов</div>');
  siteAutoCheck();
  }
  if(role==='disp'){
- if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>USERS[d.id]&&USERS[d.id].docs&&(USERS[d.id].docs.passport||USERS[d.id].docs.license))?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button>':'';
+ if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>{const f=uDocsFlags(USERS[d.id]);return f.passport||f.license;})?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Документы всех водителей</button>':'';
  $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
  $('docsBox').innerHTML=S.drivers.map(d=>{
- const u=USERS[d.id]||{};const docs=u.docs||{};
+ const u=USERS[d.id]||{};const fl=uDocsFlags(u);
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
- const hasDocs=!!(docs.passport||docs.license);
+ const hasDocs=!!(fl.passport||fl.license);
  let h='<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+d.id+'\')">👤 '+esc(d.name)+'</span><span class="pill '+(busy?'p-dec':(d.onShift?'p-acc':'p-new'))+'">'+(busy?'занят':(d.onShift?'на смене':'не на смене'))+'</span></div>';
  h+='<div class="oline"><span style="font-size:17px;font-weight:700">'+(d.phone?'<a class="link" href="tel:'+d.phone+'">'+esc(d.phone)+'</a>':'—')+'</span></div><div class="oline"><span style="color:#8b93a7">🚗 '+esc(d.car||'—')+(d.carNum?' №'+esc(d.carNum):'')+'</span></div>';
  if(d.birth)h+='<div class="oline"><span>📅 Дата рождения: '+bdFmt(d.birth)+'</span></div>';
- h+='<div class="oline"><span>💵 Ставка: <b>'+(d.rate||13)+'%</b></span></div>';
+ h+='<div class="oline"><span>💵 Ставка: <b>'+drvRateOf(d)+'%</b></span></div>';
  if(d.manual)h+='<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную</span></div>';
  if(d.pend)h+='<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+d.id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+d.id+'\')">✖ Отклонить</button></div>';
  h+='<div class="oline"><span>Документы: '+(hasDocs?'<b style="color:#7ee08a">загружены</b>':'<b style="color:#ff8a8a">не загружены</b>')+'</span></div>';
- h+='<div class="btnrow">'+(docs.passport?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'passport\')">🖼 Паспорт</button>':'')+(docs.license?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button>':'')+(hasDocs?'<button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button>':'')+'</div>';
- if(profile.chief)h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+(d.rate||13)+'%</button><button class="btn sm red" style="margin-left:auto" onclick="fireUser(\''+d.id+'\')">Отстранить</button></div>';
+ if(profile&&profile.chief)h+='<div class="btnrow">'+(fl.passport?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'passport\')">🖼 Паспорт</button>':'')+(fl.license?'<button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button>':'')+(hasDocs?'<button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button>':'')+'</div>';
+ if(profile.chief)h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+drvRateOf(d)+'%</button><button class="btn sm red" style="margin-left:auto" onclick="fireUser(\''+d.id+'\')">Отстранить</button></div>';
  h+='</div>';
  return h;
 }).join('')||'<div class="card" style="color:#8b93a7">Водителей пока нет</div>';
@@ -1922,7 +2433,7 @@ function render(){
  const fired=showFired?Object.entries(USERS).filter(([id,u])=>u&&u.status==='fired'):[];
  $('firedList').innerHTML=showFired?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span style="font-size:17px;font-weight:700">${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm" onclick="expandDrv('${id}')">📄 История</button><button class="btn sm" style="margin-left:auto" onclick="hireUser('${id}')">Вернуть в работу</button></div>${expandedDrv===String(id)?drvHist({id:id}):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>';
  const pend=Object.entries(USERS).filter(([id,u])=>u&&u.status==='pending');
- $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>`<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((u.docs&&(u.docs.passport||u.docs.license))?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div>${u.docs.passport?`<button class="btn sm" onclick="showDocOne('${id}','passport')">🖼 Паспорт</button>`:''}${u.docs.license?`<button class="btn sm" onclick="showDocOne('${id}','license')">🖼 Права</button>`:''}`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
+ $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>{const fl=uDocsFlags(u);return `<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((fl.passport||fl.license)?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div>${fl.passport?`<button class="btn sm" onclick="showDocOne('${id}','passport')">🖼 Паспорт</button>`:''}${fl.license?`<button class="btn sm" onclick="showDocOne('${id}','license')">🖼 Права</button>`:''}`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`;}).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
  const act=S.orders.filter(o=>!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
  const done=S.orders.filter(o=>o.status==='done'||o.status==='dec').sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
  const dec=S.orders.filter(o=>o.status==='dec'&&new Date(o.created).toDateString()===new Date().toDateString());
@@ -1941,7 +2452,9 @@ function render(){
  +row2+'</div>';
  }).join('')||'<div class="card" style="color:#8b93a7">Сейчас никто не на линии</div>';
  $('activeList').innerHTML=act.map(o=>orderCard(o,false)).join('')||'<div class="card" style="color:#8b93a7">Нет активных заказов</div>';
- $('histList').innerHTML=done.map(o=>orderCard(o,false)).join('')
+ const _hs=done.slice(0,histLimit);
+ $('histList').innerHTML=_hs.map(o=>orderCard(o,false)).join('')
+ +(done.length>_hs.length?`<button class="btn sm gray" onclick="histMore()">Показать ещё (осталось ${done.length-_hs.length})</button>`:'')
  +(done.length?'':(profile&&profile.chief?`<div class="card" style="color:#8b93a7">История пуста</div><div class="card" style="color:#8b93a7;font-size:12px">⚙ Диагностика: всего заказов в системе: ${S.orders.length} · статусы: ${S.orders.map(o=>o.status).join(', ')||'—'} · последний: ${S.orders.length?esc(S.orders[S.orders.length-1].from||'')+' → '+esc(S.orders[S.orders.length-1].to||'')+' ('+S.orders[S.orders.length-1].status+', '+new Date(S.orders[S.orders.length-1].created).toLocaleString()+')':'—'}</div>`:'<div class="card" style="color:#8b93a7">История пуста</div>'));;
  fillOrderDrvSel();
  const _d=new Date();_d.setHours(0,0,0,0);const _day0=_d.getTime();
@@ -1959,14 +2472,16 @@ function render(){
  $('sumsBox').innerHTML=(S.drivers.length?S.drivers.map(d=>{
   const hc=d.histClear||0;
   const wk=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
-  const pay=wk.reduce((s,o)=>s+oTotal(o)-drvCommission(o,(+d.rate||13)),0);
+  const pay=wk.reduce((s,o)=>s+oTotal(o)-drvCommission(o,drvRateOf(d)),0);
   const wsum=wk.reduce((s,o)=>s+(+o.waitFee||0),0);
-  const comm=wk.reduce((s,o)=>s+drvCommission(o,(+d.rate||13)),0);
+  const comm=wk.reduce((s,o)=>s+drvCommission(o,drvRateOf(d)),0);
   const paidC=(+d.paidComm||0);
   const restC=Math.max(0,comm-paidC);
-  return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+(+d.rate||13)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${d.id}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button></div></div>`;
+  return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+drvRateOf(d)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${d.id}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button></div></div>`;
  }).join(''):'<div class="card" style="color:#8b93a7">Водителей нет</div>');
  $('btnHistDel').classList.toggle('hidden',!(profile&&profile.chief));
+ try{if(typeof updateFmtBox==='function')updateFmtBox();}catch(e){}
+ try{if(typeof roadRenderTariffBox==='function')roadRenderTariffBox();}catch(e){}
  renderLive();
  }
 }
@@ -1996,7 +2511,6 @@ function checkVer(){
 checkVer();
 setInterval(checkVer,5*60*1000);
 (function(){const t='Версия: '+APP_V;const a=document.getElementById('dispVerLine');if(a)a.textContent=t;const b=document.getElementById('drvVerLine');if(b)b.textContent=t;})();
-const VER_LIST=[71,72,73,74];
 function verRollFill(){
  const el=document.getElementById('verRoll');
  if(!el)return;
@@ -2135,7 +2649,6 @@ function startWatch(destLabel){
   if(rPrev){
    const dP=distM(rPrev,rPos);
    if(dP>5){
-    const dy=Math.sin((rPos[1]-rPrev[1])*Math.PI/180)*20037.5, dx=Math.cos(rPos[0]*Math.PI/180)*Math.sin((rPos[1]-rPrev[1])*Math.PI/180)*20037.5;
     let brg=Math.atan2(0,0);
     const y=Math.sin((rPos[1]-rPrev[1])*Math.PI/180)*Math.cos(rPos[0]*Math.PI/180);
     const x=Math.cos(rPrev[0]*Math.PI/180)*Math.sin(rPos[0]*Math.PI/180)-Math.sin(rPrev[0]*Math.PI/180)*Math.cos(rPos[0]*Math.PI/180)*Math.cos((rPos[1]-rPrev[1])*Math.PI/180);
@@ -2237,7 +2750,7 @@ function payCommModal(){
  const d=S.drivers.find(x=>String(x.id)===String(uid));
  const hc=(d&&d.histClear)||0;
  const wk=S.orders.filter(o=>String(o.drvId)===String(uid)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
- const comm=wk.reduce((s,o)=>s+drvCommission(o,(+(d&&d.rate)||13)),0);
+ const comm=wk.reduce((s,o)=>s+drvCommission(o,drvRateOf(d)),0);
  const paid=(d&&d.paidComm)||0;
  const rest=Math.max(0,comm-paid);
  let m=document.getElementById('payModal');
@@ -2307,26 +2820,19 @@ function checkGeoPts(){
 }
 function loadGeoOnce(){
  if(!S||!role)return;
- const done=g=>{if(g&&typeof g==='object')S.geo=g;geoApply();render();redrawTownPts();};
+ const done=g=>{if(g&&typeof g==='object')S.geo=g;try{if(typeof roadInvalidateCache==='function')roadInvalidateCache();}catch(e){}geoApply();render();redrawTownPts();try{if(typeof roadSyncAll==='function')roadSyncAll();}catch(e){}};
  rootDb.child('geo').once('value').then(sn=>done(sn.val())).catch(()=>restGet('taxi_rozh/geo').then(g=>done(g)).catch(()=>{}));
+}
+function onGeoLive(snap){
+ if(!S)return;const g=snap.val();
+ if(g&&typeof g==='object')S.geo=g;
+ try{if(typeof roadInvalidateCache==='function')roadInvalidateCache();}catch(e){}
+ geoApply();render();redrawTownPts();
+ try{if(typeof roadSyncAll==='function')roadSyncAll();}catch(e){}
 }
 function attachGeoLive(){
  if(geoAttached)return;geoAttached=true;
- rootDb.child('geo').on('value',snap=>{
-  if(!S)return;const g=snap.val();
-  if(g&&typeof g==='object')S.geo=g;
-  geoApply();render();redrawTownPts();
- });
-}
-function geoWipe(){
- if(!S||role!=='disp')return;
- if(S.geo&&S.geo.__empty)return;
- if(S.geo&&S.geo.__show)return;
- const keep={},ov=S.geo||{};
- for(const k in ov){if(k==='__empty')continue;if(!GEO[k])keep[k]=ov[k];}
- S.geo=Object.assign({__empty:1},keep);
- geoApply();
- rootDb.child('geo').set(S.geo).catch(()=>{});
+ rootDb.child('geo').on('value',onGeoLive);
 }
 function geoApply(){
  const _editShow=(role==='disp'&&isChief()&&typeof mapEditMode!=='undefined'&&mapEditMode);
@@ -2352,15 +2858,22 @@ function drawTownPts(m,g){
  if(!m||!g)return;g.clearLayers();
  Object.keys(GEO_MAIN).filter(k=>!(S&&S.geo&&S.geo[k]&&S.geo[k].del)&&(showStreets||!GEO_STREETS.has(k))&&!GEO_HIDDEN.has(k)&&GEOX[k]).sort().forEach(k=>{const ic=L.divIcon({className:"",iconSize:[14,14],iconAnchor:[7,7],html:'<div style="position:relative;width:14px;height:14px"><span style="display:block;width:14px;height:14px;border-radius:50%;background:#ffd54a;border:2px solid #222;box-shadow:0 1px 4px rgba(0,0,0,.45)"></span><span style="position:absolute;left:17px;top:50%;transform:translateY(-50%);font-size:11px;font-weight:700;color:#111;background:rgba(255,255,255,.85);padding:1px 5px;border-radius:8px;white-space:nowrap;box-shadow:0 1px 3px rgba(0,0,0,.25)">'+k+'</span></div>'});L.marker(GEOX[k],{icon:ic}).addTo(g).bindPopup(mapName(k)+(mapAddr(k)?'<br><span style=\'color:#8b93a7\'>'+mapAddr(k)+'</span>':''));});
 }
-function redrawTownPts(){Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(m&&m.__geoLayer)drawTownPts(m,m.__geoLayer);});}
+function geoLayerAllowed(m){
+ if(role==='disp'&&isChief()&&!mapEditMode)return false;
+ if(m&&m.__cars>0)return false;
+ return true;
+}
+function redrawTownPts(){Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(!m||!m.__geoLayer)return;if(geoLayerAllowed(m))drawTownPts(m,m.__geoLayer);else m.__geoLayer.clearLayers();});}
 function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
+ try{if(typeof roadLayerSync==='function')roadLayerSync(m);}catch(e){}
  const gpts=L.layerGroup().addTo(m);
- drawTownPts(m,gpts);
  m.__geoLayer=gpts;
  townMaps[elId]=m;
+ if(elId==='fullMap'&&typeof trackLayerSync==='function')trackLayerSync();
+ else if(geoLayerAllowed(m))drawTownPts(m,gpts);
  setTimeout(()=>m.invalidateSize(),100);
 }
 
@@ -2409,6 +2922,7 @@ function initEdMap(){
    return;
   }
  }
+ try{if(typeof roadEdAttach==='function')roadEdAttach();}catch(e){}
  setTimeout(()=>{if(edMap)edMap.invalidateSize();},60);
  setTimeout(()=>{if(edMap)edMap.invalidateSize();},700);
  renderEdPts();
@@ -2442,6 +2956,7 @@ function fsMap(id){
    ?'<button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button><button class="btn sm gray" onclick="checkGeoPts()">🔍 Проверить точки</button><button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые</button><button class="btn sm" onclick="edMap.invalidateSize()">🔄 Обновить</button>'
    :'<button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm" onclick="fsInvalidate(\''+id+'\')">🔄 Обновить</button>';
   document.body.appendChild(bar);
+  if(id==='edMap'){try{if(typeof roadFsBar==='function')roadFsBar(bar);}catch(e){}}
   if(id==='edMap'){
    const msg=document.createElement('div');
    msg.id='fsMsg';msg.textContent='Работа с точками: нажми на точку — откроется карточка';
@@ -2450,6 +2965,13 @@ function fsMap(id){
   }
  }
  setTimeout(()=>{if(id==='edMap'&&edMap)edMap.invalidateSize();else if(townMaps[id])townMaps[id].invalidateSize();},120);
+}
+function edDragPoint(k,lat,lng){
+ const c=[+lat.toFixed(6),+lng.toFixed(6)];
+ const cur=(S&&S.geo&&S.geo[k])||null;
+ S.geo=S.geo||{};
+ S.geo[k]=(cur&&typeof cur==='object'&&!Array.isArray(cur))?Object.assign({},cur,{c:c}):c;
+ GEOX[k]=c;
 }
 function renderEdPts(){
  if(!edMap||!edLayer)return;
@@ -2467,8 +2989,7 @@ function renderEdPts(){
   m.on('click',()=>{window.__edKey=k;openEdPt(k);});
   m.on('dragend',()=>{
    const ll=m.getLatLng();
-   S.geo=S.geo||{};S.geo[k]=[+ll.lat.toFixed(6),+ll.lng.toFixed(6)];
-   GEOX[k]=S.geo[k];
+   edDragPoint(k,ll.lat,ll.lng);
    saveGeoOnly();
    edInfo('✅ «'+k+'» сохранено: '+ll.lat.toFixed(5)+', '+ll.lng.toFixed(5));
    renderEdPts();
@@ -2546,11 +3067,6 @@ function delEdPt(){
  $('edModal').classList.add('hidden');
  edInfo('🗑 Точка удалена');
 }
-function clearAllPts(){
- if(!isChief())return;
- if(!confirm('Убрать ВСЕ точки с карты (вшитые и добавленные)? Карта останется, добавишь свои с нуля.\n\nВернуть вшитые можно кнопкой «Вернуть вшитые точки».'))return;
- S.geo={__empty:1};S.geoEmpty=true;saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('🗑 Карта очищена — добавляй свои точки кнопкой «➕ Добавить точку»');
-}
 function restoreBuiltIn(){
  if(!isChief())return;
  const shown=!!(S&&S.geo&&S.geo.__show);
@@ -2564,10 +3080,6 @@ function restoreBuiltIn(){
   saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('✅ Вшитые точки возвращены');
  }
 }
-function resetGeo(){
- if(!confirm('Сбросить все перетаскивания точек? Вернутся вшитые координаты.'))return;
- if(S.geo&&S.geo.__show){S.geo={__show:1};}else{S.geo={__empty:1};S.geoEmpty=true;}saveGeoOnly();geoApply();renderEdPts();redrawTownPts();edInfo('Правки сброшены — карта чистая');
-}
 function geoBtn(){
  if(!navigator.geolocation){edMsg('Геолокация недоступна');return;}
  const el=Object.keys(townMaps)[0];if(!el)return;const m=townMaps[el];
@@ -2575,6 +3087,1102 @@ function geoBtn(){
   L.marker([p.coords.latitude,p.coords.longitude]).addTo(m);
   m.setView([p.coords.latitude,p.coords.longitude],16);
  },()=>alert('Не удалось получить геолокацию — разрешите доступ в настройках браузера'),{enableHighAccuracy:true,timeout:9000});
+}
+
+/* ---- v145: heartbeat диспетчеров, формат данных (миграция/откат), TTL track ---- */
+const FMT_VER=2,FMT_LOCKED=3;
+const HB_FRESH_MS=180000,MIG_STABLE_MS=60000,MIG_POLL_MS=20000;
+const RB_LOCK_WAIT_MS=1800,RB_MAX_TRIES=4,RB_RETRY_WAIT_MS=300;
+const TRACK_TTL_DAYS=14,TRACK_TTL_MS=TRACK_TTL_DAYS*86400*1000,TRACK_TTL_LIMIT=100,TRACK_TTL_PAUSE_MS=200,TRACK_TTL_PERIOD_MS=30*60*1000;
+let hbTimer=null,hbUid=null;
+function hbBeat(){
+ if(role!=='disp'||!uid)return;
+ try{docsDb.child(uid+'/_live').set({v:APP_V,t:Date.now()}).catch(()=>{});}catch(e){}
+}
+function dispHeartbeatStart(){
+ if(role!=='disp'||!uid)return;
+ dispHeartbeatStop();
+ hbUid=uid;
+ try{const r=docsDb.child(uid+'/_live');if(r.onDisconnect)r.onDisconnect().remove().catch(()=>{});}catch(e){}
+ hbBeat();
+ hbTimer=setInterval(hbBeat,60000);
+}
+function dispHeartbeatStop(){
+ if(hbTimer){try{clearInterval(hbTimer);}catch(e){}hbTimer=null;}
+ if(hbUid){try{docsDb.child(hbUid+'/_live').remove().catch(()=>{});}catch(e){}hbUid=null;}
+}
+function checkDispClientsNew(){
+ const now=Date.now();
+ return usersDb.once('value').then(sn=>{
+  const all=sn.val()||{};
+  const ids=[];
+  Object.keys(all).forEach(id=>{
+   const u=all[id];if(!u)return;
+   if((u.role==='disp'||u.chief===true)&&(u.status==='ok'||u.status==null))ids.push(id);
+  });
+  if(uid&&ids.indexOf(uid)<0)ids.push(uid);
+  return Promise.all(ids.map(id=>docsDb.child(id+'/_live').once('value').then(s=>s.val()).catch(()=>null).then(v=>({id:id,u:all[id]||{},v:v})))).then(list=>{
+   const pending=[];
+   list.forEach(x=>{
+    const v=(x.v&&typeof x.v==='object')?x.v:null;
+    const dt=v?(now-(+v.t)):0;
+    const fresh=!!v&&(+v.v>=145)&&(+v.t>0)&&(dt>=-30000)&&(dt<=HB_FRESH_MS);
+    if(!fresh)pending.push({id:x.id,name:(x.u&&(x.u.fio||x.u.email))||x.id});
+   });
+   return {ok:pending.length===0,pending:pending,total:list.length,at:now};
+  });
+ });
+}
+function fmtArrToObjStrict(arr){
+ const out={},seen={};
+ if(!Array.isArray(arr))return {ok:false,err:'не массив'};
+ for(let i=0;i<arr.length;i++){
+  const o=arr[i];
+  if(!_isPlainObj(o))return {ok:false,err:'элемент #'+i+' не объект'};
+  if(o.id==null||String(o.id)==='')return {ok:false,err:'у элемента #'+i+' нет id'};
+  const k=String(o.id);
+  if(k.charAt(0)==='_'||/[.#$\[\]\/]/.test(k))return {ok:false,err:'недопустимый id '+k};
+  if(seen[k])return {ok:false,err:'повтор id '+k};
+  seen[k]=1;out[k]=o;
+ }
+ return {ok:true,obj:out,n:arr.length,ids:seen};
+}
+function fmtObjToArrRollback(v,kind){
+ if(!_isPlainObj(v))return {ok:false,err:'не объект'};
+ const map={};
+ const keys=Object.keys(v);
+ for(const k of keys){
+  if(k.charAt(0)==='_')continue;
+  const x=v[k];
+  if(!_isPlainObj(x))return {ok:false,err:'элемент '+k+' не объект'};
+  if(x.id==null||String(x.id)==='')return {ok:false,err:'у элемента '+k+' нет id'};
+  const id=String(x.id);
+  const prev=map[id];
+  if(!prev)map[id]=x;
+  else{
+   const sc=o=>Math.max(+(o.statusT||0),+(o.doneT||0),+(o.created||0),0);
+   if(sc(x)>=sc(prev))map[id]=x;
+  }
+ }
+ const arr=Object.keys(map).map(id=>map[id]);
+ if(kind==='orders')arr.sort((a,b)=>(+a.created||0)-(+b.created||0)||String(a.id).localeCompare(String(b.id)));
+ return {ok:true,arr:arr,n:arr.length};
+}
+let migBusy=false,migTimer=null,fmtStableSince=0,fmtLastWait=null,migLastErr=null,fmtWait=null,fmtWaitBusy=false,migStopped=false;
+let rbBusy=false,lastRbErr=null;
+function fmtBothV2(){return FMT.orders==='v2'&&FMT.drivers==='v2';}
+function fmtCanAuto(){return (FMT.orders==='legacy'||FMT.orders==='v2')&&(FMT.drivers==='legacy'||FMT.drivers==='v2')&&!fmtBothV2();}
+function _stableJson(v){
+ if(v==null||typeof v!=='object')return JSON.stringify(v);
+ if(Array.isArray(v))return '['+v.map(_stableJson).join(',')+']';
+ const keys=Object.keys(v).sort();
+ return '{'+keys.map(k=>JSON.stringify(k)+':'+_stableJson(v[k])).join(',')+'}';
+}
+function _fmtRevertNode(node,st){
+ return rootDb.child(node).transaction(cur=>{
+  if(!_isPlainObj(cur)||_fmtOfRaw(cur)!=='v2')return;
+  const keys=Object.keys(cur).filter(k=>k.charAt(0)!=='_');
+  if(keys.length!==st.n)return;
+  for(const k of keys){
+   if(!st.ids[k])return;
+   let same=false;try{same=(_stableJson(cur[k])===st.json[k]);}catch(e){}
+   if(!same)return;
+  }
+  return (st.prevArr&&st.prevArr.length)?st.prevArr:null;
+ }).then(r=>({ok:!!(r&&r.committed)})).catch(()=>false);
+}
+function migrateOneNode(node){
+ let st={};
+ const at=Date.now();
+ return rootDb.child(node).transaction(cur=>{
+  st={};
+  if(cur==null){
+   st.conv=true;st.n=0;st.ids={};st.json={};st.prevArr=[];
+   return {_meta:{fmt:FMT_VER,at:at,by:String(uid||''),n:0}};
+  }
+  if(Array.isArray(cur)){
+   const c=fmtArrToObjStrict(cur);
+   if(!c.ok){st.bad=c.err;return;}
+   const out={};
+   Object.keys(c.obj).forEach(k=>{out[k]=c.obj[k];});
+   out._meta={fmt:FMT_VER,at:at,by:String(uid||''),n:c.n};
+   st.conv=true;st.n=c.n;st.ids=c.ids;st.prevArr=cur.slice();st.json={};
+   cur.forEach(o=>{if(_isPlainObj(o)&&o.id!=null)st.json[String(o.id)]=_stableJson(o);});
+   return out;
+  }
+  if(_isPlainObj(cur)){
+   const f=_fmtOfRaw(cur);
+   if(f==='v2'){st.already=true;return;}
+   if(f==='locked'){st.locked=true;return;}
+   st.bad='объект без _meta.fmt=2';return;
+  }
+  st.bad='неожиданное значение';return;
+ }).then(res=>{
+  if(st.bad)return {ok:false,err:'непонятный формат '+node+': '+st.bad};
+  if(st.locked)return {ok:false,err:node+' заблокирован (fmt=3)'};
+  if(st.already)return {ok:true,skipped:true,already:true};
+  if(!st.conv)return {ok:false,err:'transaction '+node+' не выполнена'};
+  if(!res||res.committed!==true)return {ok:false,err:'transaction '+node+' не подтверждена'};
+  return rootDb.child(node).once('value').then(sn=>{
+   const v=sn.val();
+   if(_fmtOfRaw(v)!=='v2')return {ok:false,err:'проверка '+node+': формат '+_fmtOfRaw(v),verify:true};
+   const keys=Object.keys(v).filter(k=>k.charAt(0)!=='_');
+   if(keys.length!==st.n)return {ok:false,err:'проверка '+node+': записей '+keys.length+' вместо '+st.n,verify:true};
+   for(const k of keys){if(!st.ids[k])return {ok:false,err:'проверка '+node+': лишний ключ '+k,verify:true};}
+   return {ok:true,n:st.n,converted:true};
+  }).catch(e=>({ok:false,err:'проверка '+node+': '+((e&&e.message)||e),verify:true}));
+ }).then(res=>{
+  if(res&&!res.ok&&res.verify){
+   return _fmtRevertNode(node,st).then(rb=>{
+    if(rb&&rb.ok)return {ok:false,err:res.err+' (авто-откат к массиву выполнен)',reverted:true};
+    return {ok:false,err:res.err+' (авто-откат не выполнен)'};
+   });
+  }
+  return res;
+ });
+}
+function runFmtMigration(opts){
+ opts=opts||{};
+ if(migBusy)return Promise.resolve({ok:false,err:'уже выполняется'});
+ if(!isChief())return Promise.resolve({ok:false,err:'только руководитель'});
+ migBusy=true;migLastErr=null;
+ const stepDelay=(opts.stepDelayMs!=null)?+opts.stepDelayMs:300;
+ const finish=res=>{
+  migBusy=false;
+  if(res&&!res.ok&&res.err){migLastErr=res.err;migStopped=true;}
+  try{if(typeof updateFmtBox==='function')updateFmtBox();}catch(e){}
+  return res;
+ };
+ return migrateOneNode('orders').then(r=>{
+  if(!r.ok)return r;
+  FMT.orders='v2';
+  return new Promise(res=>setTimeout(res,stepDelay)).then(()=>migrateOneNode('drivers'));
+ }).then(r=>{
+  if(r&&r.ok)FMT.drivers='v2';
+  return finish(r);
+ }).catch(e=>finish({ok:false,err:String((e&&e.message)||e)}));
+}
+function fmtAutoBlocked(){try{return localStorage.getItem('tvFmtNoAuto')==='1';}catch(e){return false;}}
+function fmtSetAutoBlocked(on){try{if(on)localStorage.setItem('tvFmtNoAuto','1');else localStorage.removeItem('tvFmtNoAuto');}catch(e){}}
+function fmtMigrateNow(){
+ if(!isChief())return;
+ checkDispClientsNew().then(pre=>{
+  fmtWait=pre;fmtLastWait=pre;
+  const pend=(pre.pending||[]).map(x=>x.name).join(', ');
+  const msg='Перевести заказы и водителей на новый формат (объект)?\n\n'+
+   (pre.ok?('✅ Все диспетчеры подтверждены (v'+APP_V+').'):('⚠ Не подтверждены v'+APP_V+': '+(pend||'—')+'\nУбедись, что у них закрыты старые вкладки и приложение v≤144!'))+
+   '\n\nПосле перевода старые версии приложения не смогут работать с данными.';
+  if(!confirm(msg))return;
+  migStopped=false;fmtSetAutoBlocked(false);
+  runFmtMigration().then(r=>{
+   if(r&&r.ok)try{alert('Готово: заказы и водители переведены на новый формат.');}catch(e){}
+   else if(r&&r.err)try{alert('Переход остановлен: '+r.err);}catch(e){}
+  });
+ }).catch(()=>{});
+}
+function fmtTick(){
+ if(!isChief()||role!=='disp'||!profile||migBusy||migStopped||fmtAutoBlocked())return;
+ if(fmtBothV2()){fmtStableSince=0;fmtLastWait=null;return;}
+ if(!fmtCanAuto()){fmtStableSince=0;return;}
+ checkDispClientsNew().then(pre=>{
+  fmtLastWait=pre;fmtWait=pre;
+  if(!pre.ok){fmtStableSince=0;updateFmtBox();return;}
+  if(!fmtStableSince)fmtStableSince=Date.now();
+  updateFmtBox();
+  if(Date.now()-fmtStableSince>=MIG_STABLE_MS){
+   fmtStableSince=0;
+   runFmtMigration().then(r=>{if(r&&!r.ok){try{console.warn('[fmt-mig] остановлено:',r.err);}catch(e){}}});
+  }
+ }).catch(()=>{fmtStableSince=0;});
+}
+function fmtStart(){
+ if(fmtTimer)return;
+ fmtTimer=setInterval(fmtTick,MIG_POLL_MS);
+ setTimeout(fmtTick,1500);
+}
+function fmtStop(){if(fmtTimer){try{clearInterval(fmtTimer);}catch(e){}fmtTimer=null;}fmtStableSince=0;}
+function fmtRollbackNode(node,opts){
+ let attempt=0;
+ const wait=ms=>new Promise(r=>setTimeout(r,ms));
+ const tryOnce=()=>{
+  attempt++;
+  let st={};
+  return rootDb.child(node).transaction(cur=>{
+   st={};
+   if(cur==null||Array.isArray(cur)){st.arr=true;return;}
+   if(!_isPlainObj(cur)){st.bad='не объект';return;}
+   const f=_fmtOfRaw(cur);
+   if(f==='v2'){st.f2=true;return;}
+   if(f!=='locked'){st.bad='формат '+f;return;}
+   const c=fmtObjToArrRollback(cur,node);
+   if(!c.ok){st.bad=c.err;return;}
+   st.conv=true;st.n=c.n;
+   return c.n?c.arr:null;
+  }).then(res=>{
+   if(st.bad)return {ok:false,err:node+': '+st.bad};
+   if(st.arr){
+    return rootDb.child(node).once('value').then(sn=>{
+     const v=sn.val();
+     if(v==null||Array.isArray(v))return {ok:true,already:true};
+     return {ok:false,err:node+': узел не массив'};
+    }).catch(e=>({ok:false,err:node+': '+((e&&e.message)||e)}));
+   }
+   if(st.f2){
+    if(attempt>=RB_MAX_TRIES)return {ok:false,err:node+': формат снова v2 (не залочен)'};
+    return rootDb.update({[node+'/_meta/fmt']:FMT_LOCKED}).then(()=>wait(RB_RETRY_WAIT_MS)).then(tryOnce).catch(e=>({ok:false,err:node+': '+((e&&e.message)||e)}));
+   }
+   if(!st.conv||!res||res.committed!==true)return {ok:false,err:node+': transaction не подтверждена'};
+   return rootDb.child(node).once('value').then(sn=>{
+    const v=sn.val();
+    if(v==null||Array.isArray(v)){
+     const len=(v==null)?0:v.length;
+     if(len!==st.n)return {ok:false,err:node+': после отката записей '+len+' вместо '+st.n};
+     return {ok:true,n:st.n};
+    }
+    if(attempt>=RB_MAX_TRIES)return {ok:false,err:node+': гонка записи при откате (объект остался)'};
+    const relock=(_fmtOfRaw(v)==='locked')?Promise.resolve():rootDb.update({[node+'/_meta/fmt']:FMT_LOCKED});
+    return relock.catch(()=>{}).then(()=>wait(RB_RETRY_WAIT_MS)).then(tryOnce);
+   }).catch(e=>({ok:false,err:node+': '+((e&&e.message)||e)}));
+  }).catch(e=>({ok:false,err:node+': '+((e&&e.message)||e)}));
+ };
+ return tryOnce();
+}
+function _relockIfObj(node){
+ return rootDb.child(node).once('value').then(sn=>{
+  const v=sn.val();
+  if(_isPlainObj(v)&&_fmtOfRaw(v)!=='legacy')return rootDb.update({[node+'/_meta/fmt']:FMT_LOCKED});
+ }).catch(()=>{});
+}
+function fmtRollbackToLegacy(opts){
+ opts=opts||{};
+ const lockWait=(opts.lockWaitMs!=null)?+opts.lockWaitMs:RB_LOCK_WAIT_MS;
+ if(!isChief())return Promise.resolve({ok:false,err:'только руководитель'});
+ if(rbBusy)return Promise.resolve({ok:false,err:'уже выполняется'});
+ rbBusy=true;lastRbErr=null;
+ const finish=res=>{
+  rbBusy=false;
+  if(res&&!res.ok)lastRbErr=res.err||'ошибка';
+  if(res&&res.ok){fmtWait=null;fmtStableSince=0;fmtSetAutoBlocked(true);migStopped=true;}
+  try{if(typeof updateFmtBox==='function')updateFmtBox();}catch(e){}
+  return res;
+ };
+ return Promise.all([rootDb.child('orders').once('value'),rootDb.child('drivers').once('value')]).then(sns=>{
+  const kinds={orders:_fmtOfRaw(sns[0].val()),drivers:_fmtOfRaw(sns[1].val())};
+  const need=[];
+  for(const n of ['orders','drivers']){
+   const k=kinds[n];
+   if(k==='legacy')continue;
+   if(k==='v2'||k==='locked')need.push(n);
+   else return finish({ok:false,err:n+': неизвестный формат ('+k+')'});
+  }
+  if(!need.length){FMT.orders='legacy';FMT.drivers='legacy';return finish({ok:true,already:true});}
+  const locks={};
+  need.forEach(n=>{locks[n+'/_meta/fmt']=FMT_LOCKED;});
+  return rootDb.update(locks).then(()=>{
+   need.forEach(n=>{FMT[n]='locked';});
+   return new Promise(res=>setTimeout(res,lockWait));
+  }).then(()=>{
+   let chain=Promise.resolve({ok:true});
+   need.forEach(n=>{chain=chain.then(prev=>(prev&&prev.ok)?fmtRollbackNode(n,opts):prev);});
+   return chain;
+  }).then(res=>{
+   if(!res||!res.ok){
+    return Promise.all(need.map(n=>_relockIfObj(n))).then(()=>finish({ok:false,err:(res&&res.err)||'не удалось завершить откат',leftLocked:true}));
+   }
+   need.forEach(n=>{FMT[n]='legacy';});
+   return finish({ok:true,rolledBack:need});
+  });
+ }).catch(e=>{
+  return Promise.all(['orders','drivers'].map(n=>_relockIfObj(n))).then(()=>finish({ok:false,err:String((e&&e.message)||e),leftLocked:true}));
+ });
+}
+function fmtRollbackConfirm(){
+ if(!isChief())return;
+ if(!confirm('Вернуть СТАРЫЙ формат (массивы) для отката на v144?\n\n⚠ Только по команде Алисы/руководителя. Все вкладки v145 перейдут в режим «только чтение», затем данные снова станут массивами.\n\nПродолжить?'))return;
+ fmtRollbackToLegacy().then(r=>{
+  if(r&&r.ok)try{alert('Готово: данные снова в старом формате (массивы). Теперь можно откатывать код на v144.');}catch(e){}
+  else try{alert('Откат остановлен: '+((r&&r.err)||'ошибка')+'\nДанные оставлены в объекте и заблокированы (только чтение). Ничего не заливайте в GitHub — сообщите Алисе.');}catch(e){}
+ });
+}
+function fmtRefreshWait(){
+ if(fmtWaitBusy||!isChief())return;
+ if(!(FMT.orders==='legacy'&&FMT.drivers==='legacy'))return;
+ fmtWaitBusy=true;
+ checkDispClientsNew().then(pre=>{fmtWait=pre;fmtWaitBusy=false;if(role==='disp')updateFmtBox();}).catch(()=>{fmtWaitBusy=false;});
+}
+function updateFmtBox(){
+ const el=(typeof $==='function')?$('fmtBox'):null;
+ if(!el)return;
+ const chief=(typeof isChief==='function')&&isChief();
+ if(!chief){el.classList.add('hidden');el.innerHTML='';return;}
+ el.classList.remove('hidden');
+ const fo=FMT.orders,fd=FMT.drivers;
+ const bothV2=fo==='v2'&&fd==='v2',bothLeg=fo==='legacy'&&fd==='legacy';
+ let h='<div class="h2">🗂 Формат данных</div>';
+ if(fo==='locked'||fd==='locked'){
+  h+='<div style="color:#ffd54a;font-size:13px">⚠ Формат заблокирован (fmt=3): запись остановлена, приложение работает только на чтение.'+(lastRbErr?'<br>Причина: '+esc(lastRbErr):'')+'</div><div class="btnrow"><button class="btn sm" onclick="fmtRollbackConfirm()">↩ Завершить возврат к старому формату</button></div>';
+ }else if(fo==='unknown'||fd==='unknown'){
+  h+='<div style="color:#ff8a8a;font-size:13px">⚠ Неизвестный формат данных — запись остановлена. Нужна проверка (не заливайте старые версии).</div>';
+ }else if(bothV2){
+  h+='<div style="color:#7ee08a;font-size:13px">✅ Новый формат (per-order): заказы и водители хранятся объектами.</div><div class="btnrow"><button class="btn sm gray" onclick="fmtRollbackConfirm()">↩ Вернуть старый формат (для отката)</button></div>';
+ }else if(bothLeg){
+  h+='<div style="color:#8b93a7;font-size:13px">Старый формат (массивы). '+(fmtAutoBlocked()?'Автопереход отключён после отката — только по кнопке.':'Переход включится сам, когда все диспетчеры подтвердят v'+APP_V+' (heartbeat ≥60 с), или по кнопке.')+'</div>';
+  if(migLastErr)h+='<div style="color:#ff8a8a;font-size:12px;margin-top:4px">⚠ Прошлая попытка перехода остановлена: '+esc(migLastErr)+'</div>';
+  if(fmtWait){
+   if(fmtWait.ok)h+='<div style="color:#7ee08a;font-size:12px;margin-top:4px">Все диспетчеры на v'+APP_V+'. Ждём стабильности 60 с…</div>';
+   else h+='<div style="color:#ffd54a;font-size:12px;margin-top:4px">Не подтверждены v'+APP_V+': '+esc((fmtWait.pending||[]).map(x=>x.name).join(', ')||'—')+'</div>';
+  }
+  h+='<div class="btnrow"><button class="btn sm" onclick="fmtMigrateNow()">Перевести на новый формат сейчас</button></div>';
+ }else{
+  h+='<div style="color:#ffd54a;font-size:13px">Переход частичный: заказы — '+esc(fo)+', водители — '+esc(fd)+'.</div><div class="btnrow"><button class="btn sm" onclick="fmtMigrateNow()">Довести переход до конца</button></div>';
+ }
+ el.innerHTML=h;
+ if(bothLeg&&!fmtWait&&!fmtWaitBusy)fmtRefreshWait();
+}
+
+/* TTL track: закрытые (done/dec) записи старше 14 дней, только chief, по одной, ≤100 за сессию */
+let ttlBusy=false,ttlDeletedSession=0,ttlTimer=null,ttlLast=null;
+function trackTtlCandidate(oid,rec,now,omap){
+ if(!rec||typeof rec!=='object')return false;
+ const st=rec.st;
+ if(st!=='done'&&st!=='dec')return false;
+ const t=+rec.t||0;
+ if(!t)return false;
+ if(now-t<=TRACK_TTL_MS)return false;
+ const o=omap&&omap[String(oid)];
+ if(o&&o.status!=='done'&&o.status!=='dec')return false;
+ return true;
+}
+function trackTtlRun(opts){
+ opts=opts||{};
+ if(typeof isChief==='function'&&!isChief())return Promise.resolve({skipped:'not-chief'});
+ if(role!=='disp')return Promise.resolve({skipped:'not-disp'});
+ if(ttlBusy)return Promise.resolve({skipped:'busy'});
+ if(ttlDeletedSession>=TRACK_TTL_LIMIT)return Promise.resolve({skipped:'limit',deleted:0,sessionTotal:ttlDeletedSession});
+ if(typeof navigator!=='undefined'&&navigator.onLine===false)return Promise.resolve({skipped:'offline'});
+ const pause=(opts.pauseMs!=null)?+opts.pauseMs:TRACK_TTL_PAUSE_MS;
+ const wait=ms=>ms>0?new Promise(r=>setTimeout(r,ms)):Promise.resolve();
+ ttlBusy=true;
+ const baseNow=(opts.now!=null)?+opts.now:nowS();
+ const omap={};((S&&S.orders)||[]).forEach(o=>{if(o&&o.id!=null)omap[String(o.id)]=o;});
+ let runDeleted=0;
+ return rootDb.child('track').once('value').then(sn=>{
+  const all=sn.val()||{};
+  const cand=[];
+  Object.keys(all).forEach(oid=>{
+   const recs=all[oid];if(!recs||typeof recs!=='object')return;
+   Object.keys(recs).forEach(k=>{
+    const rec=recs[k];
+    if(trackTtlCandidate(oid,rec,baseNow,omap))cand.push({oid:oid,k:k,t:+rec.t||0});
+   });
+  });
+  cand.sort((a,b)=>a.t-b.t||(a.oid<b.oid?-1:a.oid>b.oid?1:0)||(a.k<b.k?-1:a.k>b.k?1:0));
+  const quota=TRACK_TTL_LIMIT-ttlDeletedSession;
+  let idx=0,deleted=0,stop='done';
+  const next=()=>{
+   if(idx>=cand.length){stop=cand.length?'done':'empty';return Promise.resolve();}
+   if(deleted>=quota){stop='limit';return Promise.resolve();}
+   if(typeof navigator!=='undefined'&&navigator.onLine===false){stop='offline';return Promise.resolve();}
+   const c=cand[idx++];
+   return rootDb.child('track/'+c.oid+'/'+c.k).once('value').then(s2=>{
+    const r2=s2.val();
+    if(!trackTtlCandidate(c.oid,r2,nowS(),omap))return;
+    return rootDb.child('track/'+c.oid+'/'+c.k).remove().then(()=>{deleted++;ttlDeletedSession++;runDeleted=deleted;});
+   }).then(()=>wait(pause)).then(next);
+  };
+  return next().then(()=>{
+   const remaining=Math.max(0,cand.length-idx);
+   ttlLast={candidates:cand.length,deleted:deleted,remaining:remaining,stop:stop,sessionTotal:ttlDeletedSession,at:Date.now()};
+   try{console.info('[track-ttl] candidates='+cand.length+' deleted='+deleted+' remaining='+remaining+' stop='+stop+' sessionTotal='+ttlDeletedSession);}catch(e){}
+   return ttlLast;
+  });
+ }).catch(e=>{
+  const msg=String((e&&e.message)||e);
+  ttlLast={error:msg,deleted:runDeleted,sessionTotal:ttlDeletedSession,at:Date.now()};
+  try{console.warn('[track-ttl] error: '+msg+' deleted='+runDeleted+' sessionTotal='+ttlDeletedSession);}catch(e2){}
+  return ttlLast;
+ }).then(res=>{ttlBusy=false;return res;});
+}
+function trackTtlStart(){
+ if(!isChief())return;
+ setTimeout(()=>{try{trackTtlRun();}catch(e){}},3000);
+ if(!ttlTimer)ttlTimer=setInterval(()=>{try{if(typeof document==='undefined'||document.visibilityState!=='hidden')trackTtlRun();}catch(e){}},TRACK_TTL_PERIOD_MS);
+}
+function trackTtlStop(){if(ttlTimer){try{clearInterval(ttlTimer);}catch(e){}ttlTimer=null;}}
+try{window.fmtRollbackToLegacy=fmtRollbackToLegacy;}catch(e){}
+try{window.taxiStateV145=function(){return {FMT:{orders:FMT.orders,drivers:FMT.drivers},migBusy:migBusy,rbBusy:rbBusy,migLastErr:migLastErr,lastRbErr:lastRbErr,ttlLast:ttlLast};};}catch(e){}
+
+/* ==== v147: дорожный редактор и тариф по покрытию (road*) ==== */
+const ROAD_DIRT_SHARE_MIN=0.15;
+const ROAD_SNAP_MAX_M=300;
+const ROAD_VERTEX_MERGE_M=30;
+const ROAD_DEFAULT_TARIFF={base:200,dirtAdd:50};
+const ROAD_COLOR_ASF='#4a90d9';
+const ROAD_COLOR_DIRT='#d98a4a';
+const ROAD_WEIGHT_ASF=5;
+const ROAD_WEIGHT_DIRT=7;
+const ROAD_OPACITY_ASF=0.55;
+const ROAD_OPACITY_DIRT=0.65;
+const ROAD_TARIFF_MAX=100000;
+let roadCache=null;
+let roadEditMode=false,roadNewType='asf',roadDraft=[],roadSel=-1;
+let roadEdAttached=false,roadEdLayer=null,roadEdDraftLayer=null,roadEdHandleLayer=null;
+let roadNewManual=false,roadNewAutoVal='';
+let roadEditManual=false;
+
+/* ---- тариф и деньги (только чтение/запись geo.tariff; формулы волны 3Б не трогаем) ---- */
+function roadRoundMoney(v){const n=Number(v);if(!isFinite(n))return 0;return Math.round(n*100)/100;}
+function roadPriceStr(v){return String(roadRoundMoney(v));}
+function roadValidMoneyVal(v){
+ if(v===null||v===undefined||v==='')return null;
+ const n=Number(typeof v==='string'?v.trim().replace(',','.'):v);
+ if(!isFinite(n)||n<0||n>ROAD_TARIFF_MAX)return null;
+ return roadRoundMoney(n);
+}
+function roadParseTariffInput(raw){
+ const s=String(raw==null?'':raw).trim().replace(',','.');
+ if(!/^\d+([.]\d{1,2})?$/.test(s))return null;
+ const n=Number(s);
+ if(!isFinite(n)||n<0||n>ROAD_TARIFF_MAX)return null;
+ return roadRoundMoney(n);
+}
+function roadTariff(){
+ const g=(S&&S.geo&&typeof S.geo.tariff==='object'&&!Array.isArray(S.geo.tariff))?S.geo.tariff:null;
+ const b=roadValidMoneyVal(g?g.base:null);
+ const a=roadValidMoneyVal(g?g.dirtAdd:null);
+ return {base:(b==null?ROAD_DEFAULT_TARIFF.base:b),dirtAdd:(a==null?ROAD_DEFAULT_TARIFF.dirtAdd:a)};
+}
+function roadPriceByShare(share,tariff){
+ const t=tariff||roadTariff();
+ const s=Number(share)||0;
+ const p=(s>ROAD_DIRT_SHARE_MIN)?(t.base+t.dirtAdd):t.base;
+ return roadRoundMoney(p);
+}
+
+/* ---- чтение/запись roads: только обёртка {v:1,list:[...]}; чтение терпимо к массиву ---- */
+function roadCoordNum(v){
+ if(v===null||v===undefined||v==='')return null;
+ const n=Number(v);
+ if(!isFinite(n))return null;
+ return n;
+}
+function roadNormPts(pts){
+ const out=[];
+ if(!Array.isArray(pts))return out;
+ pts.forEach(p=>{
+  if(!Array.isArray(p)||p.length<2)return;
+  const lat=roadCoordNum(p[0]),lon=roadCoordNum(p[1]);
+  if(lat==null||lon==null||lat<-90||lat>90||lon<-180||lon>180)return;
+  out.push([lat,lon]);
+ });
+ return out;
+}
+function roadNormSegments(raw){
+ let arr=null;
+ if(Array.isArray(raw))arr=raw;
+ else if(raw&&typeof raw==='object'&&Array.isArray(raw.list))arr=raw.list;
+ if(!Array.isArray(arr))return [];
+ const out=[];
+ arr.forEach(seg=>{
+  if(!seg||typeof seg!=='object'||Array.isArray(seg))return;
+  if(seg.type!=='asf'&&seg.type!=='dirt')return;
+  const pts=roadNormPts(seg.pts);
+  if(pts.length<2)return;
+  out.push({pts:pts,type:seg.type,n:(typeof seg.n==='string'?seg.n:'')});
+ });
+ return out;
+}
+function roadRawSegmentsList(){
+ const r=(S&&S.geo)?S.geo.roads:null;
+ if(Array.isArray(r))return r;
+ if(r&&typeof r==='object'&&Array.isArray(r.list))return r.list;
+ return null;
+}
+function roadRawList(create){
+ if(!S)return null;
+ const geo=S.geo;
+ let r=geo&&geo.roads;
+ if(Array.isArray(r)){
+  if(!create)return r;
+  S.geo=geo||{};
+  S.geo.roads={v:1,list:r};
+  return r;
+ }
+ if(r&&typeof r==='object'){
+  if(Array.isArray(r.list)){if(create&&r.v==null)r.v=1;return r.list;}
+  if(create){r.list=[];if(r.v==null)r.v=1;return r.list;}
+  return null;
+ }
+ if(!create)return null;
+ S.geo=geo||{};
+ S.geo.roads={v:1,list:[]};
+ return S.geo.roads.list;
+}
+function roadValidEntries(listArg){
+ const raw=listArg||roadRawSegmentsList();
+ const out=[];
+ if(!Array.isArray(raw))return out;
+ raw.forEach((seg,i)=>{
+  if(!seg||typeof seg!=='object'||Array.isArray(seg))return;
+  if(seg.type!=='asf'&&seg.type!=='dirt')return;
+  const pts=roadNormPts(seg.pts);
+  if(pts.length<2)return;
+  out.push({i:i,seg:seg,pts:pts,type:seg.type,n:(typeof seg.n==='string'?seg.n:'')});
+ });
+ return out;
+}
+function roadInvalidateCache(){roadCache=null;}
+function roadEnsureCache(){
+ const raw=(S&&S.geo)?S.geo.roads:null;
+ if(!roadCache||roadCache.roadsRef!==raw){
+  roadCache={roadsRef:raw,segments:roadNormSegments(raw),graph:null};
+ }
+ if(!roadCache.graph)roadCache.graph=roadBuildGraph(roadCache.segments);
+ return roadCache;
+}
+function roadGetSegments(){return roadEnsureCache().segments;}
+
+/* ---- граф дорог: вершины <30 м = перекрёсток, рёбра = км, Дейкстра ---- */
+function roadHaversineM(a,b){
+ const R=6371000,r=Math.PI/180;
+ const dLat=(b[0]-a[0])*r,dLon=(b[1]-a[1])*r;
+ const h=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLon/2)*Math.sin(dLon/2);
+ return 2*R*Math.asin(Math.min(1,Math.sqrt(Math.max(0,h))));
+}
+function roadBuildGraph(segments){
+ segments=segments||[];
+ const nodes=[],adj=[],grid={},cell=0.0003;
+ const nodeFor=p=>{
+  const ci=Math.floor(p[0]/cell),cj=Math.floor(p[1]/cell);
+  for(let di=-1;di<=1;di++)for(let dj=-1;dj<=1;dj++){
+   const arr=grid[(ci+di)+'_'+(cj+dj)];
+   if(!arr)continue;
+   for(let z=0;z<arr.length;z++){const ni=arr[z];if(roadHaversineM(p,nodes[ni])<ROAD_VERTEX_MERGE_M)return ni;}
+  }
+  const idx=nodes.length;nodes.push([p[0],p[1]]);adj.push([]);
+  const key=ci+'_'+cj;(grid[key]=grid[key]||[]).push(idx);
+  return idx;
+ };
+ segments.forEach(seg=>{
+  const pts=seg.pts||[];
+  let prev=null;
+  for(let i=0;i<pts.length;i++){
+   const p=pts[i],n=nodeFor(p);
+   if(prev!=null&&prev.node!==n){
+    const km=roadHaversineM(prev.pt,p)/1000;
+    if(km>0){
+     const dirt=(seg.type==='dirt');
+     adj[prev.node].push({to:n,km:km,dirt:dirt});
+     adj[n].push({to:prev.node,km:km,dirt:dirt});
+    }
+   }
+   prev={node:n,pt:p};
+  }
+ });
+ return {nodes:nodes,adj:adj};
+}
+function roadNearestNode(graph,pt){
+ if(!graph||!Array.isArray(graph.nodes)||!graph.nodes.length||!pt)return null;
+ let best=-1,bestD=Infinity;
+ for(let i=0;i<graph.nodes.length;i++){
+  const d=roadHaversineM(pt,graph.nodes[i]);
+  if(d<bestD){bestD=d;best=i;}
+ }
+ if(best<0||bestD>ROAD_SNAP_MAX_M)return null;
+ return best;
+}
+function roadDijkstra(graph,start,end){
+ if(!graph||!Array.isArray(graph.nodes)||start==null||end==null)return null;
+ const n=graph.nodes.length;
+ if(start<0||end<0||start>=n||end>=n)return null;
+ if(start===end)return {km:0,dirtKm:0};
+ const dist=new Array(n).fill(Infinity),dirt=new Array(n).fill(Infinity),done=new Array(n).fill(false);
+ const EPS=1e-12;
+ const less=(a,b)=>(a.km<b.km-EPS)||(Math.abs(a.km-b.km)<=EPS&&(a.dirt<b.dirt-EPS||(Math.abs(a.dirt-b.dirt)<=EPS&&a.node<b.node)));
+ const heap=[];
+ const push=it=>{
+  heap.push(it);let i=heap.length-1;
+  while(i>0){const p=(i-1)>>1;if(!less(heap[i],heap[p]))break;const t=heap[i];heap[i]=heap[p];heap[p]=t;i=p;}
+ };
+ const pop=()=>{
+  if(!heap.length)return null;
+  const top=heap[0],last=heap.pop();
+  if(heap.length){
+   heap[0]=last;let i=0;
+   for(;;){
+    const l=2*i+1,r=l+1;let m=i;
+    if(l<heap.length&&less(heap[l],heap[m]))m=l;
+    if(r<heap.length&&less(heap[r],heap[m]))m=r;
+    if(m===i)break;
+    const t=heap[i];heap[i]=heap[m];heap[m]=t;i=m;
+   }
+  }
+  return top;
+ };
+ dist[start]=0;dirt[start]=0;push({node:start,km:0,dirt:0});
+ while(heap.length){
+  const cur=pop(),u=cur.node;
+  if(done[u])continue;
+  done[u]=true;
+  if(u===end)return {km:dist[u],dirtKm:dirt[u]};
+  const edges=graph.adj[u]||[];
+  for(let i=0;i<edges.length;i++){
+   const e=edges[i],v=e.to;
+   if(done[v])continue;
+   const nk=cur.km+e.km,nd=cur.dirt+(e.dirt?e.km:0);
+   if(nk<dist[v]-EPS||(Math.abs(nk-dist[v])<=EPS&&nd<dirt[v]-EPS)){
+    dist[v]=nk;dirt[v]=nd;push({node:v,km:nk,dirt:nd});
+   }
+  }
+ }
+ return isFinite(dist[end])?{km:dist[end],dirtKm:dirt[end]}:null;
+}
+function roadResolvePoint(name){
+ try{
+  if(typeof findPt!=='function'||!GEOX)return null;
+  const k=findPt(name);if(!k)return null;
+  const c=GEOX[k];if(!Array.isArray(c)||c.length<2)return null;
+  const lat=roadCoordNum(c[0]),lon=roadCoordNum(c[1]);
+  if(lat==null||lon==null||lat<-90||lat>90||lon<-180||lon>180)return null;
+  return [lat,lon];
+ }catch(e){return null;}
+}
+function roadCalcRoute(fromName,toName){
+ try{
+  const p1=roadResolvePoint(fromName),p2=roadResolvePoint(toName);
+  if(!p1||!p2)return {ok:false,reason:'no_coords'};
+  const cache=roadEnsureCache();
+  if(!cache.segments.length||!cache.graph||!cache.graph.nodes.length)return {ok:false,reason:'no_graph'};
+  const s=roadNearestNode(cache.graph,p1),t=roadNearestNode(cache.graph,p2);
+  if(s==null||t==null)return {ok:false,reason:'outside_network'};
+  const res=roadDijkstra(cache.graph,s,t);
+  if(!res)return {ok:false,reason:'no_path'};
+  const share=res.km>0?(res.dirtKm/res.km):0;
+  const tariff=roadTariff();
+  const price=roadPriceByShare(share,tariff);
+  return {ok:true,price:roadPriceStr(price),priceNum:price,share:share,km:res.km,dirtKm:res.dirtKm,base:tariff.base,dirtAdd:tariff.dirtAdd};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+
+/* ---- автоцена в формах (обработчики создания/правки не меняем; только поля/подсказки) ---- */
+function roadHintNew(msg){
+ try{const h=$('priceHint');if(!h)return;h.textContent=msg||'';h.style.color='';}catch(e){}
+}
+function roadEditHint(msg){
+ try{const h=$('ePriceHint');if(!h)return;h.textContent=msg||'';h.style.color='';}catch(e){}
+}
+function roadAutoPriceNew(){
+ try{
+  const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
+  if(!f||!t||!p)return {ok:false,reason:'no_form'};
+  const from=String(f.value||'').trim(),to=String(t.value||'').trim(),cur=String(p.value||'').trim();
+  if(!from&&!to&&!cur){roadNewManual=false;roadNewAutoVal='';}
+  if(!from||!to)return {ok:false,reason:'empty'};
+  const res=roadCalcRoute(from,to);
+  if(res.ok){
+   if(!roadNewManual){p.value=res.price;roadNewAutoVal=res.price;}
+   return res;
+  }
+  if(!roadNewManual){
+   if(!cur||cur===roadNewAutoVal)p.value='';
+   roadNewAutoVal='';
+  }
+  roadHintNew('маршрут по дорогам не определён, укажите цену вручную');
+  return res;
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadAutoPriceEdit(reset){
+ try{
+  if(reset){roadEditManual=false;roadEditHint('');}
+  const f=$('eFrom'),t=$('eTo'),p=$('ePrice');
+  if(!f||!t||!p)return {ok:false,reason:'no_form'};
+  const from=String(f.value||'').trim(),to=String(t.value||'').trim();
+  if(!from||!to){roadEditHint('');return {ok:false,reason:'empty'};}
+  const res=roadCalcRoute(from,to);
+  const cur=String(p.value||'').trim();
+  if(res.ok){
+   if(cur===''&&!roadEditManual){p.value=res.price;roadEditHint('');}
+   else roadEditHint('По текущему тарифу: '+res.price+' ₽');
+   return res;
+  }
+  roadEditHint('маршрут по дорогам не определён, укажите цену вручную');
+  return res;
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadMarkNewManual(){roadNewManual=true;}
+function roadMarkEditManual(){roadEditManual=true;roadEditHint('');}
+function roadResetNewForm(){roadNewManual=false;roadNewAutoVal='';}
+function roadResetNewFormIfEmpty(){
+ try{
+  const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
+  if(!f||!t||!p)return;
+  if(String(f.value||'').trim()===''&&String(t.value||'').trim()===''&&String(p.value||'').trim()==='')roadResetNewForm();
+ }catch(e){}
+}
+function roadRefreshOpenForms(){
+ try{
+  const ef=$('editForm');
+  if(ef&&ef.classList&&!ef.classList.contains('hidden')){roadAutoPriceEdit(false);return;}
+  const nf=$('newOrderForm');
+  if(nf&&nf.classList&&!nf.classList.contains('hidden'))roadAutoPriceNew();
+ }catch(e){}
+}
+
+/* ---- карточка «Тариф» (только chief) ---- */
+function roadRenderTariffBox(){
+ const el=$('roadTariffBox');if(!el)return;
+ if(!(role==='disp'&&typeof isChief==='function'&&isChief())){el.classList.add('hidden');el.innerHTML='';return;}
+ el.classList.remove('hidden');
+ try{if(typeof document!=='undefined'&&document.activeElement&&el.contains&&el.contains(document.activeElement))return;}catch(e){}
+ const t=roadTariff();
+ el.innerHTML='<div class="h2">🛣 Тариф по покрытию дорог</div>'
+  +'<div style="color:#8b93a7;font-size:12px;margin-bottom:6px">Итоговая цена заказа: асфальт — база; если доля грунта больше '+ROAD_DIRT_SHARE_MIN+' — база + надбавка.</div>'
+  +'<div style="color:#8b93a7;font-size:12px;margin:4px 0 2px">База (асфальт), ₽</div><input id="roadTariffBase" inputmode="decimal" value="'+esc(roadPriceStr(t.base))+'" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff">'
+  +'<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Надбавка за грунт, ₽</div><input id="roadTariffDirtAdd" inputmode="decimal" value="'+esc(roadPriceStr(t.dirtAdd))+'" style="width:100%;padding:10px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff">'
+  +'<div class="btnrow"><button class="btn sm" id="roadTariffSave" onclick="roadSaveTariff()">💾 Сохранить тариф</button></div><div id="roadTariffMsg" style="color:#8b93a7;font-size:12px;margin-top:4px"></div>';
+}
+function roadSaveTariff(baseRaw,addRaw){
+ try{
+  const bRaw=(baseRaw!=null)?String(baseRaw):(($('roadTariffBase')||{}).value||'');
+  const aRaw=(addRaw!=null)?String(addRaw):(($('roadTariffDirtAdd')||{}).value||'');
+  const b=roadParseTariffInput(bRaw),a=roadParseTariffInput(aRaw);
+  if(b==null||a==null){try{alert('Тариф — число от 0 до 100000 (можно до 2 знаков после запятой)');}catch(e){}return {ok:false,reason:'bad_tariff'};}
+  if(!S)return {ok:false,reason:'no_state'};
+  S.geo=S.geo||{};
+  S.geo.tariff={base:b,dirtAdd:a};
+  saveGeoOnly();
+  roadRefreshOpenForms();
+  try{
+   const bi=$('roadTariffBase'),ai=$('roadTariffDirtAdd'),msg=$('roadTariffMsg');
+   if(bi&&baseRaw==null)bi.value=roadPriceStr(b);
+   if(ai&&addRaw==null)ai.value=roadPriceStr(a);
+   if(msg)msg.textContent='Сохранено: асфальт '+roadPriceStr(b)+' ₽, с грунтом '+roadPriceStr(roadRoundMoney(b+a))+' ₽';
+  }catch(e){}
+  return {ok:true,base:b,dirtAdd:a,priceAsf:b,priceDirt:roadRoundMoney(b+a)};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+
+/* ---- отрисовка дорог на всех картах ---- */
+function roadStyle(type,selected){
+ const dirt=(type==='dirt');
+ return {
+  color:(dirt?ROAD_COLOR_DIRT:ROAD_COLOR_ASF),
+  weight:(dirt?ROAD_WEIGHT_DIRT:ROAD_WEIGHT_ASF)+(selected?3:0),
+  opacity:(dirt?ROAD_OPACITY_DIRT:ROAD_OPACITY_ASF),
+  lineCap:'round',lineJoin:'round'
+ };
+}
+function roadLayerSync(m){
+ if(!m||typeof L==='undefined'||!L.layerGroup)return;
+ try{
+  if(!m.__roadLayer)m.__roadLayer=L.layerGroup().addTo(m);
+  const g=m.__roadLayer;
+  if(g&&typeof g.clearLayers==='function')g.clearLayers();
+  const entries=roadValidEntries();
+  entries.forEach(ent=>{
+   try{
+    const opts=Object.assign({interactive:false},roadStyle(ent.type,false));
+    const pl=L.polyline(ent.pts,opts);
+    pl.addTo(g);
+   }catch(e){}
+  });
+ }catch(e){}
+}
+function roadSyncAll(){
+ try{Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(m)roadLayerSync(m);});}catch(e){}
+ try{if(edMap)roadEdRender();}catch(e){}
+}
+
+/* ---- редактор дорог (в существующем edMap, только chief) ---- */
+function roadSetMsg(t){try{const el=$('roadMsg');if(el)el.textContent=String(t==null?'':t);}catch(e){}}
+function roadUiSync(){
+ try{
+  const mb=$('roadModeBtn');if(mb)mb.textContent=(roadEditMode?'🛣 Режим: дороги':'🛣 Режим: точки');
+  const ab=$('roadTypeAsf'),db=$('roadTypeDirt');
+  if(ab&&ab.classList){if(roadNewType==='asf')ab.classList.remove('gray');else ab.classList.add('gray');}
+  if(db&&db.classList){if(roadNewType==='dirt')db.classList.remove('gray');else db.classList.add('gray');}
+ }catch(e){}
+}
+function roadEdAttach(){
+ if(!edMap||roadEdAttached||typeof L==='undefined'||!L.layerGroup)return;
+ roadEdAttached=true;
+ try{
+  roadEdLayer=L.layerGroup().addTo(edMap);
+  roadEdDraftLayer=L.layerGroup().addTo(edMap);
+  roadEdHandleLayer=L.layerGroup().addTo(edMap);
+  edMap.on('click',e=>{try{roadOnMapClick(e);}catch(err){}});
+  edMap.on('dblclick',e=>{try{roadOnDblClick(e);}catch(err){}});
+  roadEdRender();
+  roadUiSync();
+ }catch(e){}
+}
+function roadEdRender(){
+ if(!edMap||!roadEdLayer||typeof L==='undefined')return;
+ try{
+  if(roadEdLayer.clearLayers)roadEdLayer.clearLayers();
+  if(roadEdDraftLayer&&roadEdDraftLayer.clearLayers)roadEdDraftLayer.clearLayers();
+  if(roadEdHandleLayer&&roadEdHandleLayer.clearLayers)roadEdHandleLayer.clearLayers();
+  const entries=roadValidEntries();
+  entries.forEach(ent=>{
+   try{
+    const selected=(roadEditMode&&roadSel===ent.i);
+    const opts=roadStyle(ent.type,selected);
+    if(!roadEditMode)opts.interactive=false;
+    const pl=L.polyline(ent.pts,opts);
+    if(roadEditMode&&pl.on){
+     pl.on('click',ev=>{
+      try{if(ev&&L.DomEvent&&L.DomEvent.stopPropagation)L.DomEvent.stopPropagation(ev);}catch(e){}
+      roadSel=ent.i;roadEdRender();roadUiSync();
+      roadSetMsg('Выбран сегмент #'+(ent.i+1)+': '+(ent.type==='dirt'?'грунтовка':'асфальт')+(ent.n?' «'+ent.n+'»':''));
+     });
+    }
+    pl.addTo(roadEdLayer);
+   }catch(e){}
+  });
+  if(roadEditMode){
+   const raw=roadRawSegmentsList();
+   if(roadSel>=0&&Array.isArray(raw)&&raw[roadSel]){
+    const seg=raw[roadSel],pts=roadNormPts(seg.pts);
+    if((seg.type==='asf'||seg.type==='dirt')&&pts.length>=2){
+     pts.forEach((pt,pi)=>{
+      try{
+       const mk=L.marker(pt,{draggable:true});
+       mk.on('dragend',()=>{try{const ll=mk.getLatLng();roadDragVertex(roadSel,pi,ll.lat,ll.lng);}catch(e){}});
+       if(mk.on)mk.on('click',()=>{});
+       mk.addTo(roadEdHandleLayer);
+      }catch(e){}
+     });
+    }
+   }
+   if(roadDraft.length){
+    try{
+     if(roadDraft.length>=2){
+      const opts=Object.assign({dashArray:'6 6',interactive:false},roadStyle(roadNewType,false));
+      L.polyline(roadDraft,opts).addTo(roadEdDraftLayer);
+     }
+     roadDraft.forEach(pt=>{try{L.marker(pt,{draggable:false,interactive:false}).addTo(roadEdDraftLayer);}catch(e){}});
+    }catch(e){}
+   }
+  }
+ }catch(e){}
+}
+function roadOnMapClick(e){
+ if(!roadEditMode||edAddMode||!e||!e.latlng)return;
+ if(typeof isChief==='function'&&!isChief())return;
+ try{
+  const p=[+Number(e.latlng.lat).toFixed(6),+Number(e.latlng.lng).toFixed(6)];
+  if(!isFinite(p[0])||!isFinite(p[1]))return;
+  if(roadDraft.length){
+   const last=roadDraft[roadDraft.length-1];
+   if(Math.abs(last[0]-p[0])<0.00001&&Math.abs(last[1]-p[1])<0.00001)return;
+  }
+  roadDraft.push(p);
+  roadEdRender();
+  roadSetMsg('Точек в сегменте: '+roadDraft.length+'. Кликайте ещё или «Завершить сегмент» (двойной клик).');
+ }catch(err){}
+}
+function roadOnDblClick(e){
+ if(!roadEditMode)return;
+ try{if(e&&e.originalEvent&&typeof L!=='undefined'&&L.DomEvent&&L.DomEvent.preventDefault)L.DomEvent.preventDefault(e.originalEvent);}catch(err){}
+ roadFinishSegment();
+}
+function roadToggleMode(){
+ if(typeof isChief==='function'&&!isChief())return;
+ roadEditMode=!roadEditMode;
+ roadDraft=[];roadSel=-1;
+ try{
+  if(roadEditMode){
+   edAddMode=false;
+   if(edLayer&&edLayer.clearLayers)edLayer.clearLayers();
+   if(edMap&&edMap.doubleClickZoom&&edMap.doubleClickZoom.disable)edMap.doubleClickZoom.disable();
+  }else{
+   if(edMap&&edMap.doubleClickZoom&&edMap.doubleClickZoom.enable)edMap.doubleClickZoom.enable();
+   if(typeof renderEdPts==='function')renderEdPts();
+  }
+ }catch(e){}
+ roadUiSync();roadEdRender();
+ roadSetMsg(roadEditMode?'Режим «Дороги»: выберите тип (Асфальт/Грунтовка) и кликайте вершины.':'Режим «Точки».');
+}
+function roadSetNewType(t){
+ if(t!=='asf'&&t!=='dirt')return;
+ roadNewType=t;roadUiSync();roadEdRender();
+}
+function roadPushSegment(pts,type,n){
+ try{
+  if(type!=='asf'&&type!=='dirt')return {ok:false,reason:'bad_type'};
+  const norm=roadNormPts(pts);
+  if(norm.length<2)return {ok:false,reason:'bad_pts'};
+  const list=roadRawList(true);
+  if(!list)return {ok:false,reason:'no_state'};
+  const seg={pts:norm,type:type};
+  if(n&&String(n).trim())seg.n=String(n).trim();
+  list.push(seg);
+  return {ok:true,index:list.length-1,seg:seg};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadAddSegment(pts,type,n){
+ if(typeof isChief==='function'&&!isChief())return {ok:false,reason:'not-chief'};
+ const r=roadPushSegment(pts,type,n);
+ if(!r.ok){roadSetMsg('Сегмент не добавлен: '+r.reason);return r;}
+ roadSel=r.index;roadAfterEdit('Сегмент добавлен');
+ return r;
+}
+function roadFinishSegment(){
+ if(typeof isChief==='function'&&!isChief())return {ok:false,reason:'not-chief'};
+ if(roadDraft.length<2){roadSetMsg('Нужно минимум 2 точки для сегмента');return {ok:false,reason:'bad_pts'};}
+ const r=roadPushSegment(roadDraft,roadNewType,'');
+ if(!r.ok){roadSetMsg('Сегмент не добавлен: '+r.reason);return r;}
+ roadDraft=[];roadSel=r.index;roadAfterEdit('Сегмент добавлен');
+ return r;
+}
+function roadCancelDraft(){
+ roadDraft=[];roadEdRender();roadSetMsg('Черновик очищен');
+}
+function roadDragVertex(segIdx,ptIdx,lat,lng){
+ try{
+  const list=roadRawList(false);
+  if(!Array.isArray(list)||!list[segIdx])return {ok:false,reason:'no_seg'};
+  const seg=list[segIdx];
+  if(!seg||typeof seg!=='object'||(seg.type!=='asf'&&seg.type!=='dirt'))return {ok:false,reason:'bad_seg'};
+  const pts=roadNormPts(seg.pts);
+  if(ptIdx<0||ptIdx>=pts.length)return {ok:false,reason:'no_pt'};
+  const la=roadCoordNum(lat),lo=roadCoordNum(lng);
+  if(la==null||lo==null||la<-90||la>90||lo<-180||lo>180)return {ok:false,reason:'bad_coords'};
+  pts[ptIdx]=[+la.toFixed(6),+lo.toFixed(6)];
+  seg.pts=pts;
+  roadAfterEdit('Вершина перемещена');
+  return {ok:true};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadDeleteSegment(segIdx){
+ try{
+  const list=roadRawList(false);
+  if(!Array.isArray(list)||segIdx<0||segIdx>=list.length||!list[segIdx])return {ok:false,reason:'no_seg'};
+  list.splice(segIdx,1);
+  roadSel=-1;
+  roadAfterEdit('Сегмент удалён');
+  return {ok:true};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadSetSegmentType(segIdx,type){
+ try{
+  if(type!=='asf'&&type!=='dirt')return {ok:false,reason:'bad_type'};
+  const list=roadRawList(false);
+  if(!Array.isArray(list)||!list[segIdx])return {ok:false,reason:'no_seg'};
+  const seg=list[segIdx];
+  if(!seg||typeof seg!=='object'||(seg.type!=='asf'&&seg.type!=='dirt'))return {ok:false,reason:'bad_seg'};
+  seg.type=type;
+  roadAfterEdit('Тип сегмента изменён: '+(type==='dirt'?'грунтовка':'асфальт'));
+  return {ok:true};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadChangeSelType(type){
+ if(!roadEditMode||roadSel<0){roadSetMsg('Сначала выберите сегмент на карте');return {ok:false,reason:'no_sel'};}
+ return roadSetSegmentType(roadSel,type);
+}
+function roadDeleteSelected(){
+ if(!roadEditMode||roadSel<0){roadSetMsg('Сначала выберите сегмент на карте');return {ok:false,reason:'no_sel'};}
+ let ok=true;
+ try{if(typeof confirm==='function')ok=confirm('Удалить выбранный сегмент дороги?');}catch(e){}
+ if(!ok)return {ok:false,reason:'cancel'};
+ return roadDeleteSegment(roadSel);
+}
+function roadAfterEdit(msg){
+ try{if(typeof saveGeoOnly==='function')saveGeoOnly();}catch(e){}
+ roadInvalidateCache();
+ roadSyncAll();
+ roadEdRender();
+ roadUiSync();
+ if(msg)roadSetMsg(msg);
+ roadRefreshOpenForms();
+}
+
+/* ---- импорт JSON ---- */
+function roadGeomKey(pts){
+ const one=p=>(+p[0]).toFixed(6)+','+(+p[1]).toFixed(6);
+ const f=pts.map(one).join(';');
+ const r=pts.slice().reverse().map(one).join(';');
+ return (f<r)?f:r;
+}
+function roadImportJson(text){
+ const out={ok:false,reason:'',added:0,dup:0,conflict:0,invalid:0,error:''};
+ try{
+  let data;
+  try{data=JSON.parse(String(text==null?'':text));}catch(e){out.reason='bad_json';out.error=String((e&&e.message)||e);return out;}
+  let arr=null;
+  if(Array.isArray(data))arr=data;
+  else if(data&&typeof data==='object'){
+   if(Array.isArray(data.roads))arr=data.roads;
+   else if(Array.isArray(data.list))arr=data.list;
+  }
+  if(!arr){out.reason='bad_format';return out;}
+  const existing=roadRawSegmentsList();
+  const geomTypes={},seen={};
+  if(Array.isArray(existing)){
+   existing.forEach(seg=>{
+    if(!seg||typeof seg!=='object'||Array.isArray(seg))return;
+    if(seg.type!=='asf'&&seg.type!=='dirt')return;
+    const pts=roadNormPts(seg.pts);
+    if(pts.length<2)return;
+    const gk=roadGeomKey(pts);
+    if(!geomTypes[gk])geomTypes[gk]={};
+    geomTypes[gk][seg.type]=1;
+    seen[seg.type+'|'+gk]=1;
+   });
+  }
+  const batch=[];
+  arr.forEach(item=>{
+   if(!item||typeof item!=='object'||Array.isArray(item)){out.invalid++;return;}
+   if(item.type!=='asf'&&item.type!=='dirt'){out.invalid++;return;}
+   const pts=roadNormPts(item.pts);
+   if(pts.length<2||pts.length!==(Array.isArray(item.pts)?item.pts.length:0)){out.invalid++;return;}
+   const rounded=pts.map(p=>[+p[0].toFixed(6),+p[1].toFixed(6)]);
+   const gk=roadGeomKey(rounded),k=item.type+'|'+gk;
+   if(seen[k]){out.dup++;return;}
+   const types=geomTypes[gk]||{};
+   if(Object.keys(types).some(t=>t!==item.type)){out.conflict++;return;}
+   seen[k]=1;
+   if(!geomTypes[gk])geomTypes[gk]={};
+   geomTypes[gk][item.type]=1;
+   const s={pts:rounded,type:item.type};
+   if(typeof item.n==='string'&&item.n.trim())s.n=item.n.trim();
+   batch.push(s);
+  });
+  if(batch.length){
+   const list=roadRawList(true);
+   if(!list){out.reason='no_state';return out;}
+   batch.forEach(s=>list.push(s));
+   out.added=batch.length;
+   roadAfterEdit('');
+  }
+  out.ok=true;
+  return out;
+ }catch(e){out.ok=false;out.reason='error';out.error=String((e&&e.message)||e);return out;}
+}
+function roadImportPrompt(){
+ if(typeof isChief==='function'&&!isChief())return;
+ if(typeof showOvl!=='function')return;
+ showOvl('<div class="h2">📥 Импорт дорог (JSON)</div>'
+  +'<div style="color:#8b93a7;font-size:12px;margin-bottom:6px">Формат: массив <code>[{"pts":[[lat,lon],...],"type":"asf"|"dirt","n":"..."}]</code> (можно <code>{"roads":[...]}</code> или <code>{"list":[...]}</code>). Дубли по типу и геометрии пропускаются.</div>'
+  +'<textarea id="roadImportTxt" style="width:100%;height:160px;box-sizing:border-box;padding:8px;border-radius:10px;border:1px solid #2c3859;background:#12182b;color:#fff;font-family:monospace;font-size:12px" placeholder="[[...]]"></textarea>'
+  +'<div id="roadImportRes" style="font-size:13px;margin-top:6px;color:#ffd54a"></div>'
+  +'<div class="btnrow"><button class="btn" onclick="roadImportDo()">Импортировать</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
+}
+function roadImportDo(){
+ try{
+  const ta=$('roadImportTxt');
+  const res=roadImportJson(ta?ta.value:'');
+  const txt=res.ok?('Добавлено: '+res.added+', дублей: '+res.dup+', конфликтов типа: '+res.conflict+', ошибок: '+res.invalid):('Ошибка импорта: '+(res.reason||'ошибка')+(res.error?' — '+res.error:''));
+  const el=$('roadImportRes');if(el)el.textContent=txt;
+  roadSetMsg(txt);
+  return res;
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function roadFsBar(bar){
+ try{
+  if(!bar)return;
+  bar.innerHTML+='<button class="btn sm" onclick="roadToggleMode()">🛣 Дороги</button><button class="btn sm" onclick="roadSetNewType(\'asf\')">Асфальт</button><button class="btn sm" onclick="roadSetNewType(\'dirt\')">Грунтовка</button><button class="btn sm" onclick="roadFinishSegment()">✅ Завершить</button><button class="btn sm gray" onclick="roadImportPrompt()">📥 Импорт</button>';
+ }catch(e){}
 }
 </script>
 <script>if('serviceWorker' in navigator){navigator.serviceWorker.register('./sw.js').catch(function(){});}</script>
