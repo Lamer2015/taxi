@@ -68,6 +68,8 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 .docok{color:#7ee08a;font-size:13px;margin:4px 0}
 #notifBar{background:#14304d;border:1px solid #2f7de1;color:#dbe9ff;border-radius:12px;padding:10px 12px;margin:0 0 10px;font-size:14px;line-height:1.4;cursor:pointer}
 #notifBar b{color:#fff}
+.leaflet-tooltip.zoneTip{background:rgba(18,24,43,.88);border:1px solid #b06cff;color:#fff;box-shadow:none;font-weight:700;padding:2px 6px}
+.leaflet-tooltip.zoneTip:before{display:none}
 </style>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -202,25 +204,27 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
  <div id="setSubMap" class="hidden" style="position:relative">
  <button id="btnMapDone" class="btn sm green" onclick="toggleMapEditMode()" style="position:absolute;top:10px;right:10px;z-index:1000">✅ Готово</button>
- <div class="h2" style="font-size:14px;margin:6px 0 4px">🗺 Редактор точек карты</div>
+ <div class="h2" style="font-size:14px;margin:6px 0 4px">🗺 Редактор карты: точки и зоны</div>
  <div style="color:#8b93a7;font-size:12px;margin:2px 0 6px">Кликни ➕, затем тапни по карте</div>
  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
  </div>
- <div id="roadToolbar" style="border:1px solid #2c3859;border-radius:12px;padding:8px;margin-bottom:6px">
+ <div id="zoneToolbar" style="border:1px solid #2c3859;border-radius:12px;padding:8px;margin-bottom:6px">
   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
-   <button class="btn sm" id="roadModeBtn" onclick="roadToggleMode()">🛣 Режим: точки</button>
-   <button class="btn sm" id="roadTypeAsf" onclick="roadSetNewType('asf')">Асфальт</button>
-   <button class="btn sm gray" id="roadTypeDirt" onclick="roadSetNewType('dirt')">Грунтовка</button>
-   <button class="btn sm green" onclick="roadFinishSegment()">✅ Завершить сегмент</button>
-   <button class="btn sm gray" onclick="roadCancelDraft()">✖ Черновик</button>
-   <button class="btn sm red" onclick="roadDeleteSelected()">🗑 Удалить сегмент</button>
-   <button class="btn sm gray" onclick="roadChangeSelType('asf')">→ Асфальт (выбр.)</button>
-   <button class="btn sm gray" onclick="roadChangeSelType('dirt')">→ Грунтовка (выбр.)</button>
-   <button class="btn sm" onclick="roadImportPrompt()">📥 Импорт JSON</button>
+   <button class="btn sm" id="zoneModeBtn" onclick="zoneToggleMode()">🟦 Режим: точки</button>
+   <button class="btn sm hidden" id="zoneNewCircleBtn" onclick="zoneStartCircle()">⭕ Круг</button>
+   <button class="btn sm hidden" id="zoneNewPolyBtn" onclick="zoneStartPoly()">⬠ Полигон</button>
+   <button class="btn sm green hidden" id="zoneDoneBtn" onclick="zoneDone()">✅ Готово</button>
+   <button class="btn sm gray hidden" id="zoneCancelBtn" onclick="zoneCancel()">✖ Отмена</button>
+   <button class="btn sm hidden" id="zoneEditBtn" onclick="zoneCardEdit()">✏️ Редактировать</button>
+   <button class="btn sm gray hidden" id="zoneAddVertBtn" onclick="zoneAddVertex()">➕ Добавить вершину</button>
+   <button class="btn sm gray hidden" id="zoneDelVertBtn" onclick="zoneDeleteVertex()">➖ Удалить вершину</button>
+   <button class="btn sm red hidden" id="zoneDeleteBtn" onclick="zoneDeleteSelected()">🗑 Удалить зону</button>
+   <button class="btn sm" id="btnCovEd" onclick="covToggle()">🛣 Дороги: выкл</button>
   </div>
-  <div id="roadMsg" style="color:#8b93a7;font-size:12px;margin-top:4px">Режим «Дороги»: включите, выберите тип, кликайте вершины; двойной клик или «Завершить сегмент».</div>
+  <div id="zoneMsg" style="color:#8b93a7;font-size:12px;margin-top:4px">Режим «Зоны»: включите «Режим: зоны», затем «Круг» или «Полигон».</div>
+  <div id="zoneCard" class="hidden" style="margin-top:8px;padding-top:8px;border-top:1px solid #2c3859"></div>
  </div>
  <div id="edMap" style="height:64vh;width:100%;max-width:100%;border-radius:14px;overflow:hidden;background:#0d1b33"></div>
  <div id="edMapInfo" style="color:#ffd54a;font-size:13px;padding:8px 2px">Двигай карту, приближай — подписи точек появляются на крупном зуме</div>
@@ -258,7 +262,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  <div id="p-map" class="panel hidden">
- <div style="position:relative"><button id="btnMapEdit" class="btn sm" onclick="toggleMapEditMode()" style="position:absolute;top:10px;right:10px;z-index:1000;display:none">✏️ Редактировать точки</button><button class="btn sm" onclick="geoBtn()" style="position:absolute;top:10px;left:10px;z-index:1000">📍</button><div id="fullMap" style="height:75vh;border-radius:14px;overflow:hidden"></div></div>
+ <div style="position:relative"><button id="btnMapEdit" class="btn sm" onclick="toggleMapEditMode()" style="position:absolute;top:10px;right:10px;z-index:1000;display:none">✏️ Редактор карты</button><button class="btn sm" onclick="geoBtn()" style="position:absolute;top:10px;left:10px;z-index:1000">📍</button><button class="btn sm" id="btnCovDisp" onclick="covToggle()" style="position:absolute;top:10px;left:58px;z-index:1000">🛣 Дороги: выкл</button><div id="fullMap" style="height:75vh;border-radius:14px;overflow:hidden"></div></div>
  <div id="liveBox" style="margin-top:10px"></div>
  <div id="fullMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div>
  </div>
@@ -269,7 +273,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button data-t="drvm">Карта</button>
  </div>
  <div id="p-driver" class="panel hidden">
- <div id="drvMap" class="hidden"><div style="position:relative"><button class="btn sm" onclick="geoBtn()" style="position:absolute;top:10px;left:10px;z-index:1000">📍</button><div id="drvMapBox" style="height:70vh;border-radius:14px;overflow:hidden"></div></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
+ <div id="drvMap" class="hidden"><div style="position:relative"><button class="btn sm" onclick="geoBtn()" style="position:absolute;top:10px;left:10px;z-index:1000">📍</button><button class="btn sm" id="btnCovDrv" onclick="covToggle()" style="position:absolute;top:10px;left:58px;z-index:1000">🛣 Дороги: выкл</button><div id="drvMapBox" style="height:70vh;border-radius:14px;overflow:hidden"></div></div><div id="drvMapInfo" style="color:#8b93a7;font-size:13px;padding:8px 2px">Нажми точку на карте, чтобы увидеть название</div></div>
  <div id="drvInfo"></div>
  <div id="drvOrders"></div>
  <div id="drvSettingsBox" class="hidden"><div class="tabs" id="drvSetTabs" style="margin-bottom:10px">
@@ -287,7 +291,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=147;
+const APP_V=148;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -632,6 +636,7 @@ function detachLive(){
  try{if(typeof dispHeartbeatStop==='function')dispHeartbeatStop();}catch(e){}
  try{if(typeof fmtStop==='function')fmtStop();}catch(e){}
  try{if(typeof trackTtlStop==='function')trackTtlStop();}catch(e){}
+ try{if(typeof detachZonesLive==='function')detachZonesLive();}catch(e){}
  usersSelfRef=null;drvLiveRef=null;
  usersAttached=false;drvAttached=false;geoAttached=false;rootAttached=false;T_TRACK=false;T_LIVE={};
  try{
@@ -748,6 +753,7 @@ function afterLogin(u){
  loadDrv().then(data=>{
  S={drivers:data.drivers,orders:data.orders};norm();
  attachUsers();attachDrvLive();attachGeoLive();
+ try{if(typeof zoneResetState==='function')zoneResetState();}catch(e){}
  enterApp();
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
  return;
@@ -756,7 +762,7 @@ function afterLogin(u){
  data=data||{};
  FMT.orders=_fmtOfRaw(data.orders);FMT.drivers=_fmtOfRaw(data.drivers);
  S={drivers:driversValToArr(data.drivers),orders:ordersValToArr(data.orders),drvRaw:data.drv||{},statsReset:data.statsReset||0,statsResetDay:data.statsResetDay||0,statsResetMon:data.statsResetMon||0};
- if(data.geo)S.geo=data.geo;else if(S.geo===undefined)S.geo={};norm();
+ if(data.geo)S.geo=data.geo;else if(S.geo===undefined)S.geo={};norm();try{if(typeof zoneInitFromRaw==='function')zoneInitFromRaw(data.zones);}catch(e){}
  syncSnapAll();
  const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
  const needMe=!data.drv||S.drivers.some(d=>d&&d.uid&&!(data.drv[String(d.uid)]&&data.drv[String(d.uid)].me));
@@ -765,6 +771,7 @@ function afterLogin(u){
  attachUsers();
  loadGeoOnce();
  attachGeoLive();
+ try{if(typeof attachZonesLive==='function')attachZonesLive();}catch(e){}
  attachTrackLive();
  try{if(typeof dispHeartbeatStart==='function')dispHeartbeatStart();}catch(e){}
  try{if(typeof fmtStart==='function')fmtStart();}catch(e){}
@@ -1319,7 +1326,7 @@ function openEdit(id){
  $('ePrice').value=o.price||'';$('eType').value=o.type||'Поездка';$('eComment').value=o.comment||'';
  const bs=busyIds();$('eDrv').innerHTML='<option value="">— не назначен —</option>'+S.drivers.map(d=>`<option value="${d.id}"${String(d.id)===String(o.drvId)?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
  $('newOrderForm').classList.add('hidden');$('editForm').classList.remove('hidden');
- try{if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(true);}catch(e){}
+ try{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(true);else if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(true);}catch(e){}
 }
 $('eSave').onclick=()=>{
  const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
@@ -1491,6 +1498,7 @@ function applyMapMode(){
  geoApply();
  if(typeof trackLayerSync==='function')trackLayerSync();
  try{if(typeof roadSyncAll==='function')roadSyncAll();}catch(e){}
+ try{if(typeof zoneSyncAll==='function')zoneSyncAll();}catch(e){}
 }
 function toggleMapEditMode(){mapEditMode=!mapEditMode;applyMapMode();}
 /* случайная цифра 0–9 для id заказа (только crypto; без него — 0) */
@@ -2314,7 +2322,7 @@ function routePrice(){
 function updatePriceSuggest(){
  /* автоцена по дорогам (road*) подставляется в roadAutoPriceNew; ручная правка приоритетна */
  const h=$('priceHint');if(h){h.textContent='';h.style.color='';}
- try{if(typeof roadAutoPriceNew==='function')roadAutoPriceNew();}catch(e){}
+ try{if(typeof zoneAutoPriceNew==='function')zoneAutoPriceNew();else if(typeof roadAutoPriceNew==='function')roadAutoPriceNew();}catch(e){}
 }
 function sugRender(boxId,inputId,q){
  const box=$(boxId);if(!box)return;
@@ -2333,12 +2341,12 @@ $('oTo').addEventListener('input',()=>sugRender('sugTo','oTo',$('oTo').value));
 $('oFrom').addEventListener('input',updatePriceSuggest);
 $('oTo').addEventListener('input',updatePriceSuggest);
 try{
- $('oPrice').addEventListener('input',()=>{if(typeof roadMarkNewManual==='function')roadMarkNewManual();});
- $('ePrice').addEventListener('input',()=>{if(typeof roadMarkEditManual==='function')roadMarkEditManual();});
- $('eFrom').addEventListener('input',()=>{if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(false);});
- $('eTo').addEventListener('input',()=>{if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(false);});
- $('o'+'Save').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof roadResetNewFormIfEmpty==='function')roadResetNewFormIfEmpty();}catch(e){}},0);});
- $('oCancel').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof roadResetNewFormIfEmpty==='function')roadResetNewFormIfEmpty();}catch(e){}},0);});
+ $('oPrice').addEventListener('input',()=>{if(typeof zoneMarkNewManual==='function')zoneMarkNewManual();});
+ $('ePrice').addEventListener('input',()=>{if(typeof zoneMarkEditManual==='function')zoneMarkEditManual();});
+ $('eFrom').addEventListener('input',()=>{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
+ $('eTo').addEventListener('input',()=>{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
+ $('o'+'Save').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof zoneResetNewFormIfEmpty==='function')zoneResetNewFormIfEmpty();}catch(e){}},0);});
+ $('oCancel').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof zoneResetNewFormIfEmpty==='function')zoneResetNewFormIfEmpty();}catch(e){}},0);});
 }catch(e){}
 
 /* ---- рендер ---- */
@@ -2868,7 +2876,8 @@ function initTownMap(elId){
  if(townMaps[elId]||!document.getElementById(elId))return;
  const m=L.map(elId,{zoomControl:true}).setView([53.2303,50.0603],13);
  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(m);
- try{if(typeof roadLayerSync==='function')roadLayerSync(m);}catch(e){}
+ try{if(ROAD_TARIFF_ON){if(typeof roadLayerSync==='function')roadLayerSync(m);}else if(typeof covLayerSync==='function')covLayerSync(m);}catch(e){}
+ try{if(typeof zoneLayerSync==='function')zoneLayerSync(m);}catch(e){}
  const gpts=L.layerGroup().addTo(m);
  m.__geoLayer=gpts;
  townMaps[elId]=m;
@@ -2922,7 +2931,9 @@ function initEdMap(){
    return;
   }
  }
- try{if(typeof roadEdAttach==='function')roadEdAttach();}catch(e){}
+ try{if(typeof covLayerSync==='function')covLayerSync(edMap);}catch(e){}
+ try{if(ROAD_TARIFF_ON&&typeof roadEdAttach==='function')roadEdAttach();}catch(e){}
+ try{if(typeof zoneEdAttach==='function')zoneEdAttach();}catch(e){}
  setTimeout(()=>{if(edMap)edMap.invalidateSize();},60);
  setTimeout(()=>{if(edMap)edMap.invalidateSize();},700);
  renderEdPts();
@@ -2956,7 +2967,7 @@ function fsMap(id){
    ?'<button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button><button class="btn sm gray" onclick="checkGeoPts()">🔍 Проверить точки</button><button class="btn sm gray" onclick="restoreBuiltIn()">↩ Вернуть вшитые</button><button class="btn sm" onclick="edMap.invalidateSize()">🔄 Обновить</button>'
    :'<button class="btn sm" onclick="geoBtn()">📍 Моё место</button><button class="btn sm" onclick="fsInvalidate(\''+id+'\')">🔄 Обновить</button>';
   document.body.appendChild(bar);
-  if(id==='edMap'){try{if(typeof roadFsBar==='function')roadFsBar(bar);}catch(e){}}
+  if(id==='edMap'){try{if(ROAD_TARIFF_ON){if(typeof roadFsBar==='function')roadFsBar(bar);}else if(typeof zoneFsBar==='function')zoneFsBar(bar);}catch(e){}}
   if(id==='edMap'){
    const msg=document.createElement('div');
    msg.id='fsMsg';msg.textContent='Работа с точками: нажми на точку — откроется карточка';
@@ -3512,7 +3523,8 @@ function trackTtlStop(){if(ttlTimer){try{clearInterval(ttlTimer);}catch(e){}ttlT
 try{window.fmtRollbackToLegacy=fmtRollbackToLegacy;}catch(e){}
 try{window.taxiStateV145=function(){return {FMT:{orders:FMT.orders,drivers:FMT.drivers},migBusy:migBusy,rbBusy:rbBusy,migLastErr:migLastErr,lastRbErr:lastRbErr,ttlLast:ttlLast};};}catch(e){}
 
-/* ==== v147: дорожный редактор и тариф по покрытию (road*) ==== */
+/* ==== v147: дорожный редактор и тариф по покрытию (road*); v148: выключено флагом ==== */
+const ROAD_TARIFF_ON=false;
 const ROAD_DIRT_SHARE_MIN=0.15;
 const ROAD_SNAP_MAX_M=300;
 const ROAD_VERTEX_MERGE_M=30;
@@ -3772,6 +3784,7 @@ function roadEditHint(msg){
  try{const h=$('ePriceHint');if(!h)return;h.textContent=msg||'';h.style.color='';}catch(e){}
 }
 function roadAutoPriceNew(){
+ if(!ROAD_TARIFF_ON)return {ok:false,reason:'disabled'};
  try{
   const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
   if(!f||!t||!p)return {ok:false,reason:'no_form'};
@@ -3792,6 +3805,7 @@ function roadAutoPriceNew(){
  }catch(e){return {ok:false,reason:'error'};}
 }
 function roadAutoPriceEdit(reset){
+ if(!ROAD_TARIFF_ON)return {ok:false,reason:'disabled'};
  try{
   if(reset){roadEditManual=false;roadEditHint('');}
   const f=$('eFrom'),t=$('eTo'),p=$('ePrice');
@@ -3820,6 +3834,7 @@ function roadResetNewFormIfEmpty(){
  }catch(e){}
 }
 function roadRefreshOpenForms(){
+ if(!ROAD_TARIFF_ON)return;
  try{
   const ef=$('editForm');
   if(ef&&ef.classList&&!ef.classList.contains('hidden')){roadAutoPriceEdit(false);return;}
@@ -3831,7 +3846,7 @@ function roadRefreshOpenForms(){
 /* ---- карточка «Тариф» (только chief) ---- */
 function roadRenderTariffBox(){
  const el=$('roadTariffBox');if(!el)return;
- if(!(role==='disp'&&typeof isChief==='function'&&isChief())){el.classList.add('hidden');el.innerHTML='';return;}
+ if(!ROAD_TARIFF_ON||!(role==='disp'&&typeof isChief==='function'&&isChief())){el.classList.add('hidden');el.innerHTML='';return;}
  el.classList.remove('hidden');
  try{if(typeof document!=='undefined'&&document.activeElement&&el.contains&&el.contains(document.activeElement))return;}catch(e){}
  const t=roadTariff();
@@ -3889,6 +3904,7 @@ function roadLayerSync(m){
  }catch(e){}
 }
 function roadSyncAll(){
+ if(!ROAD_TARIFF_ON){try{if(typeof covSyncAll==='function')covSyncAll();}catch(e){}return;}
  try{Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(m)roadLayerSync(m);});}catch(e){}
  try{if(edMap)roadEdRender();}catch(e){}
 }
@@ -4182,6 +4198,1037 @@ function roadFsBar(bar){
  try{
   if(!bar)return;
   bar.innerHTML+='<button class="btn sm" onclick="roadToggleMode()">🛣 Дороги</button><button class="btn sm" onclick="roadSetNewType(\'asf\')">Асфальт</button><button class="btn sm" onclick="roadSetNewType(\'dirt\')">Грунтовка</button><button class="btn sm" onclick="roadFinishSegment()">✅ Завершить</button><button class="btn sm gray" onclick="roadImportPrompt()">📥 Импорт</button>';
+ }catch(e){}
+}
+
+/* ==== v148: ценовые зоны (zone*) и статическое покрытие (cov*) ==== */
+const ZONE_PRICE_MAX=100000;
+const ZONE_MIN_RADIUS_M=10;
+const ZONE_MAX_RADIUS_M=100000;
+const ZONE_DEFAULT_RADIUS_M=100;
+const ZONE_COLOR='#b06cff';
+const ZONE_COLOR_SEL='#ffd54a';
+const COV_KEY='taxi-roads-v1';
+const COV_URL='roads.json';
+let ZONES=[];
+let zonesAttached=false;
+let zoneIdSeq=0;
+let zoneNewManual=false,zoneNewAutoVal='';
+let zoneEditManual=false;
+let zoneEditMode=false,zoneEdAttached=false;
+let zoneEdLayer=null,zoneEdDraftLayer=null,zoneEdHandleLayer=null;
+let zoneDraft=null,zoneSelId=null,zoneSelVert=-1,zoneSelEdge=-1;
+let zoneCardOpen=false,zoneDirty=false,zoneSaving=false;
+let covOn=false,covLoaded=false,covLoading=null,COV_SEGMENTS=[];
+
+/* ---- общие ---- */
+function zoneSetMsg(t){
+ try{const el=$('zoneMsg');if(el)el.textContent=String(t==null?'':t);}catch(e){}
+ try{const fs=$('fsMsg');if(fs)fs.textContent=String(t==null?'':t);}catch(e){}
+}
+function zoneIsChiefDisp(){try{return role==='disp'&&typeof isChief==='function'&&isChief();}catch(e){return false;}}
+function zoneConfirm(msg){
+ try{if(typeof confirm==='function')return !!confirm(msg);}catch(e){}
+ return true;
+}
+function zoneNewId(){
+ let s=null;
+ try{if(typeof tkeyGen==='function')s=tkeyGen();}catch(e){s=null;}
+ if(!s){zoneIdSeq++;s=String(Date.now())+'_'+zoneIdSeq;}
+ return 'z'+s;
+}
+function zoneRound6(v){const n=Number(v);return isFinite(n)?Math.round(n*1e6)/1e6:null;}
+function zoneCoordPair(c){
+ if(!Array.isArray(c)||c.length<2)return null;
+ const lat=zoneRound6(c[0]),lon=zoneRound6(c[1]);
+ if(lat==null||lon==null||lat<-90||lat>90||lon<-180||lon>180)return null;
+ return [lat,lon];
+}
+function zoneNormPolyPts(pts){
+ try{
+  if(typeof roadNormPts==='function')return roadNormPts(pts).map(p=>[zoneRound6(p[0]),zoneRound6(p[1])]);
+ }catch(e){}
+ const out=[];
+ if(!Array.isArray(pts))return out;
+ pts.forEach(p=>{const c=zoneCoordPair(p);if(c)out.push(c);});
+ return out;
+}
+function zoneValidPrice(raw){
+ try{
+  if(raw===null||raw===undefined||raw==='')return null;
+  if(typeof raw==='number'&&!isFinite(raw))return null;
+  const s=String(raw).trim().replace(',','.');
+  if(!/^\d+([.]\d{1,2})?$/.test(s))return null;
+  const n=Number(s);
+  if(!isFinite(n)||n<=0||n>ZONE_PRICE_MAX)return null;
+  return Math.round(n*100)/100;
+ }catch(e){return null;}
+}
+function zonePriceStr(v){try{if(typeof roadPriceStr==='function')return roadPriceStr(v);}catch(e){}const n=Number(v);return isFinite(n)?String(Math.round(n*100)/100):'';}
+function zoneValidRadius(raw){
+ const n=Number(raw);
+ if(!isFinite(n)||n<ZONE_MIN_RADIUS_M||n>ZONE_MAX_RADIUS_M)return null;
+ return Math.round(n*10)/10;
+}
+function zoneValidCenter(c){return zoneCoordPair(c);}
+
+/* ---- геометрия ---- */
+function zoneHaversineM(a,b){
+ const R=6371000,r=Math.PI/180;
+ const dLat=(b[0]-a[0])*r,dLon=(b[1]-a[1])*r;
+ const h=Math.sin(dLat/2)*Math.sin(dLat/2)+Math.cos(a[0]*r)*Math.cos(b[0]*r)*Math.sin(dLon/2)*Math.sin(dLon/2);
+ return 2*R*Math.asin(Math.min(1,Math.sqrt(Math.max(0,h))));
+}
+function zoneAreaM2(z){
+ try{
+  if(!z||typeof z!=='object')return 0;
+  if(z.type==='circle'){
+   const r=Number(z.r); if(!isFinite(r)||r<=0)return 0;
+   return Math.PI*r*r;
+  }
+  if(z.type==='poly'){
+   const pts=z.pts||[]; if(!Array.isArray(pts)||pts.length<3)return 0;
+   let latSum=0; pts.forEach(p=>{latSum+=Number(p[0])||0;});
+   const meanLat=latSum/pts.length;
+   const mLat=111320,mLon=111320*Math.cos(meanLat*Math.PI/180);
+   let sum=0;
+   for(let i=0;i<pts.length;i++){
+    const a=pts[i],b=pts[(i+1)%pts.length];
+    const x1=(Number(a[1])||0)*mLon,y1=(Number(a[0])||0)*mLat;
+    const x2=(Number(b[1])||0)*mLon,y2=(Number(b[0])||0)*mLat;
+    sum+=x1*y2-x2*y1;
+   }
+   return Math.abs(sum)/2;
+  }
+ }catch(e){}
+ return 0;
+}
+function zonePointOnSegment(px,py,ax,ay,bx,by){
+ const eps=1e-9;
+ const cross=(px-ax)*(by-ay)-(py-ay)*(bx-ax);
+ if(Math.abs(cross)>eps)return false;
+ const minx=Math.min(ax,bx)-eps,maxx=Math.max(ax,bx)+eps;
+ const miny=Math.min(ay,by)-eps,maxy=Math.max(ay,by)+eps;
+ return px>=minx&&px<=maxx&&py>=miny&&py<=maxy;
+}
+function zonePointInPoly(pt,pts){
+ try{
+  if(!Array.isArray(pt)||pt.length<2||!Array.isArray(pts)||pts.length<3)return false;
+  const y=Number(pt[0]),x=Number(pt[1]);
+  if(!isFinite(x)||!isFinite(y))return false;
+  let inside=false;
+  for(let i=0,j=pts.length-1;i<pts.length;j=i++){
+   const ax=Number(pts[j][1]),ay=Number(pts[j][0]),bx=Number(pts[i][1]),by=Number(pts[i][0]);
+   if(![ax,ay,bx,by].every(isFinite))continue;
+   if(zonePointOnSegment(x,y,ax,ay,bx,by))return true;
+   const inter=((ay>y)!==(by>y))&&(x<(bx-ax)*(y-ay)/(by-ay)+ax);
+   if(inter)inside=!inside;
+  }
+  return inside;
+ }catch(e){return false;}
+}
+function zonePointInCircle(pt,c,r){
+ try{
+  if(!Array.isArray(pt)||pt.length<2||!Array.isArray(c)||c.length<2)return false;
+  const rr=Number(r); if(!isFinite(rr)||rr<=0)return false;
+  return zoneHaversineM([Number(pt[0]),Number(pt[1])],c)<=rr+1e-6;
+ }catch(e){return false;}
+}
+function zoneContains(z,pt){
+ try{
+  if(!z||typeof z!=='object'||!Array.isArray(pt))return false;
+  if(z.type==='circle')return zonePointInCircle(pt,z.c,z.r);
+  if(z.type==='poly')return zonePointInPoly(pt,z.pts);
+  return false;
+ }catch(e){return false;}
+}
+function zoneResolvePoint(name){
+ try{
+  if(typeof findPt!=='function'||typeof GEOX==='undefined'||!GEOX)return null;
+  const k=findPt(name);if(!k)return null;
+  const c=GEOX[k];if(!Array.isArray(c)||c.length<2)return null;
+  const lat=Number(c[0]),lon=Number(c[1]);
+  if(!isFinite(lat)||!isFinite(lon)||lat<-90||lat>90||lon<-180||lon>180)return null;
+  return [lat,lon];
+ }catch(e){return null;}
+}
+function zoneFindForPoint(name){
+ try{
+  const pt=zoneResolvePoint(name);if(!pt)return null;
+  let best=null,bestArea=Infinity,bestId='';
+  (ZONES||[]).forEach(z=>{
+   try{
+    if(!zoneContains(z,pt))return;
+    const a=zoneAreaM2(z); if(!(a>0))return;
+    const id=String(z.id);
+    if(!best||a<bestArea-1e-9||(Math.abs(a-bestArea)<=1e-9&&id<bestId)){
+     best=z;bestArea=a;bestId=id;
+    }
+   }catch(e){}
+  });
+  return best;
+ }catch(e){return null;}
+}
+function zoneDestPoint(center,distM,bearingDeg){
+ const R=6371000,br=(Number(bearingDeg)||0)*Math.PI/180;
+ const lat1=Number(center[0])*Math.PI/180,lon1=Number(center[1])*Math.PI/180,dr=(Number(distM)||0)/R;
+ const lat2=Math.asin(Math.sin(lat1)*Math.cos(dr)+Math.cos(lat1)*Math.sin(dr)*Math.cos(br));
+ const lon2=lon1+Math.atan2(Math.sin(br)*Math.sin(dr)*Math.cos(lat1),Math.cos(dr)-Math.sin(lat1)*Math.sin(lat2));
+ return [lat2*180/Math.PI,lon2*180/Math.PI];
+}
+function zoneNearestEdgeIndex(pts,lat,lng){
+ try{
+  if(!Array.isArray(pts)||pts.length<2)return -1;
+  const meanLat=pts.reduce((s,p)=>s+(Number(p[0])||0),0)/pts.length;
+  const mLat=111320,mLon=111320*Math.cos(meanLat*Math.PI/180);
+  const px=(Number(lng)||0)*mLon,py=(Number(lat)||0)*mLat;
+  let best=-1,bestD=Infinity;
+  for(let i=0;i<pts.length;i++){
+   const a=pts[i],b=pts[(i+1)%pts.length];
+   const ax=(Number(a[1])||0)*mLon,ay=(Number(a[0])||0)*mLat;
+   const bx=(Number(b[1])||0)*mLon,by=(Number(b[0])||0)*mLat;
+   const dx=bx-ax,dy=by-ay;
+   const L2=dx*dx+dy*dy;
+   let t=L2>0?((px-ax)*dx+(py-ay)*dy)/L2:0;
+   t=Math.max(0,Math.min(1,t));
+   const qx=ax+t*dx,qy=ay+t*dy;
+   const d=(px-qx)*(px-qx)+(py-qy)*(py-qy);
+   if(d<bestD){bestD=d;best=i;}
+  }
+  return best;
+ }catch(e){return -1;}
+}
+
+/* ---- нормализация/валидация ---- */
+function zoneValidateDraft(z){
+ try{
+  if(!z||typeof z!=='object')return {ok:false,reason:'bad_zone',msg:'Зона не задана'};
+  const id=String(z.id==null?'':z.id);
+  if(!/^[A-Za-z0-9_-]{1,80}$/.test(id))return {ok:false,reason:'bad_id',msg:'Некорректный идентификатор зоны'};
+  const name=String(z.name==null?'':z.name).trim();
+  if(!name)return {ok:false,reason:'name',msg:'Впишите название зоны'};
+  const price=zoneValidPrice(z.price);
+  if(price==null)return {ok:false,reason:'price',msg:'Цена зоны — число больше 0 до 100000, не более 2 знаков после запятой'};
+  if(z.type==='circle'){
+   const c=zoneValidCenter(z.c);
+   if(!c)return {ok:false,reason:'no_center',msg:'Кликните на карте — центр круга'};
+   const r=zoneValidRadius(z.r);
+   if(r==null)return {ok:false,reason:'bad_radius',msg:'Радиус круга — от 10 до 100000 м'};
+   return {ok:true,zone:{id:id,name:name,price:price,type:'circle',c:c,r:r}};
+  }
+  if(z.type==='poly'){
+   const pts=zoneNormPolyPts(z.pts);
+   if(pts.length<3)return {ok:false,reason:'min_pts',msg:'В полигоне нужно минимум 3 вершины'};
+   if(!(zoneAreaM2({type:'poly',pts:pts})>0))return {ok:false,reason:'zero_area',msg:'Полигон слишком мал'};
+   return {ok:true,zone:{id:id,name:name,price:price,type:'poly',pts:pts}};
+  }
+  return {ok:false,reason:'bad_type',msg:'Неизвестный тип зоны'};
+ }catch(e){return {ok:false,reason:'error',msg:'Ошибка проверки зоны'};}
+}
+function zoneNormOne(z){
+ try{
+  if(!z||typeof z!=='object'||Array.isArray(z))return null;
+  const v=zoneValidateDraft(z);
+  return v.ok?v.zone:null;
+ }catch(e){return null;}
+}
+function zoneNormNode(raw){
+ try{
+  let arr=null;
+  if(Array.isArray(raw))arr=raw;
+  else if(raw&&typeof raw==='object'&&Array.isArray(raw.list))arr=raw.list;
+  if(!Array.isArray(arr))return [];
+  const out=[],seen={};
+  arr.forEach(z=>{
+   const n=zoneNormOne(z);
+   if(n&&!seen[n.id]){seen[n.id]=1;out.push(n);}
+  });
+  return out;
+ }catch(e){return [];}
+}
+function zoneById(id){
+ try{const s=String(id);return (ZONES||[]).find(z=>String(z.id)===s)||null;}catch(e){return null;}
+}
+function zoneDisplayList(){
+ const out=(ZONES||[]).slice();
+ if(zoneDraft){
+  const i=out.findIndex(z=>String(z.id)===String(zoneDraft.id));
+  if(i>=0)out[i]=zoneDraft;else out.push(zoneDraft);
+ }
+ return out;
+}
+function zoneClone(z){try{return JSON.parse(JSON.stringify(z));}catch(e){return null;}}
+
+/* ---- цена: зона по from -> ROUTES -> база 200 ---- */
+function zoneRoutesPrice(fromName,toName){
+ try{
+  if(typeof resolvePoint!=='function'||typeof normQ!=='function'||typeof ROUTES==='undefined'||!Array.isArray(ROUTES))return null;
+  const f=resolvePoint(fromName),t=resolvePoint(toName);
+  if(!f||!t)return null;
+  const nf=normQ(f),nt=normQ(t),WC='любаяточка';
+  const isW=s=>!s||s===WC;
+  const exact=ROUTES.find(x=>{const s=normQ(x[0]),d=normQ(x[1]);if(isW(s)||isW(d))return false;return (s===nf&&d===nt)||(s===nt&&d===nf);});
+  const soft=exact||ROUTES.find(x=>{const s=normQ(x[0]),d=normQ(x[1]);
+   if(isW(s)&&!isW(d))return d===nt||d===nf;
+   if(isW(d)&&!isW(s))return s===nf||s===nt;
+   return false;});
+  if(soft)return {p:soft[2],note:'по базе'};
+  return {p:200,note:'стандарт села'};
+ }catch(e){return null;}
+}
+function zoneSuggestPrice(fromName,toName){
+ const from=String(fromName==null?'':fromName).trim(),to=String(toName==null?'':toName).trim();
+ if(!from||!to)return {ok:false,reason:'empty'};
+ let z=null;
+ try{z=zoneFindForPoint(from);}catch(e){z=null;}
+ if(z){
+  const price=zonePriceStr(z.price);
+  return {ok:true,price:price,priceNum:Number(z.price),source:'zone',zoneId:z.id,zoneName:z.name,hint:'Зона "'+z.name+'": '+price+' ₽'};
+ }
+ const rp=zoneRoutesPrice(from,to);
+ if(rp){
+  const price=zonePriceStr(rp.p);
+  const isBase=(rp.note!=='по базе');
+  return {ok:true,price:price,priceNum:Number(rp.p),source:(isBase?'base':'routes'),hint:(isBase?'Стандарт села: ':'Справочник: ')+price+' ₽'};
+ }
+ return {ok:false,reason:'no_price'};
+}
+function zoneCalcPrice(fromName,toName){return zoneSuggestPrice(fromName,toName);}
+
+/* ---- автоцена в формах ---- */
+function zoneHintNew(msg){
+ try{const h=$('priceHint');if(!h)return;h.textContent=msg||'';h.style.color='';}catch(e){}
+}
+function zoneHintEdit(msg){
+ try{const h=$('ePriceHint');if(!h)return;h.textContent=msg||'';h.style.color='';}catch(e){}
+}
+function zoneAutoPriceNew(){
+ if(ROAD_TARIFF_ON){try{return roadAutoPriceNew();}catch(e){return {ok:false,reason:'error'};}}
+ try{
+  const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
+  if(!f||!t||!p)return {ok:false,reason:'no_form'};
+  const from=String(f.value||'').trim(),to=String(t.value||'').trim(),cur=String(p.value||'').trim();
+  if(!from&&!to&&!cur){zoneNewManual=false;zoneNewAutoVal='';}
+  if(!from||!to){zoneHintNew('');return {ok:false,reason:'empty'};}
+  const res=zoneSuggestPrice(from,to);
+  if(res.ok){
+   if(!zoneNewManual){p.value=res.price;zoneNewAutoVal=res.price;zoneHintNew(res.hint||'');}
+   return res;
+  }
+  if(!zoneNewManual){
+   if(!cur||cur===zoneNewAutoVal)p.value='';
+   zoneNewAutoVal='';
+   zoneHintNew('цена не определена — укажите цену вручную');
+  }
+  return res;
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function zoneAutoPriceEdit(reset){
+ if(ROAD_TARIFF_ON){try{return roadAutoPriceEdit(reset);}catch(e){return {ok:false,reason:'error'};}}
+ try{
+  if(reset){zoneEditManual=false;zoneHintEdit('');}
+  const f=$('eFrom'),t=$('eTo'),p=$('ePrice');
+  if(!f||!t||!p)return {ok:false,reason:'no_form'};
+  const from=String(f.value||'').trim(),to=String(t.value||'').trim();
+  if(!from||!to){zoneHintEdit('');return {ok:false,reason:'empty'};}
+  const res=zoneSuggestPrice(from,to);
+  const cur=String(p.value||'').trim();
+  if(res.ok){
+   if(cur===''&&!zoneEditManual){p.value=res.price;zoneHintEdit('');}
+   else zoneHintEdit('По текущему тарифу: '+res.price+' ₽');
+   return res;
+  }
+  zoneHintEdit('цена не определена — укажите цену вручную');
+  return res;
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function zoneMarkNewManual(){zoneNewManual=true;}
+function zoneMarkEditManual(){zoneEditManual=true;zoneHintEdit('');}
+function zoneResetNewForm(){zoneNewManual=false;zoneNewAutoVal='';}
+function zoneResetNewFormIfEmpty(){
+ try{
+  const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
+  if(!f||!t||!p)return;
+  if(String(f.value||'').trim()===''&&String(t.value||'').trim()===''&&String(p.value||'').trim()==='')zoneResetNewForm();
+ }catch(e){}
+}
+function zoneRefreshOpenForms(){
+ if(ROAD_TARIFF_ON){try{return roadRefreshOpenForms();}catch(e){}}
+ try{
+  const ef=$('editForm');
+  if(ef&&ef.classList&&!ef.classList.contains('hidden')){zoneAutoPriceEdit(false);return;}
+  const nf=$('newOrderForm');
+  if(nf&&nf.classList&&!nf.classList.contains('hidden'))zoneAutoPriceNew();
+ }catch(e){}
+}
+
+/* ---- покрытие: статический roads.json + localStorage taxi-roads-v1 ---- */
+function covValidate(raw){
+ try{
+  let arr=null;
+  if(Array.isArray(raw))arr=raw;
+  else if(raw&&typeof raw==='object'&&Array.isArray(raw.list))arr=raw.list;
+  if(!Array.isArray(arr)||!arr.length)return null;
+  const v=roadNormSegments(arr);
+  if(!v.length||v.length!==arr.length)return null;
+  return v;
+ }catch(e){return null;}
+}
+function covReadCache(){
+ try{
+  if(typeof localStorage==='undefined'||!localStorage)return null;
+  const s=localStorage.getItem(COV_KEY);
+  if(!s)return null;
+  let raw=null;
+  try{raw=JSON.parse(s);}catch(e){raw=null;}
+  const v=covValidate(raw);
+  if(!v){try{localStorage.removeItem(COV_KEY);}catch(e2){}return null;}
+  return v;
+ }catch(e){return null;}
+}
+function covLoad(){
+ if(covLoaded)return Promise.resolve(COV_SEGMENTS);
+ const cached=covReadCache();
+ if(cached&&cached.length){COV_SEGMENTS=cached;covLoaded=true;return Promise.resolve(COV_SEGMENTS);}
+ if(covLoading)return covLoading;
+ covLoading=Promise.resolve().then(()=>{
+  return fetch(COV_URL,{cache:'no-store'}).then(r=>{if(!r.ok)throw new Error('HTTP '+r.status);return r.json();}).then(raw=>{
+   const v=covValidate(raw);
+   if(!v)throw new Error('bad roads.json');
+   COV_SEGMENTS=v;covLoaded=true;
+   try{if(typeof localStorage!=='undefined'&&localStorage)localStorage.setItem(COV_KEY,JSON.stringify(v));}catch(e){}
+   return COV_SEGMENTS;
+  });
+ }).catch(()=>null).then(res=>{covLoading=null;return res;});
+ return covLoading;
+}
+function covToggle(){
+ try{
+  covOn=!covOn;covUiSync();
+  if(covOn){
+   if(covLoaded){covSyncAll();return Promise.resolve({ok:true,n:COV_SEGMENTS.length});}
+   zoneSetMsg('Загрузка слоя дорог…');
+   return covLoad().then(seg=>{
+    if(!seg){covOn=false;covUiSync();zoneSetMsg('Не удалось загрузить слой дорог');covSyncAll();return {ok:false,reason:'load_failed'};}
+    covSyncAll();zoneSetMsg('Слой дорог включён');
+    return {ok:true,n:seg.length};
+   });
+  }
+  covSyncAll();return {ok:true};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function covUiSync(){
+ try{
+  const t='🛣 Дороги: '+(covOn?'вкл':'выкл');
+  ['btnCovDisp','btnCovDrv','btnCovEd'].forEach(id=>{const el=$(id);if(el)el.textContent=t;});
+ }catch(e){}
+}
+function covLayerSync(m){
+ if(!m||typeof L==='undefined'||!L.layerGroup)return;
+ try{
+  if(!m.__covLayer)m.__covLayer=L.layerGroup().addTo(m);
+  const g=m.__covLayer;
+  if(g&&typeof g.clearLayers==='function')g.clearLayers();
+  if(!covOn||!COV_SEGMENTS.length)return;
+  COV_SEGMENTS.forEach(seg=>{
+   try{
+    const opts=Object.assign({interactive:false},roadStyle(seg.type,false));
+    L.polyline(seg.pts,opts).addTo(g);
+   }catch(e){}
+  });
+ }catch(e){}
+}
+function covSyncAll(){
+ try{Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(m)covLayerSync(m);});}catch(e){}
+ try{if(edMap)covLayerSync(edMap);}catch(e){}
+}
+
+/* ---- live-канал зон и запись ---- */
+function onZonesLive(snap){
+ try{
+  const next=zoneNormNode(snap?snap.val():null);
+  ZONES=next;
+  if(zoneSelId&&!zoneDraft&&!zoneById(zoneSelId)){zoneSelId=null;zoneCardOpen=false;}
+  if(!zoneDraft&&zoneSelId&&!zoneById(zoneSelId)){zoneSelId=null;zoneCardOpen=false;}
+  zoneAfterDataChange('');
+ }catch(e){}
+}
+function attachZonesLive(){
+ if(zonesAttached||role!=='disp'||!uid)return;
+ zonesAttached=true;
+ try{rootDb.child('zones').on('value',onZonesLive,function(){});}catch(e){zonesAttached=false;}
+}
+function detachZonesLive(){
+ try{rootDb.child('zones').off('value',onZonesLive);}catch(e){}
+ zonesAttached=false;
+ zoneResetState();
+}
+function zoneInitFromRaw(raw){
+ ZONES=zoneNormNode(raw);
+ zoneDraft=null;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;zoneSaving=false;
+ zoneNewManual=false;zoneNewAutoVal='';zoneEditManual=false;
+ zoneAfterDataChange('');
+}
+function zoneResetState(){
+ ZONES=[];
+ zoneDraft=null;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;zoneSaving=false;
+ zoneNewManual=false;zoneNewAutoVal='';zoneEditManual=false;zoneEditMode=false;
+ covOn=false;covUiSync();
+ try{zoneRenderCard();}catch(e){}
+ try{zoneEdUiSync();}catch(e){}
+}
+function zoneWriteErrText(err){
+ const s=String((err&&(err.code||err.message))||err||'');
+ if(/PERMISSION_DENIED|permission_denied|permission/i.test(s))return 'Не удалось сохранить зону: нет прав на запись (нужны правила v6). Изменения не сохранены.';
+ return 'Не удалось сохранить зону: нет связи с сервером. Изменения не сохранены.';
+}
+function zoneWriteList(list){
+ try{
+  const clean=(list||[]).map(zoneNormOne).filter(Boolean);
+  const payload={v:1,list:clean,updatedAt:Date.now()};
+  let p=null;
+  p=rootDb.child('zones').set(payload);
+  const onErr=err=>{const msg=zoneWriteErrText(err);zoneSetMsg(msg);return {ok:false,reason:'write_failed',msg:msg,error:String((err&&(err.code||err.message))||err||'')};};
+  if(p&&typeof p.then==='function')return p.then(()=>({ok:true,payload:payload}),onErr);
+  return {ok:true,payload:payload};
+ }catch(e){
+  const msg=zoneWriteErrText(e);zoneSetMsg(msg);
+  return {ok:false,reason:'write_failed',msg:msg,error:String((e&&e.message)||e||'')};
+ }
+}
+function zoneAfterDataChange(msg){
+ try{zoneSyncAll();}catch(e){}
+ try{if(zoneEdAttached)zoneEdRender();}catch(e){}
+ try{zoneRenderCard();}catch(e){}
+ try{zoneEdUiSync();}catch(e){}
+ try{zoneRefreshOpenForms();}catch(e){}
+ if(msg)zoneSetMsg(msg);
+}
+function zoneCollapseFsIfNeeded(){
+ try{
+  if(typeof document!=='undefined'&&document.body&&document.body.classList&&document.body.classList.contains('fsOn')&&typeof fsMap==='function'&&typeof edMap!=='undefined'&&edMap)fsMap('edMap');
+ }catch(e){}
+}
+
+/* ---- отрисовка зон на обычных картах (fullMap) ---- */
+function zoneShapeStyle(selected){
+ return {
+  color:selected?ZONE_COLOR_SEL:ZONE_COLOR,
+  weight:selected?4:2,
+  opacity:0.9,
+  fillColor:selected?ZONE_COLOR_SEL:ZONE_COLOR,
+  fillOpacity:selected?0.24:0.15,
+  lineCap:'round',lineJoin:'round'
+ };
+}
+function zoneEscHtml(s){
+ try{if(typeof esc==='function')return esc(s);}catch(e){}
+ return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
+}
+function zoneLabelText(z){
+ try{return zoneEscHtml(z.name||'Зона')+': '+zoneEscHtml(zonePriceStr(z.price))+' ₽';}catch(e){return '';}
+}
+function zoneDraftLabel(d){
+ try{
+  const nm=zoneEscHtml((d&&d.name)||'Зона');
+  const pr=zoneValidPrice(d&&d.price);
+  return pr==null?nm:(nm+': '+zoneEscHtml(zonePriceStr(pr))+' ₽');
+ }catch(e){return 'Зона';}
+}
+function zoneMakeShape(z,interactive,selected){
+ try{
+  if(!z||typeof z!=='object'||typeof L==='undefined')return null;
+  const style=zoneShapeStyle(!!selected);
+  if(z.type==='circle'){
+   const c=zoneValidCenter(z.c);const r=zoneValidRadius(z.r);
+   if(!c||r==null)return null;
+   return L.circle(c,Object.assign({radius:r,interactive:!!interactive},style));
+  }
+  if(z.type==='poly'){
+   const pts=zoneNormPolyPts(z.pts);if(pts.length<3)return null;
+   return L.polygon(pts,Object.assign({interactive:!!interactive},style));
+  }
+ }catch(e){}
+ return null;
+}
+function zoneLayerSync(m){
+ if(!m||typeof L==='undefined'||!L.layerGroup)return;
+ try{
+  if(!m.__zoneLayer)m.__zoneLayer=L.layerGroup().addTo(m);
+  const g=m.__zoneLayer;
+  if(g&&typeof g.clearLayers==='function')g.clearLayers();
+  if(role!=='disp'||!ZONES.length)return;
+  ZONES.forEach(z=>{
+   try{
+    const layer=zoneMakeShape(z,true,false);if(!layer)return;
+    if(layer.bindTooltip)layer.bindTooltip(zoneLabelText(z),{permanent:true,direction:'center',className:'zoneTip',interactive:false});
+    if(layer.on)layer.on('click',ev=>{
+     try{if(ev&&L.DomEvent&&L.DomEvent.stopPropagation)L.DomEvent.stopPropagation(ev);}catch(e){}
+     zoneMapCardOpen(z.id);
+    });
+    layer.addTo(g);
+   }catch(e){}
+  });
+ }catch(e){}
+}
+function zoneSyncAll(){
+ try{Object.keys(townMaps).forEach(id=>{const m=townMaps[id];if(m)zoneLayerSync(m);});}catch(e){}
+}
+function zoneMapCardOpen(id){
+ try{
+  const z=zoneById(id);if(!z)return;
+  let h='<div class="h2">Зона «'+esc(z.name)+'»</div>'
+   +'<div class="stat"><span>Цена</span><b>'+esc(zonePriceStr(z.price))+' ₽</b></div>'
+   +'<div class="stat"><span>Тип</span><b>'+(z.type==='circle'?('Круг, радиус '+Math.round(z.r)+' м'):('Полигон, вершин '+z.pts.length))+'</b></div>';
+  if(zoneIsChiefDisp()){
+   h+='<div class="btnrow"><button class="btn sm" onclick="zoneGotoEditFromMap(\''+esc(z.id)+'\')">✏️ Редактировать</button>'
+    +'<button class="btn sm red" onclick="zoneDeleteFromMapCard(\''+esc(z.id)+'\')">🗑 Удалить</button>'
+    +'<button class="btn sm gray" onclick="closeOvl()">Закрыть</button></div>';
+  }else{
+   h+='<div class="btnrow"><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>';
+  }
+  showOvl(h);
+ }catch(e){}
+}
+function zoneGotoEditFromMap(id){
+ try{closeOvl();}catch(e){}
+ if(!zoneIsChiefDisp())return;
+ let need=true;
+ try{need=!(typeof mapEditMode!=='undefined'&&mapEditMode);}catch(e){}
+ try{
+  if(need&&typeof toggleMapEditMode==='function'){
+   toggleMapEditMode();
+   setTimeout(function(){zoneEnterZoneEditorFor(id);},260);
+  }else{
+   zoneEnterZoneEditorFor(id);
+  }
+ }catch(e){}
+}
+function zoneEnterZoneEditorFor(id){
+ try{
+  if(!zoneIsChiefDisp())return;
+  if(typeof initEdMap==='function')initEdMap();
+  zoneSetZoneMode(true);
+  zoneDraft=null;zoneDirty=false;zoneSelId=id;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=true;
+  zoneCardEdit();
+  zoneEdRender();zoneEdUiSync();zoneRenderCard();
+ }catch(e){}
+}
+function zoneDeleteFromMapCard(id){
+ try{
+  const r=zoneDeleteById(id);
+  if(r&&typeof r.then==='function'){r.then(res=>{if(res&&res.ok){try{closeOvl();}catch(e){}}});}
+  else if(r&&r.ok){try{closeOvl();}catch(e){}}
+ }catch(e){}
+}
+
+/* ---- редактор зон в edMap ---- */
+function zoneStartNew(type){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(typeof edMap==='undefined'||!edMap){zoneSetMsg('Редактор карты ещё не открыт');return {ok:false,reason:'no_map'};}
+ if(type!=='circle'&&type!=='poly')return {ok:false,reason:'bad_type'};
+ if(!zoneEditMode)zoneSetZoneMode(true);
+ if(zoneDirty&&!zoneConfirmDiscard())return {ok:false,reason:'cancel'};
+ const id=zoneNewId();
+ const name='Зона '+(ZONES.length+1);
+ if(type==='circle'){
+  zoneDraft={id:id,name:name,price:'',type:'circle',c:null,r:ZONE_DEFAULT_RADIUS_M};
+  zoneSetMsg('Кликните на карте — центр круга');
+ }else{
+  zoneDraft={id:id,name:name,price:'',type:'poly',pts:[]};
+  zoneSetMsg('Кликайте вершины полигона; двойной клик или «Готово» — завершить');
+ }
+ zoneSelId=id;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;
+ zoneRenderCard();zoneEdRender();zoneEdUiSync();
+ return {ok:true,zone:zoneDraft};
+}
+function zoneStartCircle(){return zoneStartNew('circle');}
+function zoneStartPoly(){return zoneStartNew('poly');}
+function zoneSetZoneMode(on){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ zoneEditMode=!!on;
+ try{
+  if(zoneEditMode){
+   edAddMode=false;
+   if(edLayer&&edLayer.clearLayers)edLayer.clearLayers();
+   if(edMap&&edMap.doubleClickZoom&&edMap.doubleClickZoom.disable)edMap.doubleClickZoom.disable();
+  }else{
+   if(edMap&&edMap.doubleClickZoom&&edMap.doubleClickZoom.enable)edMap.doubleClickZoom.enable();
+   if(typeof renderEdPts==='function')renderEdPts();
+  }
+ }catch(e){}
+ zoneEdRender();zoneEdUiSync();
+ return {ok:true};
+}
+function zoneToggleMode(force){
+ const next=(force===true||force===false)?force:!zoneEditMode;
+ if(next===zoneEditMode){zoneEdUiSync();return {ok:true};}
+ if(!next&&zoneDirty&&!zoneConfirmDiscard())return {ok:false,reason:'cancel'};
+ if(!next){zoneDraft=null;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;zoneRenderCard();}
+ const r=zoneSetZoneMode(next);
+ zoneSetMsg(zoneEditMode?'Режим «Зоны»: выберите «Круг» или «Полигон».':'Режим «Точки».');
+ return r;
+}
+function zoneEdAttach(){
+ if(!edMap||zoneEdAttached||typeof L==='undefined'||!L.layerGroup)return;
+ zoneEdAttached=true;
+ try{
+  zoneEdLayer=L.layerGroup().addTo(edMap);
+  zoneEdDraftLayer=L.layerGroup().addTo(edMap);
+  zoneEdHandleLayer=L.layerGroup().addTo(edMap);
+  edMap.on('click',e=>{try{zoneOnMapClick(e);}catch(err){}});
+  edMap.on('dblclick',e=>{try{zoneOnDblClick(e);}catch(err){}});
+  zoneEdRender();zoneEdUiSync();
+ }catch(e){}
+}
+function zoneDrawDraftHandles(){
+ if(!zoneDraft||typeof L==='undefined')return;
+ const d=zoneDraft;
+ if(d.type==='circle'){
+  if(!d.c)return;
+  try{
+   const c=zoneValidCenter(d.c);const r=zoneValidRadius(d.r);
+   if(!c)return;
+   const circleLayer=L.circle(c,Object.assign({radius:(r==null?ZONE_DEFAULT_RADIUS_M:r),interactive:true},zoneShapeStyle(true))).addTo(zoneEdDraftLayer);
+   if(circleLayer.bindTooltip)circleLayer.bindTooltip(zoneDraftLabel(d),{permanent:true,direction:'center',className:'zoneTip',interactive:false});
+   const cm=L.marker(c,{draggable:true}).addTo(zoneEdHandleLayer);
+   cm.bindTooltip('Центр',{direction:'top',interactive:false});
+   cm.on('dragend',()=>{try{const ll=cm.getLatLng();zoneDragCenter(ll.lat,ll.lng);}catch(e){}});
+   const hr=zoneValidRadius(d.r)==null?ZONE_DEFAULT_RADIUS_M:zoneValidRadius(d.r);
+   const hp=zoneDestPoint(c,hr,90);
+   const hm=L.marker(hp,{draggable:true}).addTo(zoneEdHandleLayer);
+   if(hm.bindTooltip)hm.bindTooltip(Math.round(hr)+' м',{permanent:true,direction:'top',className:'zoneTip',interactive:false});
+   hm.on('drag',()=>{
+    try{
+     const ll=hm.getLatLng();
+     let nr=zoneHaversineM(c,[ll.lat,ll.lng]);
+     nr=Math.max(ZONE_MIN_RADIUS_M,Math.min(ZONE_MAX_RADIUS_M,nr));
+     d.r=Math.round(nr*10)/10;zoneDirty=true;
+     if(circleLayer&&circleLayer.setRadius)circleLayer.setRadius(d.r);
+     if(hm.setTooltipContent)hm.setTooltipContent(Math.round(d.r)+' м');
+     zoneSetMsg('Радиус: '+Math.round(d.r)+' м');
+    }catch(e){}
+   });
+   hm.on('dragend',()=>{
+    try{const ll=hm.getLatLng();let nr=zoneHaversineM(c,[ll.lat,ll.lng]);nr=Math.max(ZONE_MIN_RADIUS_M,Math.min(ZONE_MAX_RADIUS_M,nr));zoneDragRadius(nr);}catch(e){}
+   });
+  }catch(e){}
+  return;
+ }
+ if(d.type==='poly'){
+  try{
+   const pts=Array.isArray(d.pts)?d.pts:[];
+   if(pts.length>=2){
+    const opts=Object.assign({dashArray:zoneCardOpen?null:'6 6',interactive:true},zoneShapeStyle(true));
+    const sh=pts.length>=3?L.polygon(pts,opts):L.polyline(pts,opts);
+    sh.addTo(zoneEdDraftLayer);
+    if(sh.bindTooltip)sh.bindTooltip(zoneDraftLabel(d),{permanent:true,direction:'center',className:'zoneTip',interactive:false});
+    if(sh.on)sh.on('click',ev=>{
+     try{if(ev&&L.DomEvent&&L.DomEvent.stopPropagation)L.DomEvent.stopPropagation(ev);}catch(e){}
+     if(!zoneDraft||zoneDraft.type!=='poly')return;
+     if(ev&&ev.latlng){zoneSelEdge=zoneNearestEdgeIndex(pts,ev.latlng.lat,ev.latlng.lng);zoneSelVert=-1;zoneSetMsg(zoneSelEdge>=0?('Выбрано ребро '+(zoneSelEdge+1)+'. «Добавить вершину» вставит середину.'):'');zoneEdRender();zoneEdUiSync();zoneRenderCard();}
+    });
+   }
+   pts.forEach((pt,pi)=>{
+    try{
+     const mk=L.marker(pt,{draggable:true,opacity:(zoneSelVert===pi?1:0.75)}).addTo(zoneEdHandleLayer);
+     mk.on('click',ev=>{try{if(ev&&L.DomEvent&&L.DomEvent.stopPropagation)L.DomEvent.stopPropagation(ev);}catch(e){} zoneSelVert=pi;zoneSelEdge=-1;zoneSetMsg('Выбрана вершина '+(pi+1));zoneEdRender();zoneEdUiSync();zoneRenderCard();});
+     mk.on('dragend',()=>{try{const ll=mk.getLatLng();zoneDragVertex(pi,ll.lat,ll.lng);}catch(e){}});
+    }catch(e){}
+   });
+  }catch(e){}
+ }
+}
+function zoneEdRender(){
+ if(!edMap||!zoneEdLayer||typeof L==='undefined')return;
+ try{
+  if(zoneEdLayer.clearLayers)zoneEdLayer.clearLayers();
+  if(zoneEdDraftLayer&&zoneEdDraftLayer.clearLayers)zoneEdDraftLayer.clearLayers();
+  if(zoneEdHandleLayer&&zoneEdHandleLayer.clearLayers)zoneEdHandleLayer.clearLayers();
+  (ZONES||[]).forEach(z=>{
+   try{
+    if(zoneDraft&&String(zoneDraft.id)===String(z.id))return;
+    const isSel=(String(zoneSelId)===String(z.id));
+    const layer=zoneMakeShape(z,zoneEditMode,isSel);if(!layer)return;
+    if(layer.bindTooltip)layer.bindTooltip(zoneLabelText(z),{permanent:true,direction:'center',className:'zoneTip',interactive:false});
+    if(zoneEditMode&&layer.on)layer.on('click',ev=>{
+     try{if(ev&&L.DomEvent&&L.DomEvent.stopPropagation)L.DomEvent.stopPropagation(ev);}catch(e){}
+     zoneEdSelect(z.id,ev&&ev.latlng);
+    });
+    layer.addTo(zoneEdLayer);
+   }catch(e){}
+  });
+  if(zoneEditMode&&zoneDraft)zoneDrawDraftHandles();
+ }catch(e){}
+}
+function zoneOnMapClick(e){
+ if(!zoneEditMode||!zoneDraft||!zoneIsChiefDisp()||!e||!e.latlng)return;
+ try{
+  const p=[zoneRound6(e.latlng.lat),zoneRound6(e.latlng.lng)];
+  if(p[0]==null||p[1]==null)return;
+  if(zoneDraft.type==='circle'){
+   if(!zoneDraft.c){
+    zoneDraft.c=p;zoneDirty=true;zoneCardOpen=true;zoneCollapseFsIfNeeded();
+    zoneRenderCard();zoneEdRender();zoneEdUiSync();
+    zoneSetMsg('Радиус: '+Math.round(zoneDraft.r||ZONE_DEFAULT_RADIUS_M)+' м. Тяните ручку радиуса.');
+   }
+   return;
+  }
+  if(zoneDraft.type==='poly'){
+   if(zoneCardOpen)return;
+   const pts=zoneDraft.pts||(zoneDraft.pts=[]);
+   if(pts.length){
+    const last=pts[pts.length-1];
+    if(Math.abs(last[0]-p[0])<1e-5&&Math.abs(last[1]-p[1])<1e-5)return;
+   }
+   pts.push(p);zoneDirty=true;
+   zoneSetMsg('Вершин: '+pts.length+'. Кликайте ещё; двойной клик или «Готово» — завершить (минимум 3).');
+   zoneEdRender();zoneEdUiSync();zoneRenderCard();
+  }
+ }catch(e){}
+}
+function zoneOnDblClick(e){
+ try{
+  if(!zoneEditMode||!zoneDraft||zoneDraft.type!=='poly'||zoneCardOpen||!zoneIsChiefDisp())return;
+  if(e&&e.originalEvent&&typeof L!=='undefined'&&L.DomEvent&&L.DomEvent.preventDefault)L.DomEvent.preventDefault(e.originalEvent);
+  const pts=zoneDraft.pts||[];
+  if(pts.length<3){zoneSetMsg('Нужно минимум 3 вершины');return;}
+  zoneCardOpen=true;zoneCollapseFsIfNeeded();
+  zoneRenderCard();zoneEdRender();zoneEdUiSync();
+  zoneSetMsg('Введите название и цену, затем «Сохранить»');
+ }catch(e){}
+}
+function zoneEdSelect(id,latlng){
+ try{
+  if(!zoneEditMode)return {ok:false,reason:'not_mode'};
+  if(zoneDraft&&String(zoneDraft.id)===String(id))return {ok:true};
+  if(zoneDirty&&zoneSelId!==id&&!zoneConfirmDiscard())return {ok:false,reason:'cancel'};
+  if(zoneDraft&&String(zoneDraft.id)!==String(id)){zoneDraft=null;zoneDirty=false;}
+  zoneSelId=id;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=true;
+  zoneRenderCard();zoneEdRender();zoneEdUiSync();
+  return {ok:true};
+ }catch(e){return {ok:false,reason:'error'};}
+}
+function zoneDragCenter(lat,lng){
+ if(!zoneDraft||zoneDraft.type!=='circle')return {ok:false,reason:'no_circle'};
+ const c=zoneCoordPair([lat,lng]);if(!c)return {ok:false,reason:'bad_coords'};
+ zoneDraft.c=c;zoneDirty=true;zoneAfterDraftEdit('Центр перемещён');
+ return {ok:true};
+}
+function zoneDragRadius(r){
+ if(!zoneDraft||zoneDraft.type!=='circle')return {ok:false,reason:'no_circle'};
+ const v=zoneValidRadius(r);if(v==null)return {ok:false,reason:'bad_radius'};
+ zoneDraft.r=v;zoneDirty=true;zoneAfterDraftEdit('Радиус: '+Math.round(v)+' м');
+ return {ok:true,r:v};
+}
+function zoneDragVertex(idx,lat,lng){
+ if(!zoneDraft||zoneDraft.type!=='poly')return {ok:false,reason:'no_poly'};
+ const pts=zoneDraft.pts;if(!Array.isArray(pts)||idx<0||idx>=pts.length)return {ok:false,reason:'no_vert'};
+ const c=zoneCoordPair([lat,lng]);if(!c)return {ok:false,reason:'bad_coords'};
+ pts[idx]=c;zoneDirty=true;zoneAfterDraftEdit('Вершина перемещена');
+ return {ok:true};
+}
+function zoneAfterDraftEdit(msg){
+ zoneEdRender();zoneRenderCard();zoneEdUiSync();
+ if(msg)zoneSetMsg(msg);
+}
+function zoneAddVertex(){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(!zoneDraft||zoneDraft.type!=='poly'){zoneSetMsg('Добавить вершину можно только у полигона');return {ok:false,reason:'not_poly'};}
+ const pts=zoneDraft.pts||[];
+ if(pts.length<2){zoneSetMsg('Сначала добавьте вершины кликами по карте');return {ok:false,reason:'no_pts'};}
+ let ins=-1;
+ if(zoneSelVert>=0&&zoneSelVert<pts.length)ins=zoneSelVert;
+ else if(zoneSelEdge>=0&&zoneSelEdge<pts.length)ins=zoneSelEdge;
+ else{zoneSetMsg('Выберите вершину или ребро полигона');return {ok:false,reason:'no_sel'};}
+ const a=pts[ins],b=pts[(ins+1)%pts.length];
+ const mid=[zoneRound6((a[0]+b[0])/2),zoneRound6((a[1]+b[1])/2)];
+ pts.splice(ins+1,0,mid);
+ zoneSelVert=ins+1;zoneSelEdge=-1;zoneDirty=true;
+ zoneAfterDraftEdit('Добавлена вершина');
+ return {ok:true,index:zoneSelVert};
+}
+function zoneDeleteVertex(){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(!zoneDraft||zoneDraft.type!=='poly'){zoneSetMsg('Удалить вершину можно только у полигона');return {ok:false,reason:'not_poly'};}
+ const pts=zoneDraft.pts||[];
+ if(zoneSelVert<0||zoneSelVert>=pts.length){zoneSetMsg('Выберите вершину для удаления');return {ok:false,reason:'no_sel'};}
+ if(pts.length<=3){zoneSetMsg('В полигоне должно остаться минимум 3 вершины');return {ok:false,reason:'min_pts'};}
+ pts.splice(zoneSelVert,1);zoneSelVert=-1;zoneSelEdge=-1;zoneDirty=true;
+ zoneAfterDraftEdit('Вершина удалена');
+ return {ok:true};
+}
+function zoneCardEdit(){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(!zoneSelId)return {ok:false,reason:'no_sel'};
+ const z=zoneById(zoneSelId);
+ if(!z){if(zoneDraft&&String(zoneDraft.id)===String(zoneSelId))return {ok:true};return {ok:false,reason:'not_found'};}
+ if(zoneDraft&&String(zoneDraft.id)===String(zoneSelId))return {ok:true};
+ zoneDraft=zoneClone(z);if(!zoneDraft)return {ok:false,reason:'error'};
+ zoneDirty=false;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=true;
+ zoneRenderCard();zoneEdRender();zoneEdUiSync();
+ zoneSetMsg('Редактирование зоны «'+z.name+'»');
+ return {ok:true};
+}
+function zoneCardClose(){
+ if(zoneDraft)return zoneCancel();
+ zoneCardOpen=false;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;
+ zoneRenderCard();zoneEdRender();zoneEdUiSync();
+ return {ok:true};
+}
+function zoneCardDelete(){return zoneDeleteById(zoneSelId);}
+function zoneRenderCard(){
+ try{
+  const el=$('zoneCard');if(!el)return;
+  if(!zoneCardOpen||!zoneSelId){el.classList.add('hidden');el.innerHTML='';return;}
+  const editing=!!(zoneDraft&&String(zoneDraft.id)===String(zoneSelId));
+  const z=editing?zoneDraft:zoneById(zoneSelId);
+  if(!z){el.classList.add('hidden');el.innerHTML='';return;}
+  el.classList.remove('hidden');
+  const nameVal=z.name==null?'':String(z.name);
+  const priceVal=(z.price==null?'':String(z.price));
+  const typeTxt=z.type==='circle'?('Круг, радиус '+Math.round((Number(z.r)||0))+' м'):('Полигон, вершин '+((z.pts&&z.pts.length)||0));
+  const area=zoneAreaM2(z);
+  const areaTxt=area>0?(' · ≈'+(area/1e6).toFixed(2)+' км²'):'';
+  let h='<div style="font-weight:700;margin-bottom:4px">'+(editing?'✏️ Зона: ':'Зона: ')+esc(nameVal||'—')+'</div>';
+  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end">'
+   +'<div style="flex:1;min-width:120px"><div style="color:#8b93a7;font-size:12px">Название</div><input id="zoneCardName" value="'+esc(nameVal)+'" '+(editing?'':'disabled')+' style="margin:2px 0"></div>'
+   +'<div style="flex:1;min-width:100px"><div style="color:#8b93a7;font-size:12px">Цена, ₽</div><input id="zoneCardPrice" value="'+esc(priceVal)+'" inputmode="decimal" '+(editing?'':'disabled')+' style="margin:2px 0"></div>'
+   +'</div>';
+  h+='<div style="color:#8b93a7;font-size:12px;margin-top:2px">'+typeTxt+esc(areaTxt)+'</div>';
+  if(editing){
+   h+='<div class="btnrow"><button class="btn sm green" onclick="zoneDraftPersist()">💾 Сохранить</button><button class="btn sm gray" onclick="zoneCancel()">✖ Отмена</button></div>';
+   if(z.type==='poly')h+='<div style="color:#8b93a7;font-size:12px;margin-top:4px">Вершины/рёбра: клик по вершине или ребру на карте; «Добавить вершину» / «Удалить вершину».</div>';
+  }else{
+   h+='<div class="btnrow"><button class="btn sm" onclick="zoneCardEdit()">✏️ Редактировать</button><button class="btn sm red" onclick="zoneCardDelete()">🗑 Удалить</button><button class="btn sm gray" onclick="zoneCardClose()">✖ Закрыть</button></div>';
+  }
+  el.innerHTML=h;
+  const ni=$('zoneCardName'),pi=$('zoneCardPrice');
+  if(ni&&editing)ni.addEventListener('input',()=>{if(zoneDraft&&String(zoneDraft.id)===String(zoneSelId)){zoneDraft.name=ni.value;zoneDirty=true;}});
+  if(pi&&editing)pi.addEventListener('input',()=>{if(zoneDraft&&String(zoneDraft.id)===String(zoneSelId)){zoneDraft.price=pi.value;zoneDirty=true;}});
+ }catch(e){}
+}
+function zoneEdUiSync(){
+ try{
+  const mb=$('zoneModeBtn');if(mb)mb.textContent=zoneEditMode?'🟦 Режим: зоны':'🟦 Режим: точки';
+  const editing=!!zoneDraft;
+  const hasSel=!!zoneSelId;
+  const poly=editing&&zoneDraft.type==='poly';
+  const show=(id,vis)=>{const el=$(id);if(el&&el.classList)el.classList.toggle('hidden',!vis);};
+  show('zoneNewCircleBtn',zoneEditMode);
+  show('zoneNewPolyBtn',zoneEditMode);
+  show('zoneDoneBtn',editing);
+  show('zoneCancelBtn',editing||hasSel);
+  show('zoneEditBtn',hasSel&&!editing);
+  show('zoneAddVertBtn',poly);
+  show('zoneDelVertBtn',poly);
+  show('zoneDeleteBtn',hasSel);
+ }catch(e){}
+}
+function zoneValidateDraftGeom(d){
+ if(!d||typeof d!=='object')return {ok:false,reason:'bad_zone',msg:'Зона не задана'};
+ if(d.type==='circle'){
+  if(!zoneValidCenter(d.c))return {ok:false,reason:'no_center',msg:'Кликните на карте — центр круга'};
+  if(zoneValidRadius(d.r)==null)return {ok:false,reason:'bad_radius',msg:'Радиус круга — от 10 до 100000 м'};
+  return {ok:true};
+ }
+ if(d.type==='poly'){
+  const pts=Array.isArray(d.pts)?d.pts:[];
+  if(pts.length<3)return {ok:false,reason:'min_pts',msg:'В полигоне нужно минимум 3 вершины'};
+  if(!(zoneAreaM2({type:'poly',pts:zoneNormPolyPts(pts)})>0))return {ok:false,reason:'zero_area',msg:'Полигон слишком мал'};
+  return {ok:true};
+ }
+ return {ok:false,reason:'bad_type',msg:'Неизвестный тип зоны'};
+}
+function zoneDone(){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(!zoneDraft){zoneSetMsg('Нет активной зоны для сохранения');return {ok:false,reason:'no_draft'};}
+ const g=zoneValidateDraftGeom(zoneDraft);
+ if(!g.ok){zoneSetMsg(g.msg);return g;}
+ if(!zoneCardOpen&&zoneDraft.type==='poly'){
+  zoneCardOpen=true;zoneCollapseFsIfNeeded();zoneRenderCard();zoneEdRender();zoneEdUiSync();
+  zoneSetMsg('Введите название и цену, затем «Сохранить»');
+  return {ok:true,step:'card'};
+ }
+ if(!zoneCardOpen)zoneCardOpen=true;
+ return zoneDraftPersist();
+}
+function zoneDraftPersist(){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(zoneSaving)return {ok:false,reason:'busy'};
+ if(!zoneDraft){zoneSetMsg('Нет активной зоны для сохранения');return {ok:false,reason:'no_draft'};}
+ const v=zoneValidateDraft(zoneDraft);
+ if(!v.ok){zoneSetMsg(v.msg);return v;}
+ const saved=v.zone;
+ const list=(ZONES||[]).slice();
+ const idx=list.findIndex(z=>String(z.id)===String(saved.id));
+ if(idx>=0)list[idx]=saved;else list.push(saved);
+ zoneSaving=true;
+ const finish=res=>{
+  zoneSaving=false;
+  if(!res||!res.ok)return res||{ok:false,reason:'error'};
+  ZONES=zoneNormNode({v:1,list:list});
+  zoneDraft=null;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;
+  zoneAfterDataChange('Зона «'+saved.name+'» сохранена');
+  return {ok:true,zone:saved};
+ };
+ const fail=err=>{zoneSaving=false;const msg=zoneWriteErrText(err);zoneSetMsg(msg);return {ok:false,reason:'write_failed',msg:msg};};
+ let w;
+ try{w=zoneWriteList(list);}catch(e){zoneSaving=false;const msg=zoneWriteErrText(e);zoneSetMsg(msg);return {ok:false,reason:'write_failed',msg:msg};}
+ if(w&&typeof w.then==='function')return w.then(finish,fail);
+ return finish(w);
+}
+function zoneDeleteById(id){
+ if(!zoneIsChiefDisp())return {ok:false,reason:'not-chief'};
+ if(zoneSaving)return {ok:false,reason:'busy'};
+ const sid=String(id==null?'':id);
+ const z=zoneById(sid);
+ if(!z){
+  if(zoneDraft&&String(zoneDraft.id)===sid){
+   zoneDraft=null;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;
+   zoneAfterDataChange('Зона удалена');
+   return {ok:true};
+  }
+  return {ok:false,reason:'not_found'};
+ }
+ if(!zoneConfirm('Удалить зону «'+z.name+'»?'))return {ok:false,reason:'cancel'};
+ const list=(ZONES||[]).filter(x=>String(x.id)!==sid);
+ zoneSaving=true;
+ const finish=res=>{
+  zoneSaving=false;
+  if(!res||!res.ok)return res||{ok:false,reason:'error'};
+  ZONES=zoneNormNode({v:1,list:list});
+  if(zoneDraft&&String(zoneDraft.id)===sid){zoneDraft=null;}
+  if(zoneSelId!=null&&String(zoneSelId)===sid){zoneSelId=null;zoneCardOpen=false;zoneDraft=null;}
+  zoneSelVert=-1;zoneSelEdge=-1;zoneDirty=false;
+  zoneAfterDataChange('Зона удалена');
+  return {ok:true};
+ };
+ const fail=err=>{zoneSaving=false;const msg=zoneWriteErrText(err);zoneSetMsg(msg);return {ok:false,reason:'write_failed',msg:msg};};
+ let w;
+ try{w=zoneWriteList(list);}catch(e){zoneSaving=false;const msg=zoneWriteErrText(e);zoneSetMsg(msg);return {ok:false,reason:'write_failed',msg:msg};}
+ if(w&&typeof w.then==='function')return w.then(finish,fail);
+ return finish(w);
+}
+function zoneDeleteSelected(){
+ if(!zoneSelId){zoneSetMsg('Сначала выберите зону на карте');return {ok:false,reason:'no_sel'};}
+ return zoneDeleteById(zoneSelId);
+}
+function zoneCancel(){
+ zoneDraft=null;zoneSelId=null;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=false;zoneDirty=false;
+ zoneRenderCard();zoneEdRender();zoneEdUiSync();
+ zoneSetMsg('Отменено');
+ return {ok:true};
+}
+function zoneFsBar(bar){
+ try{
+  if(!bar)return;
+  bar.innerHTML+='<button class="btn sm" onclick="zoneToggleMode()">🟦 Зоны</button>'
+   +'<button class="btn sm" onclick="zoneStartCircle()">⭕ Круг</button>'
+   +'<button class="btn sm" onclick="zoneStartPoly()">⬠ Полигон</button>'
+   +'<button class="btn sm green" onclick="zoneDone()">✅ Готово</button>'
+   +'<button class="btn sm gray" onclick="zoneCancel()">✖ Отмена</button>'
+   +'<button class="btn sm" onclick="covToggle()">🛣 Дороги: вкл/выкл</button>';
  }catch(e){}
 }
 </script>
