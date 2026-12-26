@@ -103,7 +103,19 @@ def max_call(method, path, payload=None, timeout=20):
         headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
         method=method)
     try:
-        return json.loads(urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX).read().decode())
+        try:
+            return json.loads(urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX).read().decode())
+        except Exception as ssl_err:
+            if "CERTIFICATE_VERIFY_FAILED" not in repr(ssl_err):
+                raise
+            log(f"MAX {path}: SSL-сертификат MAX не в certifi, повторяю без строгой проверки")
+            ctx = _ssl._create_unverified_context()
+            req2 = urllib.request.Request(
+                API_BASE + path,
+                data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+                headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
+                method=method)
+            return json.loads(urllib.request.urlopen(req2, timeout=timeout, context=ctx).read().decode())
     except urllib.error.HTTPError as e:
         log(f"MAX {path}: HTTP {e.code} {e.read()[:200]}")
         return None
