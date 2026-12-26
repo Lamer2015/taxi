@@ -1,0 +1,19 @@
+{
+  "firebase": {
+    "apiKey": "AIzaSyA3J1C0f3P1_JYPXYOV7VdFDQj8gKAxCm4",
+    "databaseURL": "https://taxi-rozhdestveno-default-rtdb.europe-west1.firebasedatabase.app",
+    "botEmail": "bot.disp3@rzh-taxi.local",
+    "botPassword": "MXk72GZr4Lq3YOeSrz3Q",
+    "botUid": "3l0IkhV01UPvlsb97XZX7MRhN4k2"
+  },
+  "max": {
+    "token": "f9LHodD0cOLOF6gGPub-xc_n2punuVr9U_JRvexg1RnCqj1Qn52gAt9ZgB3_ex-RdAS8zf35gH_WWw7CWXQb",
+    "apiBase": "https://platform-api2.max.ru",
+    "botNick": "id636706583745_bot",
+    "botLink": "https://max.ru/id636706583745_bot"
+  },
+  "poll": {
+    "ordersSec": 20,
+    "updatesTimeoutSec": 8
+  }
+}
