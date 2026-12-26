@@ -209,6 +209,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px">
   <button class="btn sm" onclick="startAddPt()">➕ Добавить точку</button>
   <button class="btn sm" onclick="edMap.invalidateSize();">🔄 Обновить карту</button>
+  <button class="btn sm" onclick="fsMap('edMap')">⤢ Во весь экран</button>
  </div>
  <div id="zoneToolbar" style="border:1px solid #2c3859;border-radius:12px;padding:8px;margin-bottom:6px">
   <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center">
@@ -291,7 +292,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=150;
+const APP_V=151;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
