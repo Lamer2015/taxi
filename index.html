@@ -291,7 +291,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=149;
+const APP_V=150;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -4279,6 +4279,9 @@ function zoneConfirm(msg){
  try{if(typeof confirm==='function')return !!confirm(msg);}catch(e){}
  return true;
 }
+function zoneConfirmDiscard(){
+  return zoneConfirm('Несохранённые изменения зоны будут потеряны. Продолжить?');
+}
 function zoneNewId(){
  let s=null;
  try{if(typeof tkeyGen==='function')s=tkeyGen();}catch(e){s=null;}
@@ -5001,6 +5004,12 @@ function zoneEdRender(){
     if(layer.bindTooltip)layer.bindTooltip(zoneLabelText(z),{permanent:true,direction:'center',className:'zoneTip',interactive:false});
     if(zoneEditMode&&layer.on)layer.on('click',ev=>{
      try{if(ev&&L.DomEvent&&L.DomEvent.stopPropagation)L.DomEvent.stopPropagation(ev);}catch(e){}
+     try{
+      const _d=zoneDraft;
+      const _new=_d&&!zoneById(_d.id);
+      const _drawing=_new&&((_d.type==='poly'&&!zoneCardOpen)||(_d.type==='circle'&&!_d.c));
+      if(_drawing){zoneOnMapClick(ev);return;}
+     }catch(e){}
      zoneEdSelect(z.id,ev&&ev.latlng);
     });
     layer.addTo(zoneEdLayer);
