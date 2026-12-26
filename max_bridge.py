@@ -19,6 +19,12 @@
 import json, os, sys, time, random, threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import urllib.request, urllib.parse, urllib.error
+import ssl as _ssl
+try:
+    import certifi as _certifi
+    _SSL_CTX = _ssl.create_default_context(cafile=_certifi.where())
+except ImportError:
+    _SSL_CTX = None
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CFG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -71,7 +77,7 @@ def fb_idtoken():
         "returnSecureToken": "true"}).encode()
     r = json.loads(urllib.request.urlopen(urllib.request.Request(
         "https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword",
-        data=data), timeout=20).read().decode())
+        data=data), timeout=20, context=_SSL_CTX).read().decode())
     _tok["value"] = r["idToken"]
     _tok["exp"] = time.time() + int(r.get("expiresIn", "3600"))
     log("Firebase: вход выполнен")
@@ -80,7 +86,7 @@ def fb_idtoken():
 def fb_get(path):
     url = f"{DB_URL}/{path.lstrip('/')}.json?auth={fb_idtoken()}"
     try:
-        raw = urllib.request.urlopen(url, timeout=25).read().decode()
+        raw = urllib.request.urlopen(url, timeout=25, context=_SSL_CTX).read().decode()
         return json.loads(raw) if raw not in ("null", "", "{}") else None
     except urllib.error.HTTPError as e:
         log(f"fb_get {path}: HTTP {e.code} {e.read()[:150]}")
@@ -97,7 +103,7 @@ def max_call(method, path, payload=None, timeout=20):
         headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
         method=method)
     try:
-        return json.loads(urllib.request.urlopen(req, timeout=timeout).read().decode())
+        return json.loads(urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX).read().decode())
     except urllib.error.HTTPError as e:
         log(f"MAX {path}: HTTP {e.code} {e.read()[:200]}")
         return None
