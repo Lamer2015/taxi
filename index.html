@@ -292,7 +292,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=151;
+const APP_V=152;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -1337,13 +1337,15 @@ $('eSave').onclick=()=>{
  if(!ep.ok){alert('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)');return;}
  o.phone=$('ePhone').value.trim();o.from=from;o.to=to;o.price=ep.value;o.type=$('eType').value;o.comment=$('eComment').value.trim();o.drvId=$('eDrv').value||null;
  save();beep();$('editForm').classList.add('hidden');editId=null;
+ $('newOrderForm').classList.remove('hidden');
 };
-$('eCancel').onclick=()=>{$('editForm').classList.add('hidden');editId=null;};
+$('eCancel').onclick=()=>{$('editForm').classList.add('hidden');editId=null;$('newOrderForm').classList.remove('hidden');};
 $('eDel').onclick=()=>{
  const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
  o.status='dec';o.eta=null;o.statusT=Date.now();
  if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});
  save();beep();$('editForm').classList.add('hidden');editId=null;
+ $('newOrderForm').classList.remove('hidden');
 };
 function parseOrderPrice(raw){
  const s=String(raw==null?'':raw).trim().replace(',','.');
@@ -1366,16 +1368,35 @@ $('oSave').onclick=()=>{
  if(!pp.ok){priceHintSet('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)','err');return;}
  S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.value,type:$('oType').value,comment:$('oComment').value.trim(),drvId:$('oDrv').value||null,status:'new',created:Date.now(),trackKey:tkeyGen()});
  priceHintSet('');
- save();beep();$('newOrderForm').classList.add('hidden');
+ save();beep();
  ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
 };
 let beepCtx=null;
-function beep(){try{
+function beepUnlock(){try{
  const AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
  if(!beepCtx)beepCtx=new AC();
- if(beepCtx.state==='suspended')beepCtx.resume();
- const o=beepCtx.createOscillator(),g=beepCtx.createGain();o.connect(g);g.connect(beepCtx.destination);o.frequency.value=880;g.gain.value=.3;o.start();setTimeout(()=>o.frequency.value=660,150);setTimeout(()=>o.stop(),350);
+ if(beepCtx.state==='suspended'){const p=beepCtx.resume();if(p&&p.catch)p.catch(()=>{});}
 }catch(e){}}
+function beep(){try{
+ const vib=()=>{try{if(navigator.vibrate)navigator.vibrate([120,80,120]);}catch(e){}};
+ const AC=window.AudioContext||window.webkitAudioContext;if(!AC){vib();return;}
+ if(!beepCtx)beepCtx=new AC();
+ const play=(ctx)=>{try{
+  const t0=ctx.currentTime+0.03;
+  const o=ctx.createOscillator(),g=ctx.createGain();
+  o.connect(g);g.connect(ctx.destination);
+  o.frequency.setValueAtTime(880,t0);o.frequency.setValueAtTime(660,t0+0.15);
+  g.gain.setValueAtTime(0.3,t0);g.gain.setValueAtTime(0.0001,t0+0.32);
+  o.start(t0);o.stop(t0+0.35);
+ }catch(e){}};
+ if(beepCtx.state==='running'){play(beepCtx);vib();return;}
+ vib();
+ const startedAt=Date.now();
+ let p=null;try{p=beepCtx.resume();}catch(e){p=null;}
+ if(p&&typeof p.then==='function')p.then(()=>{if(beepCtx&&beepCtx.state==='running'&&Date.now()-startedAt<1500)play(beepCtx);}).catch(()=>{});
+}catch(e){}}
+try{['pointerdown','touchstart','keydown'].forEach(ev=>document.addEventListener(ev,beepUnlock,{capture:true,passive:true}));}catch(e){}
+try{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')beepUnlock();});}catch(e){}
 
 /* ---- настройки и документы водителя ---- */
 let lastPendKey=null;
@@ -1398,6 +1419,7 @@ function fillDrvSettings(){
  +'<input id="sBirth" type="date" value="'+esc(d&&d.birth||'')+'"'+(pd?' disabled':'')+'>'
  +(pd?'':'<button class="btn" id="sSave">Отправить на подтверждение</button>')
  +'<div style="margin-top:10px"><label style="display:flex;gap:8px;align-items:center;color:#cfd4e0;font-size:13px;line-height:1.4"><input type="checkbox" id="sTrackDeny"'+((d&&d.trackDeny)?' checked':'')+'> <span>Запретить трекинг — клиент не увидит, где едет машина</span></label></div>'
++'<div style="margin-top:10px"><button class="btn gray" id="sSoundTest" type="button">🔊 Проверить звук</button><span style="color:#8b93a7;font-size:12px;margin-left:8px">звук нового заказа</span></div>'
  +'</div>'
  +'<div class="card"><div class="h2">Документы</div>'
  +(hasDocs?'<div class="docok">✅ Документы загружены — их видит только руководитель</div>':'<div style="color:#8b93a7;font-size:13px;margin-bottom:4px">Документы пока не загружены — загрузите фото паспорта и водительского удостоверения</div>')
@@ -1444,6 +1466,12 @@ function fillDrvSettings(){
  dd.trackDeny=!!td.checked;save();
  alert(dd.trackDeny?'Трекинг запрещён — клиент не увидит машину':'Трекинг разрешён — клиент увидит машину на карте');
  updTrackWatch();
+ };
+ const st=$('sSoundTest');
+ if(st)st.onclick=()=>{
+  try{beepUnlock();}catch(e){}
+  try{beep();}catch(e){}
+  alert('Если звука не было: проверь громкость «Медиа» и «Уведомления», режим «Не беспокоить», звук сайта (в браузере: Настройки сайтов → Звук) и звук чата с ботом в MAX.');
  };
 }
 let etaPickId=null;
@@ -1719,17 +1747,30 @@ function showNotifBar(title,body){
  el.innerHTML='<b>'+esc(title)+'</b>'+(body?' — '+esc(body):'')+'<div style="color:#8b93a7;font-size:12px;margin-top:2px">'+fmtT(Date.now())+' · нажми, чтобы скрыть</div>';
  el.classList.remove('hidden');
 }
+function sysNotifyFallback(title,body){
+ let ok=false;
+ try{if(('Notification' in window)&&typeof Notification!=='undefined'&&Notification.permission==='granted'){new Notification(title,{body:body||''});ok=true;}}catch(e){}
+ if(!ok){try{showNotifBar(title,body);}catch(e2){}}
+}
 function notify(title,body){
  try{beep();}catch(e){}
- let sysOk=false;
+ let handled=false;
+ const fb=()=>{if(handled)return;handled=true;try{sysNotifyFallback(title,body);}catch(e){}};
  try{
   if(('Notification' in window)&&typeof Notification!=='undefined'){
    if(Notification.permission==='granted'){
-    try{new Notification(title,{body:body||''});sysOk=true;}catch(e){sysOk=false;}
+    if(navigator.serviceWorker&&navigator.serviceWorker.ready&&typeof Promise!=='undefined'&&typeof Promise.race==='function'){
+     const opts={body:body||'',tag:'taxi',renotify:true,vibrate:[120,80,120]};
+     const showP=Promise.resolve(navigator.serviceWorker.ready).then(reg=>reg.showNotification(title,opts));
+     const guardP=new Promise((_,rej)=>{setTimeout(()=>rej(new Error('sw-notify-timeout')),3000);});
+     Promise.race([showP,guardP]).then(()=>{handled=true;},()=>{fb();});
+     return;
+    }
+    fb();return;
    }else if(Notification.permission==='default'){updateNotifBtn();}
   }
- }catch(e){sysOk=false;}
- if(!sysOk){try{showNotifBar(title,body);}catch(e){}}
+ }catch(e){}
+ if(!handled){handled=true;try{showNotifBar(title,body);}catch(e){}}
 }
 $('btnNotify').onclick=()=>{
  try{
@@ -2495,7 +2536,6 @@ function render(){
  }
 }
 
-if('serviceWorker' in navigator){window.addEventListener('load',()=>{navigator.serviceWorker.register('sw.js').catch(()=>{});});}
 let verBusy=false;
 function checkVer(){
  if(verBusy||!navigator.onLine)return;
@@ -2503,18 +2543,13 @@ function checkVer(){
   if(!j||!(+j.v>APP_V))return;
   verBusy=true;
   const isVerFile=/\/versions\/index_v\d+\.html/.test(location.pathname);
-  const prefV=(+localStorage.getItem('tvPrefV')||0);
-  if(profile&&profile.chief&&prefV&&prefV<APP_V&&!isVerFile){
-   location.replace('versions/index_v'+prefV+'.html');
-   return;
-  }
   if(document.getElementById('verbar'))return;
   const b=document.createElement('div');
   b.id='verbar';
   b.style.cssText='position:fixed;left:10px;right:10px;bottom:14px;z-index:9999;background:#ffd54a;color:#111;padding:10px 12px;border-radius:12px;font-weight:700;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.45)';
   b.innerHTML='<div style="flex:1">🆕 Вышло обновление приложения</div><button id="verBtn" style="padding:9px 16px;border:none;border-radius:10px;background:#1a2140;color:#fff;font-weight:700">Обновить</button>';
   document.body.appendChild(b);
-  document.getElementById('verBtn').onclick=()=>{try{localStorage.setItem('tvPrefV',j.v);}catch(e){}location.replace((isVerFile?'../':'')+'?v='+j.v);};
+  document.getElementById('verBtn').onclick=()=>{location.replace((isVerFile?'../':'')+'?v='+j.v);};
  }).catch(()=>{});
 }
 checkVer();
@@ -2571,7 +2606,7 @@ if(SUPPORT_EMAIL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getEl
 #mapInfo{padding:8px 14px;color:#cfd4e0;font-size:13px}
 .ltTiles{filter:brightness(1.07) saturate(.8) contrast(.96) sepia(.06)}
 </style>
-<div id="mapModal" class="hidden"><div class="map-box"><div class="map-head"><span id="mapTitle">🗺 Маршрут</span><button onclick="navCenterMe()">📍</button><button onclick="closeRouteMap()">✕</button></div><div id="mapEta"></div><div id="mapStep"></div><div id="mapNext"></div><div id="mapWrap"><div id="mapDiv"></div></div><div id="mapInfo"></div></div></div>
+<div id="mapModal" class="hidden"><div class="map-box"><div class="map-head"><span id="mapTitle">🗺 Маршрут</span><button id="mapFollowBtn" onclick="navCenterMe()">📍 Следить</button><button onclick="closeRouteMap()">✕</button></div><div id="mapEta"></div><div id="mapStep"></div><div id="mapNext"></div><div id="mapWrap"><div id="mapDiv"></div></div><div id="mapInfo"></div></div></div>
 <script>
 const GEO={"гаврил": [53.36541, 50.12231], "гаврил ост": [53.36541, 50.12231], "колония": [53.25677, 50.02125], "маг": [53.31213, 50.11063], "магаз": [53.31213, 50.11063], "новинки": [53.24756, 49.91103], "подгоры": [53.31666, 50.11057], "подгоры источник": [53.3199, 50.11466], "усинк": [53.25708, 50.08484], "тарновое": [53.27634, 49.94801], "выполз": [53.29433, 50.11878], "шелехм": [53.24403, 49.86444], "шелехм лес": [53.246, 49.86], "конюшня": [53.24846, 50.07723], "юбилейн": [53.24846, 50.07723]};
 function normPt(s){return (s||'').toLowerCase().replace(/ё/g,'е').replace(/[.$#[\]]/g,' ').replace(/\s+/g,' ').trim();}
@@ -2592,14 +2627,16 @@ function distM(a,b){const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1]
 let srvOff=0;
 try{firebase.database().ref('.info/serverTimeOffset').on('value',s=>{srvOff=+s.val()||0;});}catch(e){}
 function nowS(){return Date.now()+srvOff;}
-let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null,rBuiltFrom=null;
+let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null,rBuiltFrom=null,rFollow=0,rFollowed=0,rFollowT=0,rProgZoom=0;
 function manIcon(st){const m=(st&&st.maneuver)||{};const t=m.type||'';const md=m.modifier||'';
  if(t==='arrive')return '🏁';if(t==='depart')return '⬆';if(t==='roundabout'||t==='rotary')return '⭮';
  if(md==='left')return '⬅';if(md==='right')return '➡';if(md==='slight left')return '↖';if(md==='slight right')return '↗';
  if(md==='sharp left')return '↰';if(md==='sharp right')return '↱';if(md==='uturn')return '⤺';
  return '⬆';}
 function arrowLabel(st){return '<span class="mi">'+manIcon(st)+'</span><span>'+stepText(st)+'</span>';}
-function navCenterMe(){rUserDragged=0;if(rPos&&rMap)rMap.setView(rPos,17);}
+function navFollowBtnSync(){const b=document.getElementById('mapFollowBtn');if(!b)return;b.style.background=rFollow?'#2f7de1':'#2a2f3d';b.style.color='#fff';}
+function rSetView(c,z,o){rProgZoom++;try{rMap.setView(c,z,o);}finally{rProgZoom--;}}
+function navCenterMe(){if(rMap){rFollow=rFollow?0:1;rFollowT=0;rUserDragged=0;if(rFollow&&rPos)rSetView(rPos,Math.max(rMap.getZoom(),17),{animate:false});}navFollowBtnSync();}
 function posMarkerIcon(deg){const h='<div style="width:0;height:0;border-left:10px solid transparent;border-right:10px solid transparent;border-bottom:24px solid #2f7de1;filter:drop-shadow(0 2px 4px rgba(0,0,0,.6));transform:rotate('+(deg||0)+'deg)"></div>';
  return L.divIcon({className:'',iconSize:[24,26],iconAnchor:[12,13],html:h});}
 function stepText(st){
@@ -2611,7 +2648,7 @@ function stepText(st){
 function clearRouteLayers(){if(!rMap)return;rMap.eachLayer(l=>{if(l._routeLayer)rMap.removeLayer(l);});rPosMarker=null;}
 function markerAt(latlng,label,color){
  const ic=L.divIcon({className:'',html:'<div style="width:26px;height:26px;border-radius:50%;background:'+color+';border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;color:#fff;font-size:12px;font-weight:800">'+label+'</div>',iconSize:[26,26],iconAnchor:[13,13]});
- return L.marker(latlng,{icon:ic}).addTo(rMap);
+ const mk=L.marker(latlng,{icon:ic}).addTo(rMap);mk._routeLayer=1;return mk;
 }
 function buildRoute(start,dest,destLabel,src){
  const $info=document.getElementById('mapInfo');
@@ -2669,9 +2706,8 @@ function startWatch(destLabel){
   if(rBuiltFrom==='pt'&&rDest){buildRoute(rPos,rDest,destLabel,'pos');}
   rPosMarker.setLatLng(rPos);
   rPosMarker.setIcon(posMarkerIcon(rHeadDeg));
-  if(!rUserDragged)rMap.panTo(rPos,{animate:true,duration:0.5});
-  const md=document.getElementById('mapDiv');
-  if(md){md.style.transform='rotate('+(-(rHeadDeg||0)).toFixed(1)+'deg) scale(1.45)';}
+  if(!rFollowed&&!rUserDragged){rFollowed=1;rSetView(rPos,17,{animate:false});}
+  if(rFollow){const nowC=Date.now();const c=rMap.getCenter();if(distM([c.lat,c.lng],rPos)>15&&nowC-rFollowT>2000){rFollowT=nowC;rSetView(rPos,rMap.getZoom(),{animate:false});}}
   const dTo=distM(rPos,rDest);
   if(dTo<60){document.getElementById('mapStep').innerHTML='<span class="mi">🏁</span><span>Вы на месте — '+destLabel+'</span>';document.getElementById('mapNext').textContent='';return;}
   if(rLine){
@@ -2714,10 +2750,10 @@ function openRouteMap(id){
  document.getElementById('mapStep').textContent='Строим маршрут…';
  const $etaEl=document.getElementById('mapEta');if($etaEl)$etaEl.textContent='';
  const $nxt=document.getElementById('mapNext');if($nxt)$nxt.textContent='';
- rPrev=null;rHeadDeg=null;rUserDragged=0;
- if(!rMap){rMap=L.map('mapDiv',{zoomControl:false});L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;});}
- setTimeout(()=>rMap.invalidateSize(),150);
- rMap.setView([53.2303,50.0603],13);
+ rPrev=null;rHeadDeg=null;rUserDragged=0;rFollow=0;rFollowed=0;navFollowBtnSync();
+ if(!rMap){rMap=L.map('mapDiv',{zoomControl:false});L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;if(rFollow){rFollow=0;navFollowBtnSync();}});rMap.on('zoomstart',()=>{if(rProgZoom)return;if(rFollow){rFollow=0;navFollowBtnSync();}});}
+ setTimeout(()=>{if(!rMap)return;rMap.invalidateSize();},150);
+ if(rPos)rMap.setView(rPos,rMap.getZoom(),{animate:false});else rMap.setView([53.2303,50.0603],13);
  const target=findPt(destName);
  const $info=document.getElementById('mapInfo');
  if(!target){$info.textContent='Точку «'+destName+'» не распознал — сообщите Павлу';document.getElementById('mapStep').textContent='Точка не найдена';return;}
@@ -2726,7 +2762,7 @@ function openRouteMap(id){
   $info.textContent='Получаю вашу геолокацию…';
   navigator.geolocation.getCurrentPosition(p=>{
    rPos=[p.coords.latitude,p.coords.longitude];
-   buildRoute(rPos,dest,label);
+   buildRoute(rPos,dest,label,'pos');
    startWatch(label);
   },e=>{
    $info.textContent='Жду вашу геолокацию — разрешите доступ. Пока показан маршрут между точками';
@@ -2744,9 +2780,11 @@ function closeRouteMap(){
  document.getElementById('mapModal').classList.add('hidden');
  if(rWatch){navigator.geolocation.clearWatch(rWatch);rWatch=null;}
  if(rMap){rMap.remove();rMap=null;}
- rSteps=[];rIdx=0;rPos=null;rDest=null;rBuiltFrom=null;
+ rSteps=[];rIdx=0;rPos=null;rDest=null;rBuiltFrom=null;rFollow=0;rFollowed=0;
  const _md=document.getElementById('mapDiv');if(_md)_md.style.transform='';
 }
+try{['resize','orientationchange'].forEach(ev=>{window.addEventListener(ev,()=>{if(rMap)try{rMap.invalidateSize();}catch(e){}});});}catch(e){}
+try{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&rMap)setTimeout(()=>{try{if(rMap)rMap.invalidateSize();}catch(e){}},60);});}catch(e){}
 const CHIEF_UID='G6rkaawZe2gVKpAIF8ANkx16hnp1';
 function isChief(){return role==='disp'&&(!!(profile&&profile.chief)||uid===CHIEF_UID);}
 const PAYEE={name:'ИП Чистяков Павел Геннадьевич',short:'ИП ЧИСТЯКОВ ПАВЕЛ ГЕННАДЬЕВИЧ',inn:'636706583745',ogrn:'325632700022782',acc:'40802810454740007649',accPretty:'40802 810 4 5474 0007649',bank:'ПОВОЛЖСКИЙ БАНК ПАО СБЕРБАНК',bic:'043601607',purpose:'Оплата комиссии такси'};
@@ -4758,7 +4796,7 @@ function zoneAfterDataChange(msg){
 }
 function zoneCollapseFsIfNeeded(){
  try{
-  if(typeof document!=='undefined'&&document.body&&document.body.classList&&document.body.classList.contains('fsOn')&&typeof fsMap==='function'&&typeof edMap!=='undefined'&&edMap)fsMap('edMap');
+  const el=$('edMap');if(typeof fsMap==='function'&&el&&el.__fs)fsMap('edMap');
  }catch(e){}
 }
 
@@ -5063,6 +5101,7 @@ function zoneEdSelect(id,latlng){
   if(zoneDirty&&zoneSelId!==id&&!zoneConfirmDiscard())return {ok:false,reason:'cancel'};
   if(zoneDraft&&String(zoneDraft.id)!==String(id)){zoneDraft=null;zoneDirty=false;}
   zoneSelId=id;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=true;
+  zoneCollapseFsIfNeeded();
   zoneRenderCard();zoneEdRender();zoneEdUiSync();
   return {ok:true};
  }catch(e){return {ok:false,reason:'error'};}
@@ -5124,6 +5163,7 @@ function zoneCardEdit(){
  if(zoneDraft&&String(zoneDraft.id)===String(zoneSelId))return {ok:true};
  zoneDraft=zoneClone(z);if(!zoneDraft)return {ok:false,reason:'error'};
  zoneDirty=false;zoneSelVert=-1;zoneSelEdge=-1;zoneCardOpen=true;
+ zoneCollapseFsIfNeeded();
  zoneRenderCard();zoneEdRender();zoneEdUiSync();
  zoneSetMsg('Редактирование зоны «'+z.name+'»');
  return {ok:true};

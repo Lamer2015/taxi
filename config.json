@@ -13,7 +13,7 @@
     "botLink": "https://max.ru/id636706583745_bot"
   },
   "poll": {
-    "ordersSec": 20,
+    "ordersSec": 8,
     "updatesTimeoutSec": 8
   }
 }
