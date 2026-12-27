@@ -10,7 +10,8 @@
     "token": "",
     "apiBase": "https://platform-api2.max.ru",
     "botNick": "id636706583745_bot",
-    "botLink": "https://max.ru/id636706583745_bot"
+    "botLink": "https://max.ru/id636706583745_bot",
+    "mode": "poll"
   },
   "poll": {
     "ordersSec": 8,

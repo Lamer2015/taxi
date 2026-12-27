@@ -74,6 +74,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
+<script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
 
 </head>
 <body>
@@ -259,6 +260,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
  <div id="fmtBox" class="card hidden" style="margin-top:14px"></div>
  <div id="roadTariffBox" class="card hidden" style="margin-top:14px"></div>
+ <div class="card" id="pushCardDisp" style="margin-top:14px"><div class="h2">🔔 Push-уведомления</div><div style="color:#8b93a7;font-size:13px;margin-bottom:4px" id="pushStateDisp"></div><button class="btn" type="button" onclick="pushEnable()">Включить push-уведомления</button><div style="color:#8b93a7;font-size:12px;margin-top:6px">Приходят о новых заказах, даже когда приложение закрыто (Android Chrome, ПК). На iPhone — только если приложение добавлено на экран «Домой».</div></div>
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
@@ -285,6 +287,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="dSubData"><div id="drvSettings"></div></div>
  <div id="dSubHist" class="hidden"><div id="drvHist"></div></div>
  <div id="dSubSums" class="hidden"><div id="drvSums"></div></div>
+ <div class="card" id="pushCardDrv" style="margin-top:14px"><div class="h2">🔔 Push-уведомления</div><div style="color:#8b93a7;font-size:13px;margin-bottom:4px" id="pushStateDrv"></div><button class="btn" type="button" onclick="pushEnable()">Включить push-уведомления</button><div style="color:#8b93a7;font-size:12px;margin-top:6px">Приходят о новых заказах, даже когда приложение закрыто (Android Chrome, ПК). На iPhone — только если приложение добавлено на экран «Домой».</div></div>
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDrv" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button></div>
  </div>
  </div>
@@ -292,7 +295,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=152;
+const APP_V=153;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -441,6 +444,8 @@ function syncSnapAll(){syncSnapOrders();syncSnapDrivers();}
 function _applyRootData(r){
  FMT.orders=_fmtOfRaw(r.orders);FMT.drivers=_fmtOfRaw(r.drivers);
  S.drivers=driversValToArr(r.drivers);S.orders=ordersValToArr(r.orders);S.drvRaw=r.drv||{};
+ const _fd=dropFiredDrivers();
+ if(_fd.length){const p={};_fd.forEach(id=>{p['drivers/'+id]=null;});try{rootDb.update(p).catch(()=>{});}catch(e){}}
  syncSnapAll();
  if(mergeDrv(S.orders,S.drivers,r.drv))save();
  norm();render();syncNotifs();
@@ -536,7 +541,10 @@ function _drvPathsFor(oc,dc){
  });
  dc.removed.forEach(r=>{
   const uid2=(r.old&&r.old.uid)?String(r.old.uid):'';
-  if(uid2){p['drv/'+uid2+'/me']=null;p['drv/'+uid2+'/pend']=null;}
+  if(uid2){
+   const me=Object.assign({},r.old);delete me.pend;me.onShift=false; /* архив водителя (ставка, оплаты, histClear) — не теряем при отстранении */
+   p['drv/'+uid2+'/me']=me;p['drv/'+uid2+'/pend']=null;
+  }
  });
  return p;
 }
@@ -597,7 +605,21 @@ function _dispSave(){
  }
 }
 let usersSelfRef=null,drvLiveRef=null,dispSyncT=null;
-function onUsersAll(snap){USERS=snap.val()||{};if(profile&&profile.chief)migrateDocsOnce();if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();}
+function dropFiredDrivers(){
+ if(!S||role!=='disp'||!Array.isArray(S.drivers)||!USERS)return [];
+ const ids=[];
+ S.drivers.forEach(d=>{if(!d)return;const u=USERS[String(d.id)];if(u&&u.status==='fired')ids.push(String(d.id));});
+ if(!ids.length)return [];
+ S.drivers=S.drivers.filter(d=>!d||ids.indexOf(String(d.id))<0);
+ return ids;
+}
+function onUsersAll(snap){
+ USERS=snap.val()||{};
+ if(profile&&profile.chief)migrateDocsOnce();
+ const _fd=dropFiredDrivers();
+ if(_fd.length){try{save();}catch(e){}}
+ if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();
+}
 function onUsersSelf(snap){
  const p=snap.val();if(!p)return;
  profile=p;
@@ -689,7 +711,9 @@ function onDriversLive(snap){
  const raw=snap.val();
  FMT.drivers=_fmtOfRaw(raw);
  S.drivers=driversValToArr(raw);
+ const _fd=dropFiredDrivers();
  syncSnapDrivers();
+ if(_fd.length){const p={};_fd.forEach(id=>{p['drivers/'+id]=null;});try{rootDb.update(p).catch(()=>{});}catch(e){}}
  dispSyncSoon();
 }
 function onDrvAllLive(snap){if(!S||role!=='disp')return;S.drvRaw=snap.val()||{};dispSyncSoon();}
@@ -795,6 +819,8 @@ function enterApp(){
  if('Notification' in window)updateNotifBtn();
  lastNotif=null;
  render();
+ try{pushUiSync();}catch(e){}
+ try{Promise.resolve(pushAutoRefresh()).catch(()=>{});}catch(e){}
 }
 function logoutAndReload(){try{auth.signOut().catch(()=>{}).then(()=>location.reload());}catch(e){location.reload();}}
 $('btnLogout').onclick=logoutAndReload;
@@ -1100,11 +1126,13 @@ function addManualDrv(){
 }
 function fireUser(id){
  if(!profile||!profile.chief)return;
- if(!confirm('Отстранить водителя от работы?'))return;
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- if(!d.uid){delDrv(id);return;}
+ if(!d.uid){delDrv(id);return;} /* ручной водитель (без Auth-аккаунта) — как раньше: удаляется (delDrv), fired не ставим */
+ if(!confirm('Отстранить водителя от работы?\n\nКарточка уйдёт из активного списка в «Отстранённые» (видит только руководитель). История заказов, ставка и оплаты сохранятся.'))return;
  usersDb.child(d.uid).update({status:'fired',firedAt:Date.now()});
  usersDb.child(d.uid+'/events').push({t:Date.now(),act:'отстранён диспетчером'});
+ if(USERS[d.uid]&&typeof USERS[d.uid]==='object')USERS[d.uid].status='fired';
+ if(expandedDrv===String(id))expandedDrv=null;
  S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));save();
 }
 function hireUser(id){
@@ -1112,8 +1140,17 @@ function hireUser(id){
  const u=USERS[id];if(!u)return;
  usersDb.child(id).update({status:'ok',reHiredAt:Date.now()});
  usersDb.child(id+'/events').push({t:Date.now(),act:'возвращён в работу'});
+ if(USERS[id]&&typeof USERS[id]==='object')USERS[id].status='ok';
  if(!S.drivers.some(d=>String(d.id)===String(id))){
- S.drivers.push({id:id,uid:id,name:u.fio,phone:u.phone,car:u.car||'',carNum:u.carNum||'',onShift:false});save();
+  const raw=(S.drvRaw&&S.drvRaw[id])||{};
+  const me=(raw&&raw.me&&typeof raw.me==='object')?raw.me:null;
+  const nd=Object.assign({id:id,uid:id},me||{});
+  nd.id=id;nd.uid=id;
+  nd.name=nd.name||u.fio||'';nd.phone=nd.phone||u.phone||'';nd.car=nd.car||u.car||'';nd.carNum=nd.carNum||u.carNum||'';nd.birth=nd.birth||u.birth||'';
+  nd.onShift=false;delete nd.pend;
+  if(raw.pend)nd.pend=raw.pend;
+  try{if(S.drvRaw&&S.drvRaw[id]){const m=Object.assign({},nd);delete m.pend;S.drvRaw[id].me=m;}}catch(e){}
+  S.drivers.push(nd);save();
  }
  render();
 }
@@ -1126,7 +1163,7 @@ function drvHist(d){
  const rate=drvRateOf(d);
  const tot=all.reduce((s,o)=>s+oTotal(o)-drvCommission(o,rate),0);
  const comm=all.reduce((s,o)=>s+drvCommission(o,rate),0);
- return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round(oTotal(o)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+(profile&&profile.chief?`<div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс накоплений</button></div>`:'')+'</div>';
+ return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round(oTotal(o)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+(profile&&profile.chief&&S.drivers.some(x=>String(x.id)===String(d.id))?`<div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс накоплений</button></div>`:'')+'</div>';
 }
 
 /* ---- водители ---- */
@@ -1793,6 +1830,69 @@ function updateNotifBtn(){
  else if(Notification.permission==='denied'){b.classList.remove('green');b.classList.add('gray');b.textContent='🔕 Уведомления запрещены — нажмите для инструкции';b.disabled=false;}
  else{b.classList.remove('green');b.classList.remove('gray');b.textContent='🔔 Включить уведомления';b.disabled=false;}
 }
+/* ---- push-уведомления (FCM web-push, v153) ---- */
+let FCM_VAPID_KEY='BLaYomOzjsCnhulePJ5hpQMJbRVaZQMZE2Riy5FlLDYpSlCDPL5GCVIVL8tRwHI_v2j2ZpXHO2hGkq1NAe7s9U8'; /* публичный VAPID-ключ (пара сгенерирована для проекта; приватный ключ — только env Render VAPID_PRIVATE + импорт пары в Firebase Console → Cloud Messaging → Web Push certificates) */
+function fcmKeyOf(tok){let h=2166136261>>>0;for(let i=0;i<tok.length;i++){h^=tok.charCodeAt(i);h=Math.imul(h,16777619)>>>0;}return 'k'+h.toString(16)+'_'+tok.length;}
+function fcmSupported(){return ('Notification' in window)&&('serviceWorker' in navigator)&&(typeof firebase!=='undefined')&&(typeof firebase.messaging==='function');}
+function fcmMessaging(){try{if(!window.__fcmMess)window.__fcmMess=firebase.messaging();return window.__fcmMess;}catch(e){return null;}}
+function pushStateText(){
+ if(!fcmSupported()||!FCM_VAPID_KEY)return 'Push-уведомления не настроены (нужен VAPID-ключ и поддержка браузера).';
+ if(Notification.permission==='denied')return 'Уведомления запрещены в настройках браузера — разрешите их для сайта.';
+ if(Notification.permission==='granted')return window.__pushToken?'✅ Push включены на этом устройстве':'Уведомления разрешены — нажмите «Включить push-уведомления».';
+ return 'Нажмите «Включить push-уведомления» — браузер спросит разрешение.';
+}
+function pushUiSync(){
+ try{const t=pushStateText();['pushStateDisp','pushStateDrv'].forEach(id=>{const e=$(id);if(e)e.textContent=t;});}catch(e){}
+}
+async function pushSaveToken(tok){
+ try{
+  const snap=await usersDb.child(uid+'/fcmTokens').once('value');
+  const cur=(snap&&snap.val)?snap.val():null;
+  if(cur&&typeof cur==='object'){
+   for(const k in cur){const r=cur[k];if(r&&r.token===tok)return {saved:false,same:true,key:k};}
+  }
+  const key=fcmKeyOf(tok);
+  await usersDb.child(uid+'/fcmTokens/'+key).set({token:tok,t:Date.now(),ua:String(navigator.userAgent||'').slice(0,120)});
+  return {saved:true,same:false,key:key};
+ }catch(e){return {saved:false,same:false,err:String((e&&e.message)||e)};}
+}
+async function pushRegister(manual){
+ const say=m=>{if(manual)try{alert(m);}catch(e){}};
+ if(!fcmSupported()){say('Push-уведомления не поддерживаются этим браузером.');return {ok:false,reason:'unsupported'};}
+ if(!FCM_VAPID_KEY){say('Push-уведомления не настроены: не задан VAPID-ключ.');return {ok:false,reason:'no_vapid'};}
+ if(!uid){return {ok:false,reason:'no_uid'};}
+ try{
+  let perm=Notification.permission;
+  if(perm==='default')perm=await Notification.requestPermission();
+  if(perm!=='granted'){say('Уведомления не разрешены — включите их в настройках браузера для этого сайта.');pushUiSync();return {ok:false,reason:'permission'};}
+  const reg=await navigator.serviceWorker.ready;
+  const m=fcmMessaging();if(!m)throw new Error('FCM messaging недоступен');
+  const tok=await m.getToken({vapidKey:FCM_VAPID_KEY,serviceWorkerRegistration:reg});
+  if(!tok)throw new Error('пустой токен');
+  window.__pushToken=tok;
+  try{localStorage.setItem('taxiPushOn','1');}catch(e){}
+  const r=await pushSaveToken(tok);
+  say(r.saved?'Push-уведомления включены ✅':(r.same?'Push-уведомления уже включены ✅':'Push-уведомления включены ✅'));
+  pushUiSync();
+  return {ok:true,saved:!!r.saved,same:!!r.same,token:tok};
+ }catch(e){say('Не удалось включить push: '+((e&&e.message)||e));pushUiSync();return {ok:false,reason:'error',err:String((e&&e.message)||e)};}
+}
+function pushEnable(){try{Promise.resolve(pushRegister(true)).catch(()=>{});}catch(e){}}
+async function pushAutoRefresh(){
+ try{
+  if(!fcmSupported()||!FCM_VAPID_KEY||!uid)return;
+  if(Notification.permission!=='granted')return;
+  let on=false;try{on=localStorage.getItem('taxiPushOn')==='1';}catch(e){}
+  if(!on)return;
+  const reg=await navigator.serviceWorker.ready;
+  const m=fcmMessaging();if(!m)return;
+  const tok=await m.getToken({vapidKey:FCM_VAPID_KEY,serviceWorkerRegistration:reg});
+  if(!tok)return;
+  window.__pushToken=tok;
+  await pushSaveToken(tok);
+  pushUiSync();
+ }catch(e){}
+}
 function syncNotifs(){
  if(!S||!uid)return;
  const cur={};S.orders.forEach(o=>cur[String(o.id)]=o.status);
@@ -1812,7 +1912,8 @@ function syncNotifs(){
  if(prev==='new'&&o.status==='acc')notify('✅ Заказ принят',(o.eta?'приедет через ~'+o.eta+' мин · ':'')+(o.from||'')+' → '+(o.to||''));
  if(prev==='acc'&&o.status==='way')notify('🚗 Водитель выехал',(o.from||'')+' → '+(o.to||''));
  if(prev&&prev!=='dec'&&o.status==='dec')notify('❌ Заказ отменён',(o.from||'')+' → '+(o.to||''));
- if(prev&&prev!=='done'&&o.status==='done')notify('🏁 Заказ выполнен',(o.from||'')+' → '+(o.to||''));
+ /* v153 (G2): статус «выполнен» больше не показывает баннер/уведомление над списком (он в карточке заказа и в истории), но звук и вибрация остаются */
+ if(prev&&prev!=='done'&&o.status==='done'){try{beep();}catch(e){}}
  });
  }
  lastNotif=cur;
@@ -2481,7 +2582,8 @@ function render(){
  const showFired=!!(profile&&profile.chief);
  $('firedHdr').classList.toggle('hidden',!showFired);
  const fired=showFired?Object.entries(USERS).filter(([id,u])=>u&&u.status==='fired'):[];
- $('firedList').innerHTML=showFired?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span style="font-size:17px;font-weight:700">${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm" onclick="expandDrv('${id}')">📄 История</button><button class="btn sm" style="margin-left:auto" onclick="hireUser('${id}')">Вернуть в работу</button></div>${expandedDrv===String(id)?drvHist({id:id}):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>';
+ const firedArch=id=>{const m=(S.drvRaw&&S.drvRaw[id]&&S.drvRaw[id].me&&typeof S.drvRaw[id].me==='object')?S.drvRaw[id].me:null;return Object.assign({id:id},m||{});};
+ $('firedList').innerHTML=showFired?(fired.length?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span style="font-size:17px;font-weight:700">${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center"><button class="btn sm" onclick="expandDrv('${id}')">📄 История</button><button class="btn sm" style="margin-left:auto" onclick="hireUser('${id}')">Вернуть в работу</button></div>${expandedDrv===String(id)?drvHist(firedArch(id)):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>'):'';
  const pend=Object.entries(USERS).filter(([id,u])=>u&&u.status==='pending');
  $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>{const fl=uDocsFlags(u);return `<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${u.role==='disp'?'диспетчер':'водитель'}</b></div><div class="stat"><span>Телефон</span><b>${u.phone?`<a class="link" href="tel:${esc(u.phone)}">${esc(u.phone)}</a>`:'—'}</b></div>${u.role==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${bdFmt(u.birth)}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div>${u.role==='drv'?((fl.passport||fl.license)?`<div class="stat"><span>Документы</span><b style="color:#7ee08a">загружены</b></div>${fl.passport?`<button class="btn sm" onclick="showDocOne('${id}','passport')">🖼 Паспорт</button>`:''}${fl.license?`<button class="btn sm" onclick="showDocOne('${id}','license')">🖼 Права</button>`:''}`:`<div class="stat"><span>Документы</span><b style="color:#ff8a8a">не загружены</b></div>`):''}<div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`;}).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
  const act=S.orders.filter(o=>!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
@@ -2627,7 +2729,7 @@ function distM(a,b){const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1]
 let srvOff=0;
 try{firebase.database().ref('.info/serverTimeOffset').on('value',s=>{srvOff=+s.val()||0;});}catch(e){}
 function nowS(){return Date.now()+srvOff;}
-let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null,rBuiltFrom=null,rFollow=0,rFollowed=0,rFollowT=0,rProgZoom=0;
+let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null,rBuiltFrom=null,rFollow=0,rFollowed=0,rFollowT=0,rProgZoom=0,rBuildT=0;
 function manIcon(st){const m=(st&&st.maneuver)||{};const t=m.type||'';const md=m.modifier||'';
  if(t==='arrive')return '🏁';if(t==='depart')return '⬆';if(t==='roundabout'||t==='rotary')return '⭮';
  if(md==='left')return '⬅';if(md==='right')return '➡';if(md==='slight left')return '↖';if(md==='slight right')return '↗';
@@ -2651,6 +2753,7 @@ function markerAt(latlng,label,color){
  const mk=L.marker(latlng,{icon:ic}).addTo(rMap);mk._routeLayer=1;return mk;
 }
 function buildRoute(start,dest,destLabel,src){
+ rBuildT=Date.now();
  const $info=document.getElementById('mapInfo');
  $info.textContent='Строим маршрут…';
  fetch('https://router.project-osrm.org/route/v1/driving/'+start[1]+','+start[0]+';'+dest[1]+','+dest[0]+'?overview=full&geometries=geojson&steps=true').then(r=>r.json()).then(j=>{
@@ -2703,7 +2806,7 @@ function startWatch(destLabel){
    }
   }
   rPrev=rPos;
-  if(rBuiltFrom==='pt'&&rDest){buildRoute(rPos,rDest,destLabel,'pos');}
+  if(rBuiltFrom==='pt'&&rDest&&Date.now()-rBuildT>12000){buildRoute(rPos,rDest,destLabel,'pos');}
   rPosMarker.setLatLng(rPos);
   rPosMarker.setIcon(posMarkerIcon(rHeadDeg));
   if(!rFollowed&&!rUserDragged){rFollowed=1;rSetView(rPos,17,{animate:false});}
@@ -2750,7 +2853,7 @@ function openRouteMap(id){
  document.getElementById('mapStep').textContent='Строим маршрут…';
  const $etaEl=document.getElementById('mapEta');if($etaEl)$etaEl.textContent='';
  const $nxt=document.getElementById('mapNext');if($nxt)$nxt.textContent='';
- rPrev=null;rHeadDeg=null;rUserDragged=0;rFollow=0;rFollowed=0;navFollowBtnSync();
+ rPrev=null;rHeadDeg=null;rUserDragged=0;rFollow=0;rFollowed=0;rRecalcT=0;rBuildT=0;navFollowBtnSync();
  if(!rMap){rMap=L.map('mapDiv',{zoomControl:false});L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png',{maxZoom:19,attribution:'© OpenStreetMap',className:'ltTiles'}).addTo(rMap);rMap.on('dragstart',()=>{rUserDragged=1;if(rFollow){rFollow=0;navFollowBtnSync();}});rMap.on('zoomstart',()=>{if(rProgZoom)return;if(rFollow){rFollow=0;navFollowBtnSync();}});}
  setTimeout(()=>{if(!rMap)return;rMap.invalidateSize();},150);
  if(rPos)rMap.setView(rPos,rMap.getZoom(),{animate:false});else rMap.setView([53.2303,50.0603],13);

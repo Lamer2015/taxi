@@ -1,29 +1,40 @@
 # -*- coding: utf-8 -*-
 """
-Мост «Такси Рождествено»: Firebase RTDB -> бот MAX (Render-версия).
+Мост «Такси Рождествено»: Firebase RTDB -> бот MAX + FCM web-push (Render-версия, v153).
 
 Что делает:
   1. Логинится в Firebase как служебный диспетчер (BOT_UID берём из
      localId ответа signInWithPassword, резерв — env FB_BOT_UID).
   2. Каждые ~8 сек читает taxi_rozh/orders и рассылает новые заказы
      всем водителям, которые нажали «Старт» у бота (лимит MAX:
-     2 сообщения/сек в один диалог — пауза + ретраи, заказ не теряется).
-  3. Забирает обновления из MAX (/updates С MARKER) и ловит:
-     «Старт» (bot_started и message_created "/start") — подписка,
+     2 сообщения/сек в один диалог — пауза + ретраи, заказ не теряется),
+     и push по FCM-токенам из taxi_users/<uid>/fcmTokens (FCM HTTP v1,
+     service-account из env FB_SERVICE_ACCOUNT_B64; push — дополнение к MAX).
+  3. События MAX: режим poll (long polling /updates с MARKER) или
+     webhook (POST /webhook; поллинг /updates отключён). Режим — config.json
+     max.mode ("poll"|"webhook", по умолчанию poll) или env MAX_MODE.
+     Секрет webhook — env WEBHOOK_SECRET (обязателен; заголовок X-Max-Bot-Api-Secret
+     или query ?secret=; без него /webhook отвечает 403, мост остаётся в poll-режиме).
+     Ловит: «Старт» (bot_started и message_created "/start") — подписка,
      bot_stopped/dialog_removed/bot_removed — отписка,
      dialog_muted/dialog_unmuted — флаг «не тревожить».
-  4. Состояние (подписчики, marker, seen, watermark) персистит в
-     Firebase: taxi_users/<BOT_UID>/maxSubs и .../maxState — переживает
-     рестарт/деплой/сон Render Free. state.json — локальный кэш/fallback.
-  5. Поднимает крошечный HTTP-сервер /healthz (Render требует открытый
-     порт, а пингеры держат бесплатный инстанс живым).
+  4. Состояние (подписчики, marker, seen, watermark, fcmDead) персистит в
+     Firebase: taxi_users/<BOT_UID>/maxSubs, .../maxState, .../fcmDead —
+     переживает рестарт/деплой/сон Render Free. state.json — локальный кэш/fallback.
+  5. Поднимает HTTP-сервер: GET /healthz (пингеры) и POST /webhook (MAX).
 
 Секреты берутся из переменных окружения (если заданы), иначе из config.json:
-  MAX_TOKEN, FB_BOT_EMAIL, FB_BOT_PASSWORD, FB_BOT_UID
+  MAX_TOKEN, FB_BOT_EMAIL, FB_BOT_PASSWORD, FB_BOT_UID,
+  FB_SERVICE_ACCOUNT_B64 (base64 JSON service-account Firebase для FCM),
+  WEBHOOK_SECRET (обязателен для webhook), MAX_MODE,
+  VAPID_PRIVATE (в коде не используется: FCM HTTP v1 подписывает push сам;
+               приватный ключ VAPID нужен для импорта пары в Firebase Console)
+В файлы репозитория секреты не вносить. Мёртвые FCM-токены в чужих taxi_users/<uid>
+мост НЕ удаляет (правила: бот не chief) — помечает их у себя в taxi_users/<BOT_UID>/fcmDead.
 
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
-import json, os, sys, time, random, threading
+import json, os, sys, time, random, threading, base64, hashlib, hmac, queue
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import urllib.request, urllib.parse, urllib.error
 import ssl as _ssl
@@ -55,6 +66,13 @@ API_BASE = env("MAX_API_BASE", CFG["max"].get("apiBase", "https://platform-api2.
 PORT = int(os.environ.get("PORT", "10000"))
 ORDERS_SEC = int(env("ORDERS_SEC", CFG.get("poll", {}).get("ordersSec", 8)))
 UPD_TIMEOUT = int(CFG.get("poll", {}).get("updatesTimeoutSec", 8))
+MAX_MODE = (env("MAX_MODE", CFG.get("max", {}).get("mode", "poll")) or "poll").strip().lower()
+if MAX_MODE not in ("poll", "webhook"):
+    MAX_MODE = "poll"
+WEBHOOK_SECRET = env("WEBHOOK_SECRET", "")   # обязателен для webhook; значение не логировать
+if MAX_MODE == "webhook" and not WEBHOOK_SECRET:
+    MAX_MODE = "poll"   # без WEBHOOK_SECRET /webhook отвечает 403 — остаёмся на поллинге
+STATE_LOCK = threading.RLock()   # ST меняют и main-поток (заказы), и webhook-воркер
 
 SEND_RETRY = 2          # попыток отправить одному подписчику
 SEND_PAUSE = 0.5        # пауза между диалогами (лимит MAX: 2 msg/сек)
@@ -76,9 +94,10 @@ def load_state():
         st.setdefault("seen", [])
         st.setdefault("wm", 0)
         st.setdefault("bootstrapped", False)
+        st.setdefault("fcmDead", {})
         return st
     except Exception:
-        return {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False}
+        return {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False, "fcmDead": {}}
 
 def save_state_local(st):
     try:
@@ -197,14 +216,17 @@ def load_state_fb():
     try:
         ms = fb_get(f"taxi_users/{uid}/maxState")
         subs = fb_get(f"taxi_users/{uid}/maxSubs")
+        dead = fb_get(f"taxi_users/{uid}/fcmDead")
     except FbError as e:
         log(f"load_state_fb: ошибка чтения состояния из Firebase: {e}")
         return False
+    dead = dead if isinstance(dead, dict) else {}
     if ms is None and subs is None:
+        ST["fcmDead"] = dead
         log(f"В Firebase нет состояния (taxi_users/{uid}) — старт с нуля; локальный кэш: "
             f"marker={ST.get('marker')}, подписчиков={len(ST.get('chats', {}))}")
         return True
-    st = {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False}
+    st = {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False, "fcmDead": dead}
     if isinstance(ms, dict):
         st["marker"] = int(ms.get("marker") or 0)
         st["seen"] = list(ms.get("seen") or [])[:SEEN_LIMIT]
@@ -264,6 +286,247 @@ def max_updates():
 def max_send(user_id, text):
     return max_call("POST", f"/messages?user_id={user_id}", {"text": text, "notify": True})
 
+# ---------------- FCM push (web-push, v153) ----------------
+# Service-account (секрет!) — только env Render: FB_SERVICE_ACCOUNT_B64 (base64 от JSON) или FB_SERVICE_ACCOUNT (сырой JSON).
+# В репозиторий/файлы не попадает. VAPID public key — в index.html (константа FCM_VAPID_KEY).
+# FCM HTTP v1, data-only сообщение: уведомление в фоне показывает sw.js (onBackgroundMessage).
+_fcm_tok = {"value": None, "exp": 0, "key": None}
+
+def fcm_service_account():
+    b64 = env("FB_SERVICE_ACCOUNT_B64", "")
+    if b64:
+        try:
+            raw = base64.b64decode(b64).decode("utf-8")
+        except Exception as e:
+            log(f"FCM: FB_SERVICE_ACCOUNT_B64 не декодируется: {e!r}")
+            return None
+    else:
+        raw = env("FB_SERVICE_ACCOUNT", "")
+    if not raw or not raw.strip():
+        return None
+    try:
+        sa = json.loads(raw)
+    except Exception as e:
+        log(f"FCM: service-account не JSON: {e!r}")
+        return None
+    if not isinstance(sa, dict) or not sa.get("client_email") or not sa.get("private_key"):
+        log("FCM: в service-account нет client_email/private_key")
+        return None
+    return sa
+
+def fcm_enabled():
+    return bool(env("FB_SERVICE_ACCOUNT_B64", "") or env("FB_SERVICE_ACCOUNT", ""))
+
+def _b64u(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode("ascii")
+
+def _der_tlv(data, idx):
+    tag = data[idx]; idx += 1
+    l = data[idx]; idx += 1
+    if l & 0x80:
+        n = l & 0x7f
+        l = int.from_bytes(data[idx:idx + n], "big"); idx += n
+    return tag, data[idx:idx + l], idx + l
+
+def _der_int(data, idx):
+    tag, val, nxt = _der_tlv(data, idx)
+    if tag != 0x02:
+        raise ValueError("DER: not INTEGER")
+    return int.from_bytes(val, "big"), nxt
+
+def _rsa_key_from_pem(pem):
+    """(n, e, d) из PEM private_key (PKCS#8 или PKCS#1) — чистая stdlib, без внешних библиотек."""
+    lines = [x.strip() for x in str(pem).strip().splitlines() if x.strip() and not x.strip().startswith("-----")]
+    der = base64.b64decode("".join(lines))
+    tag, seq, _ = _der_tlv(der, 0)
+    if tag != 0x30:
+        raise ValueError("PEM: не SEQUENCE")
+    t1, v1, i = _der_tlv(seq, 0)
+    t2, v2, i2 = _der_tlv(seq, i)
+    if t1 == 0x02 and t2 == 0x30:   # PKCS#8: version, AlgorithmIdentifier, OCTET STRING
+        t3, v3, _ = _der_tlv(seq, i2)
+        if t3 != 0x04:
+            raise ValueError("PKCS#8: нет OCTET STRING")
+        tag, seq, _ = _der_tlv(v3, 0)
+        if tag != 0x30:
+            raise ValueError("PKCS#8: нет RSAPrivateKey")
+    ver, j = _der_int(seq, 0)
+    n, j = _der_int(seq, j)
+    e, j = _der_int(seq, j)
+    d, j = _der_int(seq, j)
+    return n, e, d
+
+def _rsa_sign_sha256(n, d, msg):
+    k = (n.bit_length() + 7) // 8
+    h = hashlib.sha256(msg).digest()
+    # DigestInfo (RFC 8017) для SHA-256 с NULL-параметрами
+    di = bytes.fromhex("3031300d060960864801650304020105000420") + h
+    ps = k - len(di) - 3
+    if ps < 8:
+        raise ValueError("RSA key too small")
+    em = b"\x00\x01" + b"\xff" * ps + b"\x00" + di
+    return pow(int.from_bytes(em, "big"), d, n).to_bytes(k, "big")
+
+def fcm_jwt(sa):
+    now = int(time.time())
+    token_uri = sa.get("token_uri") or "https://oauth2.googleapis.com/token"
+    hdr = _b64u(json.dumps({"alg": "RS256", "typ": "JWT"}, separators=(",", ":")).encode("utf-8"))
+    clm = _b64u(json.dumps({"iss": sa["client_email"],
+                            "scope": "https://www.googleapis.com/auth/firebase.messaging",
+                            "aud": token_uri, "iat": now, "exp": now + 3600}, separators=(",", ":")).encode("utf-8"))
+    signing_input = (hdr + "." + clm).encode("ascii")
+    n, e, d = _rsa_key_from_pem(sa["private_key"])
+    return hdr + "." + clm + "." + _b64u(_rsa_sign_sha256(n, d, signing_input))
+
+def fcm_access_token():
+    sa = fcm_service_account()
+    if not sa:
+        return None, None
+    key = str(sa.get("client_email", "")) + "|" + hashlib.sha256(str(sa.get("private_key", "")).encode("utf-8")).hexdigest()[:16]
+    if _fcm_tok["value"] and _fcm_tok["key"] == key and time.time() < _fcm_tok["exp"] - 120:
+        return _fcm_tok["value"], sa
+    try:
+        token_uri = sa.get("token_uri") or "https://oauth2.googleapis.com/token"
+        body = urllib.parse.urlencode({"grant_type": "urn:ietf:params:oauth:grant-type:jwt-bearer",
+                                       "assertion": fcm_jwt(sa)}).encode()
+        req = urllib.request.Request(token_uri, data=body,
+                                     headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST")
+        r = json.loads(urllib.request.urlopen(req, timeout=20, context=_SSL_CTX).read().decode())
+        _fcm_tok.update(value=r["access_token"], exp=time.time() + int(r.get("expires_in", 3600)), key=key)
+        return _fcm_tok["value"], sa
+    except Exception as e:
+        log(f"FCM: access_token не получен: {e!r}")
+        return None, sa
+
+def fcm_tok_hash(tok):
+    return hashlib.sha256(str(tok).encode("utf-8")).hexdigest()[:16]
+
+def collect_push_tokens():
+    """Токены из taxi_users/<uid>/fcmTokens (ключ -> {token,t,ua}): [(uid,key,token,hash)] без мёртвых и дублей."""
+    try:
+        users = fb_get("taxi_users")
+    except FbError as e:
+        log(f"push: taxi_users не прочитан: {e}")
+        return []
+    if not isinstance(users, dict):
+        return []
+    dead = ST.get("fcmDead") or {}
+    res = []
+    seen = set()
+    for uid_, u in users.items():
+        if not isinstance(u, dict):
+            continue
+        ft = u.get("fcmTokens")
+        if not isinstance(ft, dict):
+            continue
+        for key, rec in ft.items():
+            if not isinstance(rec, dict):
+                continue
+            tok = rec.get("token")
+            if not isinstance(tok, str) or len(tok) < 20:
+                continue
+            h = fcm_tok_hash(tok)
+            if h in dead or h in seen:
+                continue
+            seen.add(h)
+            res.append((str(uid_), str(key), tok, h))
+    return res
+
+def push_body_for(o):
+    if not isinstance(o, dict):
+        return "Новый заказ"
+    a = o.get("addr") or o.get("from") or o.get("ot") or ""
+    b = o.get("to") or o.get("dst") or ""
+    price = o.get("price") or o.get("p") or o.get("cost") or ""
+    route = (str(a) + " → " + str(b)) if (a or b) else "—"
+    s = "Новый заказ: " + route
+    if price != "":
+        s += f", {price} ₽"
+    return s
+
+def _fcm_dead_from_error(code, err_text):
+    """Признак неактивного токена: 410/404, NOT_FOUND/UNREGISTERED/INVALID_ARGUMENT, невалидный registration token."""
+    if code in (404, 410):
+        return True
+    try:
+        j = json.loads(err_text)
+        err = j.get("error") or {}
+        if str(err.get("status", "")).upper() in ("NOT_FOUND", "UNREGISTERED", "INVALID_ARGUMENT"):
+            return True
+        for det in (err.get("details") or []):
+            if isinstance(det, dict) and str(det.get("errorCode", "")).upper() in ("UNREGISTERED", "INVALID_ARGUMENT"):
+                return True
+        msg_ = str(err.get("message", "")).lower()
+        if code == 400 and ("registration token" in msg_ or "not a valid" in msg_):
+            return True
+    except Exception:
+        pass
+    return False
+
+def fcm_send(token, title, body, data=None):
+    """FCM HTTP v1, data-only (уведомление показывает sw.js). -> {ok, dead, code?, err?}"""
+    at, sa = fcm_access_token()
+    if not at or not sa:
+        return {"ok": False, "dead": False, "err": "no-service-account"}
+    project = sa.get("project_id") or ""
+    if not project:
+        return {"ok": False, "dead": False, "err": "no-project-id"}
+    d = {str(k): str(v) for k, v in (data or {}).items()}
+    d.setdefault("title", title); d.setdefault("body", body)
+    payload = {"message": {"token": token, "data": d,
+                           "android": {"priority": "high"},
+                           "webpush": {"headers": {"Urgency": "high", "TTL": "600"}}}}
+    req = urllib.request.Request(
+        f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
+        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+        headers={"Authorization": "Bearer " + at, "Content-Type": "application/json"}, method="POST")
+    try:
+        urllib.request.urlopen(req, timeout=20, context=_SSL_CTX).read()
+        return {"ok": True, "dead": False}
+    except urllib.error.HTTPError as e:
+        try:
+            eb = e.read().decode("utf-8", "replace")
+        except Exception:
+            eb = ""
+        if e.code == 401:
+            _fcm_tok["value"] = None
+        return {"ok": False, "dead": _fcm_dead_from_error(e.code, eb), "code": e.code, "err": eb[:300]}
+    except Exception as e:
+        return {"ok": False, "dead": False, "err": repr(e)[:300]}
+
+def _mark_fcm_dead(uid_, key, h):
+    """Неактивный токен (410/UNREGISTERED/INVALID_ARGUMENT): чужой профиль НЕ трогаем (бот не chief, правила не меняем);
+    помечаем токен мёртвым у себя — taxi_users/<BOT_UID>/fcmDead/<hash> — и больше на него не шлём."""
+    rec = {"uid": uid_, "key": key, "t": int(time.time())}
+    ST.setdefault("fcmDead", {})[h] = rec
+    bu = bot_uid()
+    if bu:
+        fb_put(f"taxi_users/{bu}/fcmDead/{h}", rec)
+    log(f"push: токен {uid_}/{key} неактивен — помечен мёртвым (fcmDead), из профиля не удаляется")
+
+def send_order_pushes(order_key, o, tokens):
+    """Push о новом заказе по tokens [(uid,key,token,hash)]. -> (sent, dead, failed)."""
+    if not tokens:
+        return 0, 0, 0
+    title = "Такси Рождествено"
+    body = push_body_for(o)
+    data = {"type": "new_order", "orderId": str(order_key), "title": title, "body": body}
+    sent = dead = failed = 0
+    for uid_, key, tok, h in tokens:
+        if h in (ST.get("fcmDead") or {}):
+            continue
+        r = fcm_send(tok, title, body, data)
+        if r.get("ok"):
+            sent += 1
+        elif r.get("dead"):
+            dead += 1
+            _mark_fcm_dead(uid_, key, h)
+        else:
+            failed += 1
+            log(f"push {uid_}/{key}: ошибка отправки: {r.get('err')}")
+    log(f"Заказ {order_key}: push {sent}/{len(tokens)}" + (f" (неактивных {dead}, ошибок {failed})" if (dead or failed) else ""))
+    return sent, dead, failed
+
 # ---------------- Заказы ----------------
 def fmt_order(key, o):
     if not isinstance(o, dict):
@@ -296,6 +559,10 @@ def _created(o):
         return None
 
 def poll_orders():
+    with STATE_LOCK:
+        _poll_orders_locked()
+
+def _poll_orders_locked():
     try:
         orders = fb_get("taxi_rozh/orders")
     except FbError as e:
@@ -338,6 +605,9 @@ def poll_orders():
         seen.update(skip_no_created)
         ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
         save_state(ST)
+    push_tokens = []
+    if new_keys and fcm_enabled():
+        push_tokens = collect_push_tokens()
     delivered = 0
     wm_blocked = False  # после первого провала в цикле wm не двигаем: недоставленный заказ не должен «сгореть»
     for k, created in new_keys:
@@ -346,12 +616,31 @@ def poll_orders():
         chats = {u: c for u, c in ST.get("chats", {}).items()
                  if not (isinstance(c, dict) and c.get("muted"))}
         if not chats:
-            log("Новый заказ, но подписчиков пока нет — пропускаю")
-            seen.add(k)
-            ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-            ST["wm"] = max(wm, created)
-            wm = ST["wm"]
-            save_state(ST)
+            push_sent = 0
+            if push_tokens:
+                try:
+                    push_sent = send_order_pushes(k, o, push_tokens)[0]
+                except Exception as e:
+                    log(f"push {k}: ошибка: {e!r}")
+            if push_sent > 0:
+                delivered += push_sent
+                seen.add(k)
+                ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
+                if not wm_blocked:
+                    ST["wm"] = max(wm, created)
+                    wm = ST["wm"]
+                save_state(ST)
+            elif push_tokens and any(t[3] not in (ST.get("fcmDead") or {}) for t in push_tokens):
+                # живые push-токены есть, но отправка не удалась (временная ошибка) — повторим на след. цикле
+                log(f"Заказ {k}: push не доставлен (временная ошибка) — повтор на следующем цикле")
+                wm_blocked = True
+            else:
+                log("Новый заказ, но подписчиков пока нет — пропускаю")
+                seen.add(k)
+                ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
+                ST["wm"] = max(wm, created)
+                wm = ST["wm"]
+                save_state(ST)
             continue
         sent = 0
         for uid in chats:
@@ -368,7 +657,14 @@ def poll_orders():
             time.sleep(SEND_PAUSE)  # лимит MAX: 2 сообщения/сек в диалог
         delivered += sent
         log(f"Заказ {k}: разослан {sent}/{len(chats)} водителям")
-        if sent > 0:
+        push_sent = 0
+        if push_tokens:
+            try:
+                push_sent = send_order_pushes(k, o, push_tokens)[0]
+            except Exception as e:
+                log(f"push {k}: ошибка: {e!r}")
+        delivered += push_sent
+        if sent + push_sent > 0:
             seen.add(k)
             ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
             if not wm_blocked:
@@ -377,7 +673,7 @@ def poll_orders():
             save_state(ST)
         else:
             wm_blocked = True
-        # если sent==0 — заказ НЕ помечаем: попробуем на следующем цикле
+        # если sent+push_sent==0 — заказ НЕ помечаем: попробуем на следующем цикле
     if delivered:
         log(f"За цикл доставлено заказов: {delivered}")
 
@@ -434,11 +730,11 @@ def _uid_from_upd(upd):
             return ci["chat_id"]
     return upd.get("chat_id")
 
-def poll_updates():
-    r = max_updates()
-    if not r:
+def handle_update(upd):
+    """Обработка одного Update MAX (общая для поллинга /updates и webhook)."""
+    if not isinstance(upd, dict):
         return
-    for upd in (r.get("updates") or []):
+    with STATE_LOCK:
         ut = upd.get("update_type")
         if ut == "message_created":
             msg = upd.get("message") or {}
@@ -449,12 +745,12 @@ def poll_updates():
             body = msg.get("body") if isinstance(msg.get("body"), dict) else {}
             mid = str(body.get("mid") or msg.get("msg_id") or "")
             try:
-                text = ((msg.get("body") or {}).get("text") or "").strip().lower()
+                text = (body.get("text") or "").strip().lower()
             except Exception:
                 text = ""
             if mid:
                 if mid in _seen_mids:
-                    continue
+                    return
                 _remember_mid(mid)
             if uid and text in ("/start", "start", "старт"):
                 _subscribe(uid, "message_created")
@@ -468,26 +764,131 @@ def poll_updates():
                 ST["chats"][str(uid)]["muted"] = 1 if ut == "dialog_muted" else 0
                 save_state(ST)
                 log(f"dialog_muted/unmuted {uid}: muted={ST['chats'][str(uid)]['muted']}")
-    if r.get("marker") is not None:
-        try:
-            ST["marker"] = int(r["marker"])
-        except Exception:
-            ST["marker"] = r["marker"]
-        save_state(ST)
 
-# ---------------- HTTP health (для Render) ----------------
+def poll_updates():
+    r = max_updates()
+    if not r:
+        return
+    for upd in (r.get("updates") or []):
+        handle_update(upd)
+    if r.get("marker") is not None:
+        with STATE_LOCK:
+            try:
+                ST["marker"] = int(r["marker"])
+            except Exception:
+                ST["marker"] = r["marker"]
+            save_state(ST)
+
+# ---------------- HTTP: health + webhook MAX (v153) ----------------
+WEBHOOK_Q = queue.Queue()
+WEBHOOK_WORKER_STARTED = {"v": False}
+STATE_READY = {"v": False}   # True после успешной загрузки состояния из Firebase (до этого webhook-апдейты ждут в очереди)
+WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "bad_json": 0}
+
+def webhook_secret_ok(got):
+    """Секрет обязателен: без WEBHOOK_SECRET или при несовпадении — False (403, событие не обрабатываем)."""
+    if not WEBHOOK_SECRET or not got:
+        return False
+    return hmac.compare_digest(str(got), str(WEBHOOK_SECRET))
+
+def webhook_path_ok(path):
+    p = (path or "").split("?", 1)[0].rstrip("/")
+    return p == "/webhook"
+
+def webhook_secret_from_path(path):
+    """Альтернатива заголовку: query-параметр ?secret=... (для ручных проверок/curl)."""
+    try:
+        qs = (path or "").split("?", 1)[1] if "?" in (path or "") else ""
+        v = urllib.parse.parse_qs(qs, keep_blank_values=False).get("secret")
+        return v[0] if v else ""
+    except Exception:
+        return ""
+
+def _webhook_worker():
+    while True:
+        upd = WEBHOOK_Q.get()
+        while not STATE_READY["v"]:
+            time.sleep(0.2)   # состояние из Firebase ещё не загружено — не трогаем ST
+        try:
+            handle_update(upd)
+            WEBHOOK_STATS["processed"] += 1
+        except Exception as e:
+            WEBHOOK_STATS["errors"] += 1
+            log(f"webhook: ошибка обработки: {e!r}")
+        finally:
+            try:
+                WEBHOOK_Q.task_done()
+            except Exception:
+                pass
+
+def start_webhook_worker():
+    if WEBHOOK_WORKER_STARTED["v"]:
+        return
+    WEBHOOK_WORKER_STARTED["v"] = True
+    threading.Thread(target=_webhook_worker, daemon=True).start()
+
+def webhook_enqueue(upd):
+    """Кладём Update в очередь webhook-воркера (порядок сохраняется, ответ MAX — сразу 200)."""
+    if not WEBHOOK_WORKER_STARTED["v"]:
+        start_webhook_worker()
+    WEBHOOK_Q.put(upd)
+
 class Health(BaseHTTPRequestHandler):
+    def _send(self, code, body=b""):
+        try:
+            self.send_response(code)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except Exception:
+            pass
     def do_GET(self):
-        self.send_response(200)
-        self.end_headers()
-        self.wfile.write(b"taxi bridge ok")
+        self._send(200, b"taxi bridge ok")
+    def do_POST(self):
+        try:
+            if not webhook_path_ok(self.path):
+                self._send(404, b"not found")
+                return
+            WEBHOOK_STATS["received"] += 1
+            got = self.headers.get("X-Max-Bot-Api-Secret") or ""
+            if not got:
+                got = webhook_secret_from_path(self.path)
+            if not webhook_secret_ok(got):
+                WEBHOOK_STATS["bad_secret"] += 1
+                log("webhook: секрет не задан или не совпал — запрос отклонён (403)")
+                self._send(403, b"forbidden")
+                return
+            try:
+                n = int(self.headers.get("Content-Length") or "0")
+            except Exception:
+                n = 0
+            if n <= 0 or n > 2 * 1024 * 1024:
+                self._send(400, b"bad length")
+                return
+            raw = self.rfile.read(n)
+            try:
+                upd = json.loads(raw.decode("utf-8"))
+            except Exception:
+                WEBHOOK_STATS["bad_json"] += 1
+                self._send(400, b"bad json")
+                return
+            if not isinstance(upd, dict):
+                self._send(400, b"bad update")
+                return
+            webhook_enqueue(upd)
+            self._send(200, b"ok")
+        except Exception as e:
+            log(f"webhook: сбой в do_POST: {e!r}")
+            self._send(200, b"ok")
     def log_message(self, *a):
         pass
 
 def start_health():
     srv = HTTPServer(("0.0.0.0", PORT), Health)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    log(f"Health-сервер на порту {PORT}")
+    log(f"HTTP-сервер (health + POST /webhook) на порту {PORT}")
 
 # ---------------- Лог ----------------
 def log(msg):
@@ -496,7 +897,17 @@ def log(msg):
 # ---------------- Главный цикл ----------------
 def main():
     log("=== Мост MAX <-> Firebase запускается ===")
+    if MAX_MODE == "webhook":
+        ext = (env("RENDER_EXTERNAL_URL", "") or "").rstrip("/")
+        log(f"Режим MAX: webhook (поллинг /updates отключён); endpoint: " + ((ext + "/webhook") if ext else "https://<сервис>.onrender.com/webhook"))
+    else:
+        log("Режим MAX: poll (long polling /updates с marker)" + ("" if WEBHOOK_SECRET else "; WEBHOOK_SECRET не задан — /webhook отвечает 403"))
+    if fcm_enabled():
+        log("FCM push: включён (FB_SERVICE_ACCOUNT задан)")
+    else:
+        log("FCM push: выключен (нет FB_SERVICE_ACCOUNT_B64/FB_SERVICE_ACCOUNT в env)")
     start_health()
+    start_webhook_worker()
     me = max_me()
     if not me:
         log("ОШИБКА: токен MAX не принят. Проверь MAX_TOKEN")
@@ -518,13 +929,15 @@ def main():
     else:
         log("ОШИБКА: состояние из Firebase не загружено — выходим, чтобы не затереть подписчиков")
         sys.exit(1)
+    STATE_READY["v"] = True
     t_orders = 0
     while True:
         now = time.time()
         if now - t_orders >= ORDERS_SEC:
             poll_orders()
             t_orders = now
-        poll_updates()
+        if MAX_MODE != "webhook":
+            poll_updates()   # в webhook-режиме /updates не вызываем (MAX не даёт webhook + long polling вместе)
         time.sleep(1 + random.random())
 
 if __name__ == "__main__":
