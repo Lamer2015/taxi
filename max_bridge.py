@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-Мост «Такси Рождествено»: Firebase RTDB -> бот MAX + FCM web-push (Render-версия, v153).
+Мост «Такси Рождествено»: Firebase RTDB -> бот MAX + FCM web-push (Render-версия, v153; фикс v153-fix1).
 
 Что делает:
   1. Логинится в Firebase как служебный диспетчер (BOT_UID берём из
@@ -13,8 +13,12 @@
   3. События MAX: режим poll (long polling /updates с MARKER) или
      webhook (POST /webhook; поллинг /updates отключён). Режим — config.json
      max.mode ("poll"|"webhook", по умолчанию poll) или env MAX_MODE.
-     Секрет webhook — env WEBHOOK_SECRET (обязателен; заголовок X-Max-Bot-Api-Secret
-     или query ?secret=; без него /webhook отвечает 403, мост остаётся в poll-режиме).
+     Секрет webhook — env WEBHOOK_SECRET (обязателен). Документированный MAX способ —
+     заголовок X-Max-Bot-Api-Secret в каждом запросе (POST /subscriptions, поле secret,
+     dev.max.ru/docs-api/methods/POST/subscriptions); мост дополнительно толерантно принимает
+     X-Webhook-Secret, query ?secret=/?webhook_secret= и поля тела secret/webhook_secret.
+     Без WEBHOOK_SECRET /webhook отвечает 403, мост остаётся в poll-режиме. При 403 в лог
+     пишутся только ИМЕНА заголовков/query-параметров/ключей тела (значения не логируются).
      Ловит: «Старт» (bot_started и message_created "/start") — подписка,
      bot_stopped/dialog_removed/bot_removed — отписка,
      dialog_muted/dialog_unmuted — флаг «не тревожить».
@@ -69,7 +73,17 @@ UPD_TIMEOUT = int(CFG.get("poll", {}).get("updatesTimeoutSec", 8))
 MAX_MODE = (env("MAX_MODE", CFG.get("max", {}).get("mode", "poll")) or "poll").strip().lower()
 if MAX_MODE not in ("poll", "webhook"):
     MAX_MODE = "poll"
+
+def _webhook_clean_secret(v):
+    """v153-fix1: нормализация секрета из env — убираем пробелы/переводы строк и парные кавычки по краям
+    (частая ошибка при вставке в Render). Секрет MAX — только A-Z, a-z, 0-9 и дефис, поэтому это безопасно."""
+    s = str(v or "").strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in ("'", '"'):
+        s = s[1:-1].strip()
+    return s
+
 WEBHOOK_SECRET = env("WEBHOOK_SECRET", "")   # обязателен для webhook; значение не логировать
+WEBHOOK_SECRET = _webhook_clean_secret(WEBHOOK_SECRET)   # v153-fix1: без случайных пробелов/кавычек по краям
 if MAX_MODE == "webhook" and not WEBHOOK_SECRET:
     MAX_MODE = "poll"   # без WEBHOOK_SECRET /webhook отвечает 403 — остаёмся на поллинге
 STATE_LOCK = threading.RLock()   # ST меняют и main-поток (заказы), и webhook-воркер
@@ -432,6 +446,20 @@ def collect_push_tokens():
             res.append((str(uid_), str(key), tok, h))
     return res
 
+_push_nosubs_log = {"t": None}   # v153-fix1: троттлинг лога «подписок пока нет» — не чаще раза в час
+
+def push_no_subs_notice():
+    """v153-fix1 (F2.1): новый заказ есть и FCM включён, но collect_push_tokens() вернул 0 токенов —
+    пишем в лог один раз в час (не спамим каждый цикл), чтобы состояние было видно в логах Render.
+    -> True, если строка реально залогирована."""
+    now = time.time()
+    t = _push_nosubs_log.get("t")
+    if t is not None and (now - t) < 3600:
+        return False
+    _push_nosubs_log["t"] = now
+    log("push: подписок пока нет (fcmTokens пусто) — push не отправляется")
+    return True
+
 def push_body_for(o):
     if not isinstance(o, dict):
         return "Новый заказ"
@@ -608,6 +636,8 @@ def _poll_orders_locked():
     push_tokens = []
     if new_keys and fcm_enabled():
         push_tokens = collect_push_tokens()
+        if not push_tokens:
+            push_no_subs_notice()   # v153-fix1 (F2.1): в логах видно, что push не отправляется — подписок нет
     delivered = 0
     wm_blocked = False  # после первого провала в цикле wm не двигаем: недоставленный заказ не должен «сгореть»
     for k, created in new_keys:
@@ -785,24 +815,107 @@ WEBHOOK_WORKER_STARTED = {"v": False}
 STATE_READY = {"v": False}   # True после успешной загрузки состояния из Firebase (до этого webhook-апдейты ждут в очереди)
 WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "bad_json": 0}
 
+# v153-fix1 (F1): по документации MAX (dev.max.ru/docs-api/methods/POST/subscriptions, поле secret)
+# секрет подписки передаётся в заголовке X-Max-Bot-Api-Secret каждого Webhook-запроса.
+# Дополнительно (толерантно) принимаем X-Webhook-Secret, query ?secret=/?webhook_secret= и поля тела
+# secret/webhook_secret — любое совпадение (hmac.compare_digest) принимается; все несовпавшие — 403 с диагностикой.
+WEBHOOK_SECRET_HEADERS = ("X-Max-Bot-Api-Secret", "X-Webhook-Secret")
+WEBHOOK_SECRET_QUERY_KEYS = ("secret", "webhook_secret")
+WEBHOOK_SECRET_BODY_KEYS = ("secret", "webhook_secret")
+
+def _webhook_hget(headers, name):
+    """Значение заголовка без учёта регистра имени (http.client.HTTPMessage или обычный dict)."""
+    try:
+        v = headers.get(name)
+        if v:
+            return str(v).strip()
+        low = str(name).lower()
+        for k in (headers.keys() if headers is not None else []):
+            if str(k).lower() == low:
+                v = headers.get(k)
+                return str(v).strip() if v else ""
+    except Exception:
+        pass
+    return ""
+
 def webhook_secret_ok(got):
-    """Секрет обязателен: без WEBHOOK_SECRET или при несовпадении — False (403, событие не обрабатываем)."""
+    """Секрет обязателен: без WEBHOOK_SECRET или при несовпадении — False (403, событие не обрабатываем).
+    Сравнение — hmac.compare_digest по байтам UTF-8 (не падает на не-ASCII значениях заголовка)."""
     if not WEBHOOK_SECRET or not got:
         return False
-    return hmac.compare_digest(str(got), str(WEBHOOK_SECRET))
+    try:
+        return hmac.compare_digest(str(got).strip().encode("utf-8"), str(WEBHOOK_SECRET).encode("utf-8"))
+    except Exception:
+        return False
 
 def webhook_path_ok(path):
     p = (path or "").split("?", 1)[0].rstrip("/")
     return p == "/webhook"
 
 def webhook_secret_from_path(path):
-    """Альтернатива заголовку: query-параметр ?secret=... (для ручных проверок/curl)."""
+    """Альтернатива заголовку: query-параметр ?secret=... (или ?webhook_secret=...) — для ручных проверок/curl."""
     try:
         qs = (path or "").split("?", 1)[1] if "?" in (path or "") else ""
-        v = urllib.parse.parse_qs(qs, keep_blank_values=False).get("secret")
-        return v[0] if v else ""
+        q = urllib.parse.parse_qs(qs, keep_blank_values=False)
+        for k in WEBHOOK_SECRET_QUERY_KEYS:
+            v = q.get(k)
+            if v:
+                return v[0]
+        return ""
     except Exception:
         return ""
+
+def webhook_secret_candidates(headers, path, body):
+    """Все места, откуда толерантно принимаем секрет: [(источник, значение)] — значения НЕ логируются.
+    (а) заголовок X-Max-Bot-Api-Secret (документировано MAX) и X-Webhook-Secret (типовой альтернативный),
+    (б) query ?secret= / ?webhook_secret=, (в) поля тела события secret / webhook_secret."""
+    res = []
+    for hn in WEBHOOK_SECRET_HEADERS:
+        v = _webhook_hget(headers, hn)
+        if v:
+            res.append(("заголовок " + hn, v))
+    qv = webhook_secret_from_path(path)
+    if qv:
+        res.append(("query secret", qv))
+    if isinstance(body, dict):
+        for bk in WEBHOOK_SECRET_BODY_KEYS:
+            bv = body.get(bk)
+            if isinstance(bv, str) and bv.strip():
+                res.append(("тело " + bk, bv.strip()))
+    return res
+
+def webhook_secret_match(headers, path, body):
+    """-> (ok, [источники, где секрет вообще передан], источник совпавшего секрета или None).
+    Любой совпавший кандидат (hmac.compare_digest) — принимаем; все несовпавшие — 403 с диагностикой."""
+    srcs = []
+    hit = None
+    for src, val in webhook_secret_candidates(headers, path, body):
+        srcs.append(src)
+        if webhook_secret_ok(val):
+            hit = src
+    return (hit is not None), srcs, hit
+
+def webhook_diag(headers, path, body=None, raw_present=False, json_ok=False):
+    """Безопасная диагностика отклонённого webhook: только ИМЕНА заголовков, query-параметров и верхнеуровневых
+    ключей JSON-тела. Значения (секреты, токены, тексты, id) не логируются никогда."""
+    try:
+        hnames = [str(k)[:60] for k in (headers.keys() if headers is not None else [])][:40]
+    except Exception:
+        hnames = []
+    try:
+        qs = (path or "").split("?", 1)[1] if "?" in (path or "") else ""
+        qnames = [str(k)[:60] for k in urllib.parse.parse_qs(qs, keep_blank_values=True).keys()][:20]
+    except Exception:
+        qnames = []
+    if isinstance(body, dict):
+        bkeys = [str(k)[:60] for k in body.keys()][:40]
+    elif raw_present and not json_ok:
+        bkeys = ["<не JSON>"]
+    elif raw_present and json_ok:
+        bkeys = ["<не объект>"]
+    else:
+        bkeys = []
+    return "заголовки: %s, query: %s, тело-ключи: %s" % (hnames, qnames, bkeys)
 
 def _webhook_worker():
     while True:
@@ -852,31 +965,57 @@ class Health(BaseHTTPRequestHandler):
                 self._send(404, b"not found")
                 return
             WEBHOOK_STATS["received"] += 1
-            got = self.headers.get("X-Max-Bot-Api-Secret") or ""
-            if not got:
-                got = webhook_secret_from_path(self.path)
-            if not webhook_secret_ok(got):
-                WEBHOOK_STATS["bad_secret"] += 1
-                log("webhook: секрет не задан или не совпал — запрос отклонён (403)")
-                self._send(403, b"forbidden")
-                return
+            # v153-fix1: тело читаем ДО проверки секрета — секрет может прийти в query/теле (толерантные источники),
+            # а для диагностики 403 нужны имена верхнеуровневых ключей JSON-тела (значения не логируются).
             try:
                 n = int(self.headers.get("Content-Length") or "0")
             except Exception:
                 n = 0
-            if n <= 0 or n > 2 * 1024 * 1024:
+            raw = None
+            len_ok = False
+            if 0 < n <= 2 * 1024 * 1024:
+                raw = self.rfile.read(n)
+                len_ok = True
+            upd = None
+            parsed_ok = False
+            if raw is not None:
+                try:
+                    parsed = json.loads(raw.decode("utf-8"))
+                    parsed_ok = True
+                    if isinstance(parsed, dict):
+                        upd = parsed
+                except Exception:
+                    parsed_ok = False
+            sec_ok, sec_srcs, sec_hit = webhook_secret_match(self.headers, self.path, upd)
+            if not sec_ok:
+                WEBHOOK_STATS["bad_secret"] += 1
+                if not WEBHOOK_SECRET:
+                    why = "WEBHOOK_SECRET не задан в env — /webhook отклоняет запросы"
+                elif sec_srcs:
+                    why = "секрет не совпал (передан: " + ", ".join(sec_srcs) + ")"
+                else:
+                    why = "секрет не передан (нет ни в заголовках, ни в query, ни в теле)"
+                log("webhook 403: " + why + "; " + webhook_diag(self.headers, self.path, upd, raw is not None, parsed_ok))
+                self._send(403, b"forbidden")
+                return
+            if not len_ok:
                 self._send(400, b"bad length")
                 return
-            raw = self.rfile.read(n)
-            try:
-                upd = json.loads(raw.decode("utf-8"))
-            except Exception:
+            if not parsed_ok:
                 WEBHOOK_STATS["bad_json"] += 1
                 self._send(400, b"bad json")
                 return
-            if not isinstance(upd, dict):
+            if upd is None:
                 self._send(400, b"bad update")
                 return
+            if sec_hit and sec_hit != ("заголовок " + WEBHOOK_SECRET_HEADERS[0]):
+                # видно в логах, каким толерантным источником принят секрет (значение не логируется)
+                log("webhook: секрет принят (источник: " + sec_hit + ")")
+                if sec_hit.startswith("тело "):
+                    try:
+                        upd.pop(sec_hit[5:], None)   # служебное поле секрета в Update не передаём
+                    except Exception:
+                        pass
             webhook_enqueue(upd)
             self._send(200, b"ok")
         except Exception as e:
