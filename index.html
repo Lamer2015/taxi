@@ -194,6 +194,29 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  <div id="p-settings" class="panel hidden">
+ <div id="dispatchSettings" class="hidden">
+ <div class="card" id="dispatchSettingsCard">
+ <div class="h2">⚙ Раздача заказов</div>
+ <div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Режим: <b id="qModeLbl">Всем сразу</b></div>
+ <div class="tabs" id="qModeTabs" style="margin-bottom:8px">
+ <button type="button" data-m="all" id="qModeAll" class="on">Всем сразу</button>
+ <button type="button" data-m="queue" id="qModeQueue">По очереди</button>
+ </div>
+ <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
+ <span style="color:#8b93a7;font-size:13px">Таймаут принятия, сек:</span>
+ <input id="qTimeoutInput" type="number" min="5" max="600" step="5" value="60" inputmode="numeric" style="width:96px;margin:0">
+ <button class="btn sm" type="button" id="qTimeoutSave">Сохранить</button>
+ </div>
+ <label style="display:flex;gap:8px;align-items:center;color:#cfd4e0;font-size:13px;margin-bottom:8px"><input type="checkbox" id="qBackhaulOn" checked> <span>Обратка — заказ на месте высадки (вне очереди)</span></label>
+ <div style="color:#8b93a7;font-size:12px;margin-bottom:4px">Точки обратки (через запятую или с новой строки; Кирпичная не даёт обратку всегда):</div>
+ <textarea id="qBackhaulPts" rows="3" style="width:100%" placeholder="выполз, новинки, подгоры, ..."></textarea>
+ <button class="btn sm" type="button" id="qBackhaulSave" style="margin-top:6px">Сохранить список обратки</button>
+ <div style="color:#8b93a7;font-size:12px;margin:8px 0 4px">Группы направлений обратки (группы через «|», точки внутри группы через запятую; пусто — по умолчанию «шелехм, новинки, тарновое | гаврил, подгоры, выполз»):</div>
+ <textarea id="qGroupsPts" rows="2" style="width:100%" placeholder="шелехм, новинки, тарновое | гаврил, подгоры, выполз"></textarea>
+ <button class="btn sm" type="button" id="qGroupsSave" style="margin-top:6px">Сохранить группы</button>
+ <div id="qSettingsMsg" style="color:#7ee08a;font-size:12px;margin-top:6px"></div>
+ </div>
+ </div>
  <div class="tabs" id="setTabs">
  <button data-s="drv" class="on">Водители</button>
  <button data-s="hist">История</button>
@@ -291,7 +314,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=155;
+const APP_V=156;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -439,7 +462,7 @@ function syncSnapDrivers(){SYNC.drivers=driversMapJson(S&&S.drivers);}
 function syncSnapAll(){syncSnapOrders();syncSnapDrivers();}
 function _applyRootData(r){
  FMT.orders=_fmtOfRaw(r.orders);FMT.drivers=_fmtOfRaw(r.drivers);
- S.drivers=driversValToArr(r.drivers);S.orders=ordersValToArr(r.orders);S.drvRaw=r.drv||{};
+ S.drivers=driversValToArr(r.drivers);S.orders=ordersValToArr(r.orders);S.drvRaw=r.drv||{};S.settings=r.settings||{}; /* v156: настройки раздачи */
  const _fd=dropFiredDrivers();
  if(_fd.length){const p={};_fd.forEach(id=>{p['drivers/'+id]=null;});try{rootDb.update(p).catch(()=>{});}catch(e){}}
  syncSnapAll();
@@ -628,7 +651,7 @@ function onUsersSelf(snap){
 }
 function onDrvLive(snap){
  if(!S||role!=='drv')return;const d=snap.val()||{};
- S.orders=Object.values(d.orders||{});
+ S.orders=Object.values(d.orders||{}).filter(o=>o&&String(o.drvId)===String(uid)); /* v156 (U3): водителю — только свои заказы */
  if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}
  norm();render();syncNotifs();updTrackWatch();
 }
@@ -648,6 +671,7 @@ function detachLive(){
  try{rootDb.child('statsReset').off('value',onStatsResetLive);}catch(e){}
  try{rootDb.child('statsResetDay').off('value',onStatsResetDayLive);}catch(e){}
  try{rootDb.child('statsResetMon').off('value',onStatsResetMonLive);}catch(e){}
+ try{rootDb.child('settings').off('value',onSettingsLive);}catch(e){} /* v156 */
  try{if(dispSyncT){clearTimeout(dispSyncT);dispSyncT=null;}}catch(e){}
  try{rootDb.child('geo').off('value',onGeoLive);}catch(e){}
  try{rootDb.child('track').off('value',onTrackLive);}catch(e){}
@@ -728,6 +752,7 @@ function attachRootLive(){
  rootDb.child('statsReset').on('value',onStatsResetLive);
  rootDb.child('statsResetDay').on('value',onStatsResetDayLive);
  rootDb.child('statsResetMon').on('value',onStatsResetMonLive);
+ rootDb.child('settings').on('value',onSettingsLive); /* v156: режим раздачи/таймаут/обратка */
 }
 
 /* ---- экраны ожидания ---- */
@@ -786,7 +811,7 @@ function afterLogin(u){
  retried(()=>rootDb.once('value')).then(sn=>sn.val()).then(data=>{
  data=data||{};
  FMT.orders=_fmtOfRaw(data.orders);FMT.drivers=_fmtOfRaw(data.drivers);
- S={drivers:driversValToArr(data.drivers),orders:ordersValToArr(data.orders),drvRaw:data.drv||{},statsReset:data.statsReset||0,statsResetDay:data.statsResetDay||0,statsResetMon:data.statsResetMon||0};
+ S={drivers:driversValToArr(data.drivers),orders:ordersValToArr(data.orders),drvRaw:data.drv||{},statsReset:data.statsReset||0,statsResetDay:data.statsResetDay||0,statsResetMon:data.statsResetMon||0,settings:data.settings||{}};
  if(data.geo)S.geo=data.geo;else if(S.geo===undefined)S.geo={};norm();try{if(typeof zoneInitFromRaw==='function')zoneInitFromRaw(data.zones);}catch(e){}
  syncSnapAll();
  const chM=data.drv?mergeDrv(S.orders,S.drivers,data.drv):false;
@@ -1227,7 +1252,7 @@ function maxBindModal(id){
  const link=maxBindLink(target);
  showOvl('<div class="h2">🔗 Привязка MAX</div><div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Отправьте водителю ссылку — он откроет её в MAX и нажмёт «Начать». После привязки заказы в MAX не приходят, когда водитель снят с линии или отстранён.</div><div style="word-break:break-all;background:#12182b;border:1px solid #2c3859;border-radius:10px;padding:8px;margin-bottom:8px;font-size:13px">'+esc(link)+'</div><div class="btnrow"><a class="btn sm" href="'+esc(link)+'" target="_blank" rel="noopener">Открыть в MAX</a><button class="btn sm gray" onclick="maxCopyLink(maxBindLink(\''+esc(target)+'\'))">📋 Скопировать</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
 }
-/* ---- v154-fix2 (T2): очередь заказов (round-robin среди водителей на линии) ---- */
+/* ---- v154-fix2 (T2): вспомогательная очередь свободных водителей на линии (для совместимости/подсказок) ---- */
 function queueDrvOk(d){
  if(!d||!d.onShift)return false;
  if(drvPaused(d))return false;
@@ -1247,10 +1272,132 @@ function queueTouch(){
  S.drivers.forEach(d=>{if(!d)return;if(d.onShift&&!d.onShiftT){d.onShiftT=t;ch=true;}else if(!d.onShift&&d.onShiftT){d.onShiftT=0;ch=true;}});
  return ch;
 }
+/* ---- v156 (U1/Q3/Q8): настройки раздачи заказов в taxi_rozh/settings (dispatchMode, queueTimeoutSec, backhaulEnabled, backhaulPoints).
+   Режим «Всем сразу» (all) — заказ без водителя уходит всем активным (мост MAX); «По очереди» (queue) — строгая карусель в мосте. ---- */
+const Q_DEFAULT_TIMEOUT=60;
+const Q_DEFAULT_BACKHAUL_POINTS=['выполз','новинки','подгоры','шелехм','гаврил','поляна','тарновое','усинк','спирт','парников','западн','вторая проходная','сосновая','зеленая','строителей'];
+/* v156-fix1: группы направлений обратки (taxi_rozh/settings/backhaulGroups): ЗАПАД (шелехм, новинки, тарновое) и ВОСТОК (гаврил, подгоры, выполз) */
+const Q_DEFAULT_BACKHAUL_GROUPS=[['шелехм','новинки','тарновое'],['гаврил','подгоры','выполз']];
+function qNormBhGroup(g){
+ let arr=[];
+ if(Array.isArray(g))arr=g.filter(x=>typeof x==='string');
+ else if(g&&typeof g==='object')arr=Object.keys(g).filter(k=>k.indexOf('_')!==0).map(k=>g[k]).filter(x=>typeof x==='string');
+ return arr.map(x=>x.trim()).filter(x=>x&&x.toLowerCase().indexOf('кирпич')<0);
+}
+function qParseGroupsText(txt){
+ const parts=String(txt==null?'':txt).split('|');const groups=[];let hadKirp=false;
+ parts.forEach(part=>{const g=part.split(/[\n,;]+/).map(x=>x.trim()).filter(x=>x);const f=g.filter(x=>x.toLowerCase().indexOf('кирпич')<0);if(f.length!==g.length)hadKirp=true;if(f.length)groups.push(f);});
+ if(!groups.length)return {groups:Q_DEFAULT_BACKHAUL_GROUPS.map(g=>g.slice()),hadKirp:hadKirp,isDefault:true};
+ return {groups:groups,hadKirp:hadKirp,isDefault:false};
+}
+function qSettings(){
+ const s=(S&&S.settings&&typeof S.settings==='object')?S.settings:{};
+ const mode=(String(s.dispatchMode||'').trim().toLowerCase()==='queue')?'queue':'all';
+ let to=parseInt(s.queueTimeoutSec,10);if(!isFinite(to)||to<5||to>600)to=Q_DEFAULT_TIMEOUT;
+ const bhRaw=s.backhaulEnabled;const bhOn=!(bhRaw===false||bhRaw===0||bhRaw==='false'||bhRaw==='0');
+ let pts=[];const bp=s.backhaulPoints;
+ if(Array.isArray(bp))pts=bp.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim());
+ else if(bp&&typeof bp==='object')pts=Object.keys(bp).filter(k=>k.indexOf('_')!==0).map(k=>bp[k]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim());
+ if(!pts.length)pts=Q_DEFAULT_BACKHAUL_POINTS.slice();
+ pts=pts.filter(x=>String(x).toLowerCase().indexOf('кирпич')<0);
+ let groups=[];const bg=s.backhaulGroups;
+ if(Array.isArray(bg))bg.forEach(g=>{const gg=qNormBhGroup(g);if(gg.length)groups.push(gg);});
+ else if(bg&&typeof bg==='object')Object.keys(bg).filter(k=>k.indexOf('_')!==0).map(k=>bg[k]).forEach(g=>{const gg=qNormBhGroup(g);if(gg.length)groups.push(gg);});
+ if(!groups.length)groups=Q_DEFAULT_BACKHAUL_GROUPS.map(g=>g.slice());
+ return {mode:mode,timeout:to,backhaulOn:bhOn,backhaulPoints:pts,backhaulGroups:groups};
+}
+function isQueueMode(){return qSettings().mode==='queue';}
+function dispatchModeLabel(m){return m==='queue'?'По очереди':'Всем сразу';}
+function renderDispatchSettings(){
+ const box=$('dispatchSettings');if(!box)return;
+ const chief=!!(role==='disp'&&isChief());
+ box.classList.toggle('hidden',!chief);
+ if(!chief)return;
+ const q=qSettings();
+ const mAll=$('qModeAll'),mQ=$('qModeQueue');
+ if(mAll)mAll.classList.toggle('on',q.mode==='all');
+ if(mQ)mQ.classList.toggle('on',q.mode==='queue');
+ const lbl=$('qModeLbl');if(lbl)lbl.textContent=(q.mode==='queue'?'Режим: очередь · таймаут '+q.timeout+' с':'Режим: всем сразу');
+ const ti=$('qTimeoutInput');if(ti&&document.activeElement!==ti)ti.value=String(q.timeout);
+ const bo=$('qBackhaulOn');if(bo)bo.checked=!!q.backhaulOn;
+ const ta=$('qBackhaulPts');if(ta&&document.activeElement!==ta)ta.value=q.backhaulPoints.join(', ');
+ const ga=$('qGroupsPts');if(ga&&document.activeElement!==ga)ga.value=q.backhaulGroups.map(g=>g.join(', ')).join(' | ');
+}
+function qSettingsMsg(t){const el=$('qSettingsMsg');if(el)el.textContent=t||'';}
+function applySettingsLocal(patch){if(!S)return;S.settings=Object.assign({},(S.settings&&typeof S.settings==='object')?S.settings:{},patch||{});}
+function setDispatchMode(m){
+ if(!(role==='disp'&&isChief()))return;
+ m=(String(m)==='queue')?'queue':'all';
+ applySettingsLocal({dispatchMode:m});
+ try{rootDb.child('settings/dispatchMode').set(m).catch(()=>{});}catch(e){}
+ qSettingsMsg('Сохранено: '+dispatchModeLabel(m)+(m==='queue'?' — заказы выдаются по кругу водителям со статусом ok (мост MAX)':' — заказ уходит всем активным водителям'));
+ try{render();}catch(e){}
+}
+function saveQueueTimeout(){
+ if(!(role==='disp'&&isChief()))return;
+ const el=$('qTimeoutInput');if(!el)return;
+ let n=parseInt(String(el.value||'').replace(',','.'),10);
+ if(!isFinite(n)){alert('Таймаут — целое число секунд от 5 до 600');return;}
+ if(n<5)n=5;if(n>600)n=600;
+ el.value=String(n);
+ applySettingsLocal({queueTimeoutSec:n});
+ try{rootDb.child('settings/queueTimeoutSec').set(n).catch(()=>{});}catch(e){}
+ qSettingsMsg('Таймаут сохранён: '+n+' с');
+ try{render();}catch(e){}
+}
+function setBackhaulEnabled(on){
+ if(!(role==='disp'&&isChief()))return;
+ const v=!!on;
+ applySettingsLocal({backhaulEnabled:v});
+ try{rootDb.child('settings/backhaulEnabled').set(v).catch(()=>{});}catch(e){}
+ qSettingsMsg('Обратка '+(v?'включена':'выключена'));
+ try{render();}catch(e){}
+}
+function saveBackhaulPoints(){
+ if(!(role==='disp'&&isChief()))return;
+ const el=$('qBackhaulPts');if(!el)return;
+ const arr=String(el.value||'').split(/[\n,;]+/).map(x=>x.trim()).filter(x=>x);
+ const pts=arr.filter(x=>x.toLowerCase().indexOf('кирпич')<0);
+ if(pts.length!==arr.length)alert('Кирпичная исключена из обратки всегда («туда не ездим»).');
+ const fin=pts.length?pts:Q_DEFAULT_BACKHAUL_POINTS.slice();
+ applySettingsLocal({backhaulPoints:fin});
+ try{rootDb.child('settings/backhaulPoints').set(fin).catch(()=>{});}catch(e){}
+ qSettingsMsg('Список обратки сохранён ('+fin.length+' точек)');
+ try{render();}catch(e){}
+}
+function saveBackhaulGroups(){
+ if(!(role==='disp'&&isChief()))return;
+ const el=$('qGroupsPts');if(!el)return;
+ const pr=qParseGroupsText(el.value);
+ if(pr.hadKirp)alert('Кирпичная исключена из обратки всегда («туда не ездим»).');
+ const fin=pr.groups;
+ applySettingsLocal({backhaulGroups:fin});
+ try{rootDb.child('settings/backhaulGroups').set(fin).catch(()=>{});}catch(e){}
+ qSettingsMsg('Группы обратки сохранены: '+fin.length+' '+(fin.length===1?'группа':'группы')+' ('+fin.map(g=>g.length).join('+')+' точек)'+(pr.isDefault?' — по умолчанию':''));
+ try{render();}catch(e){}
+}
+function onSettingsLive(snap){
+ if(!S||role!=='disp')return;
+ S.settings=snap.val()||{};
+ try{renderDispatchSettings();}catch(e){}
+ try{queueLineRender();}catch(e){}
+ try{render();}catch(e){}
+}
+(function(){
+ const tabs=$('qModeTabs');if(tabs)tabs.onclick=e=>{const b=e.target.closest('button[data-m]');if(!b)return;setDispatchMode(b.dataset.m);};
+ const bs=$('qTimeoutSave');if(bs)bs.onclick=saveQueueTimeout;
+ const bo=$('qBackhaulOn');if(bo)bo.onchange=()=>setBackhaulEnabled(bo.checked);
+ const bp=$('qBackhaulSave');if(bp)bp.onclick=saveBackhaulPoints;
+ const bg=$('qGroupsSave');if(bg)bg.onclick=saveBackhaulGroups;
+})();
 function queueLineRender(){
  const el=$('queueLine');if(!el)return;
- const q=queueOrder();
- el.innerHTML=q.length?'🎯 Очередь: '+q.map(d=>esc(d.name||'')).join(' → '):'🎯 Очередь пуста — нет свободных водителей на линии';
+ const q=qSettings();
+ if(q.mode==='queue'){
+  el.innerHTML='🎯 Режим: очередь (по кругу) · таймаут '+q.timeout+' с · обратка: '+(q.backhaulOn?'вкл':'выкл');
+ }else{
+  el.innerHTML='🚕 Режим: всем сразу (заказ уходит всем активным водителям)';
+ }
 }
 function fmtD(ts){const d=new Date(ts);return d.getDate().toString().padStart(2,'0')+'.'+(d.getMonth()+1).toString().padStart(2,'0');}
 function bdFmt(b){return b?b.split('-').reverse().join('.'):'—';}
@@ -1448,13 +1595,13 @@ function fillOrderDrvSel(){
  const sel=$('oDrv');if(!sel)return;
  const cur=sel.value;
  const bs=busyIds();
- sel.innerHTML='<option value="">— не назначен — (по очереди)</option>'+S.drivers.filter(d=>!drvPaused(d)).map(d=>`<option value="${d.id}">${esc(drvLbl(d,bs))}</option>`).join('');
+ sel.innerHTML='<option value="">— не назначен —'+(isQueueMode()?' (по очереди)':' (всем сразу)')+'</option>'+S.drivers.filter(d=>!drvPaused(d)).map(d=>`<option value="${d.id}">${esc(drvLbl(d,bs))}</option>`).join(''); /* v156 */
  if(cur&&S.drivers.some(d=>String(d.id)===String(cur)))sel.value=cur;
 }
 function refreshS(){
  if(role==='drv'){
  const p=rootDb.child('drv/'+uid).once('value').then(sn=>({v:sn.val()}));
- return p.then(r=>{if(r&&r.v!=null){const d=r.v||{};S.orders=Object.values(d.orders||{});if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}norm();render();syncNotifs();}}).catch(()=>{});
+ return p.then(r=>{if(r&&r.v!=null){const d=r.v||{};S.orders=Object.values(d.orders||{}).filter(o=>o&&String(o.drvId)===String(uid));if(d.me){if(d.pend)d.me.pend=d.pend;S.drivers=[d.me];}norm();render();syncNotifs();}}).catch(()=>{});
  }
  const p=rootDb.once('value').then(sn=>sn.val());
  return p.then(r=>{if(r)_applyRootData(r);}).catch(()=>rootDb.once('value').then(sn=>sn.val()).then(r=>{if(r)_applyRootData(r);}).catch(()=>{}));
@@ -1515,9 +1662,9 @@ $('oSave').onclick=()=>{
  const _od=$('oDrv').value||'';
  if(_od){const _d=S.drivers.find(x=>String(x.id)===String(_od));if(!_d||drvPaused(_d)){alert('Этот водитель снят с линии — назначить его на заказ нельзя. Выберите другого водителя.');return;}}
  if(_od&&drvActiveCount(_od,null)>=MAX_ACTIVE_ORDERS){alert('У водителя уже максимум активных заказов ('+MAX_ACTIVE_ORDERS+'). Сначала завершите текущие заказы или выберите другого водителя.');return;} /* v154-fix2 (T7): лимит активных заказов */
- /* v154-fix2 (T2): водитель не выбран -> авто-назначение по очереди (round-robin); нет свободных на линии -> без водителя */
- let _asg=null;
- if(_od)_asg=S.drivers.find(x=>String(x.id)===String(_od))||null;else _asg=queueNext();
+ /* v156: авто-назначение в приложении убрано — раздачей управляет переключатель «Всем сразу»/«По очереди» (мост MAX):
+    вручную выбранный водитель назначается сразу, иначе drvId=null (очередь/рассылка в мосте) */
+ const _asg=_od?(S.drivers.find(x=>String(x.id)===String(_od))||null):null;
  if(_asg)_asg.lastAssignT=Date.now();
  S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.value,type:$('oType').value,comment:$('oComment').value.trim(),drvId:_asg?String(_asg.id):null,status:'new',created:Date.now(),trackKey:tkeyGen()});
  priceHintSet('');
@@ -1603,10 +1750,36 @@ function fillDrvSettings(){
  if(mc)mc.onclick=()=>maxCopyLink(maxBindLink(uid));
 }
 let etaPickId=null;
-function pickEta(id){etaPickId=(String(etaPickId)===String(id))?null:id;render();}
-function acceptEta(id,m){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;o.eta=m;o.eta_min=m;etaPickId=null; /* v154-fix2 (T7): ETA (мин) в o.eta и o.eta_min */
+/* v156 (U2/U3): «Отклонить» предложенный заказ (rejectedBy[uid]) и защита от чужих заказов у водителя */
+function isMyDrvOrder(o){return !!o&&String(o.drvId)===String(uid);}
+function offerRejectedByMe(o){
+ if(!o||role!=='drv')return false;
+ const rb=o.rejectedBy;if(!rb||typeof rb!=='object')return false;
+ const t=+rb[String(uid)]||0;if(!t)return false;
+ const oa=(o.offer&&+o.offer.at)||0;
+ if(o.offer&&o.offer.forced&&oa>t)return false; /* принудительное назначение после отказа — показываем снова */
+ return !o.offer||t>=oa; /* отказ на текущем предложении (или ручное назначение без offer) — скрываем */
+}
+function rejectOrder(id){
+ const o=S.orders.find(x=>String(x.id)===String(id));if(!o||role!=='drv')return;
+ if(!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ отклонить нельзя */
+ if(o.status!=='new')return;
+ if(o.offer&&o.offer.forced)return; /* принудительное назначение отклонить нельзя */
+ const t=Date.now();
+ o.rejectedBy=Object.assign({},(o.rejectedBy&&typeof o.rejectedBy==='object')?o.rejectedBy:{});
+ o.rejectedBy[String(uid)]=t;
+ try{rootDb.child('drv/'+uid+'/rej/'+id).set(t).catch(()=>{});}catch(e){}
+ save(); /* копия с rejectedBy уходит в drv/<uid>/orders/<id>; мост переводит заказ следующему */
+ beep();
+}
+function pickEta(id){
+ if(role==='drv'){const o0=S.orders.find(x=>String(x.id)===String(id));if(!o0||!isMyDrvOrder(o0))return;}
+ etaPickId=(String(etaPickId)===String(id))?null:id;render();
+}
+function acceptEta(id,m){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): принять чужой нельзя */o.eta=m;o.eta_min=m;etaPickId=null; /* v154-fix2 (T7): ETA (мин) в o.eta и o.eta_min; v156 (Q9): m=null — «Без времени» (принятие не блокируется) */
  if(o.status==='new')setStatus(id,'acc',m);else{o.statusT=Date.now();save();beep();}}
 function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return; /* v154 (аудит): заказ мог исчезнуть */
+ if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ принять/изменить нельзя */
  if(st==='acc'){
  /* v154-fix2 (T7): водитель может принять СЛЕДУЮЩИЙ заказ, будучи на заказе (с ETA), но не более MAX_ACTIVE_ORDERS активных (new/acc/way) */
  const mine=S.orders.filter(x=>String(x.drvId)===String(uid)&&(x.status==='new'||x.status==='acc'||x.status==='way'));
@@ -2707,11 +2880,19 @@ function orderCard(o,isDrv){
  if(o.accT&&o.status!=='done'&&o.status!=='dec')h+=`<div class="accline">принял в ${fmtT(o.accT)}${o.wayT?' · выехал в '+fmtT(o.wayT):''}</div>`;
  if(!isDrv&&o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitBox(o);
  if(_etaV&&o.status==='acc'&&!o.onSite)h+=`<div class="eta">⏱ приедет через ~${_etaV} мин</div>`,h+=`<div class="accline">сейчас: принял — ожидает клиента</div>`; /* v154-fix2 (T7): ETA в карточке у диспетчера и водителя */
+ /* v156 (U4): диспетчеру — статус очереди: «предложено: <ФИО>, до <время>» (из поля offer заказа) */
+ if(!isDrv&&o.status==='new'&&o.offer&&o.offer.uid){const _ofd=drvById(o.offer.uid);h+=`<div class="eta">📨 ${o.offer.forced?'назначено принудительно':'предложено'}: ${esc(_ofd?_ofd.name:'—')}${o.offer.until?', до '+fmtT(o.offer.until):''}</div>`;}
  if(isDrv){
  const etaBtns=[5,7,10,15,20,25,30].map(m=>`<button class="${_etaV===m?'on':''}" onclick="acceptEta(${o.id},${m})">через ${m} мин</button>`).join('');
  if(o.status==='new'){
- h+=`<div class="btnrow"><button class="btn" onclick="pickEta(${o.id})">Принято</button><button class="btn red" onclick="decline(${o.id})">Не смогу</button></div>`;
- if(etaPickId===o.id)h+=`<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Буду через:</div><div class="eta-pick">${etaBtns}</div>`; /* v154-fix2 (T7): «буду через N мин» — и для второго заказа, принятого в пути */
+ /* v156 (U2): «Отклонить» рядом с «Принять» (кроме принудительного назначения); подсказка о сроке предложения */
+ if(o.offer&&String(o.offer.uid)===String(uid)){
+  if(o.offer.forced)h+=`<div class="eta">📌 Заказ назначен вам принудительно</div>`;
+  else if(o.offer.until)h+=`<div class="eta">⏳ Предложено вам до ${fmtT(o.offer.until)}</div>`;
+ }
+ const _forcedMe=!!(o.offer&&o.offer.forced);
+ h+=`<div class="btnrow"><button class="btn" onclick="pickEta(${o.id})">Принято</button>`+(_forcedMe?'':`<button class="btn red" onclick="rejectOrder(${o.id})">Отклонить</button>`)+`</div>`;
+ if(etaPickId===o.id)h+=`<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Буду через:</div><div class="eta-pick">${etaBtns}<button onclick="acceptEta(${o.id},null)">Без времени</button></div>`; /* v154-fix2 (T7): «буду через N мин» — и для второго заказа, принятого в пути; v156 (Q9): «Без времени» — принять без ETA */
  }
  if(o.status==='acc'){
  if(_etaV&&!o.onSite)h+=`<button class="btn" onclick="pickEta(${o.id})">⏱ приеду через ~${_etaV} мин · изменить</button>`;
@@ -2736,7 +2917,7 @@ function render(){
  const d=S.drivers.find(x=>String(x.id)===String(uid));
  $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${(profile&&profile.status==='paused')?'<br><span class="docwarn">⛔ Вы сняты с линии — новые заказы не поступают; незакрытые заказы можно завершить</span>':''}${tWatchErr?'<br><span class="docwarn">📡 '+esc(tWatchErr)+'</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
  if(!$('drvSettings').classList.contains('hidden')){const pdKey=(d&&d.pend)?JSON.stringify(d.pend):'';if(pdKey!==lastPendKey)fillDrvSettings();}
- const mine=S.orders.filter(o=>String(o.drvId)===String(uid)&&!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
+ const mine=S.orders.filter(o=>String(o.drvId)===String(uid)&&!['done','dec'].includes(o.status)&&!offerRejectedByMe(o)).sort((a,b)=>b.created-a.created); /* v156: отказ скрывает карточку до следующего предложения/принудительного */
  const finAll=S.orders.filter(o=>String(o.drvId)===String(uid)&&['done','dec'].includes(o.status)&&(!(d&&d.histClear)||(o.doneT||o.created)>(d&&d.histClear))).sort((a,b)=>b.created-a.created);
  const fin=finAll.slice(0,10);
  const drvRate=drvRateOf(d);
@@ -2814,7 +2995,8 @@ function render(){
  +(done.length>_hs.length?`<button class="btn sm gray" onclick="histMore()">Показать ещё (осталось ${done.length-_hs.length})</button>`:'')
  +(done.length?'':(profile&&profile.chief?`<div class="card" style="color:#8b93a7">История пуста</div><div class="card" style="color:#8b93a7;font-size:12px">⚙ Диагностика: всего заказов в системе: ${S.orders.length} · статусы: ${S.orders.map(o=>o.status).join(', ')||'—'} · последний: ${S.orders.length?esc(S.orders[S.orders.length-1].from||'')+' → '+esc(S.orders[S.orders.length-1].to||'')+' ('+S.orders[S.orders.length-1].status+', '+new Date(S.orders[S.orders.length-1].created).toLocaleString()+')':'—'}</div>`:'<div class="card" style="color:#8b93a7">История пуста</div>'));;
  fillOrderDrvSel();
- queueLineRender(); /* v154-fix2 (T2): «Очередь: Женя → Галя → …» */
+ queueLineRender(); /* v156: строка режима раздачи */
+ renderDispatchSettings(); /* v156 (U1): карточка «⚙ Раздача заказов» у chief */
  const _d=new Date();_d.setHours(0,0,0,0);const _day0=_d.getTime();
  const _m=new Date();_m.setDate(1);_m.setHours(0,0,0,0);const _mon0=_m.getTime();
  const _rs=(from)=>{const taken=S.orders.filter(o=>o.created>from&&o.status!=='dec').length;

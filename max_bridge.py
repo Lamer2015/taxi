@@ -19,6 +19,13 @@
      v154-fix2 (T5): заказ, созданный уже с водителем (drvId), и переназначения существующих заказов —
      личное уведомление ТОЛЬКО назначенному водителю (MAX по привязке чата + FCM push); прежнему —
      «С вас сняли заказ»; остальным — ничего; paused/fired не уведомляем; карта назначений — ST["asg"].
+     v156: режим раздачи taxi_rozh/settings/dispatchMode ('all'|'queue'): all — как раньше (всем активным);
+     queue — строгая карусель по активным водителям (taxi_users.status='ok') в порядке taxi_rozh/drivers:
+     предложение одному водителю (drvId + offer в заказе, копия в drv/<uid>/orders, MAX+push), таймаут
+     queueTimeoutSec (деф. 60 с) или отказ (drv/<uid>/rej/<order>) -> следующий; полный круг -> принудительно
+     первому отказавшемуся (offer.forced, без «Отклонить»); обратка (backhaulEnabled/backhaulPoints) сильнее
+     очереди; гео-приоритет при done (ближайший неразданный заказ по live-треку); состояние очереди —
+     taxi_users/<BOT_UID>/queueState (lastDriver/lastIdx/proposals).
   3. События MAX: режим poll (long polling /updates с MARKER) или
      webhook (POST /webhook; поллинг /updates отключён). Режим — config.json
      max.mode ("poll"|"webhook", по умолчанию poll) или env MAX_MODE.
@@ -47,7 +54,7 @@
 
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
-import json, os, sys, time, random, threading, base64, hashlib, hmac, queue
+import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import urllib.request, urllib.parse, urllib.error
 import ssl as _ssl
@@ -119,9 +126,10 @@ def load_state():
         st.setdefault("bootstrapped", False)
         st.setdefault("fcmDead", {})
         st.setdefault("asg", {})
+        st.setdefault("qst", {})
         return st
     except Exception:
-        return {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False, "fcmDead": {}, "asg": {}}
+        return {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False, "fcmDead": {}, "asg": {}, "qst": {}}
 
 def save_state_local(st):
     try:
@@ -245,6 +253,7 @@ def load_state_fb():
         ms = fb_get(f"taxi_users/{uid}/maxState")
         subs = fb_get(f"taxi_users/{uid}/maxSubs")
         dead = fb_get(f"taxi_users/{uid}/fcmDead")
+        qs = fb_get(f"taxi_users/{uid}/queueState")   # v156: состояние очереди раздачи
     except FbError as e:
         log(f"load_state_fb: ошибка чтения состояния из Firebase: {e}")
         return False
@@ -252,10 +261,11 @@ def load_state_fb():
     if ms is None and subs is None:
         ST["fcmDead"] = dead
         ST["asg"] = {}
+        ST["qst"] = _qstate_norm(qs)   # v156: очередь переживает рестарт
         log(f"В Firebase нет состояния (taxi_users/{uid}) — старт с нуля; локальный кэш: "
             f"marker={ST.get('marker')}, подписчиков={len(ST.get('chats', {}))}")
         return True
-    st = {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False, "fcmDead": dead, "asg": {}}
+    st = {"marker": 0, "seen": [], "chats": {}, "wm": 0, "bootstrapped": False, "fcmDead": dead, "asg": {}, "qst": _qstate_norm(qs)}
     if isinstance(ms, dict):
         st["marker"] = int(ms.get("marker") or 0)
         st["seen"] = list(ms.get("seen") or [])[:SEEN_LIMIT]
@@ -745,6 +755,1044 @@ def send_driver_notice(target, text, typ, order_key, tokens=None):
     log(f"Заказ {order_key}: уведомление водителю {t} ({typ}) — доставлено {sent} (MAX {max_sent}, push {push_sent})" + (f", ошибок {failed}" if failed else ""))
     return sent, failed
 
+# ---------------- v156: режим раздачи заказов (all | queue), очередь-карусель, обратка, гео-приоритет ----------------
+Q_MODE_DEFAULT = "all"
+Q_TIMEOUT_DEFAULT = 60
+Q_TIMEOUT_MIN = 5
+Q_TIMEOUT_MAX = 600
+Q_POS_MAX_AGE_MS = 15 * 60 * 1000   # позиция водителя из live-трека считается актуальной 15 минут
+# Список обратки по умолчанию (ключи точек — как в ROUTES_RAW/geo_points; сравнение нестрогое: префикс/слово/ё→е).
+# В RTDB: taxi_rozh/settings/backhaulPoints (массив) — Павел может добавлять/убирать без деплоя.
+# Кирпичная в список не входит и дополнительно игнорируется, даже если её туда добавить («туда не ездим»).
+Q_DEFAULT_BACKHAUL_POINTS = ["выполз", "новинки", "подгоры", "шелехм", "гаврил", "поляна", "тарновое", "усинк",
+                             "спирт", "парников", "западн", "вторая проходная", "сосновая", "зеленая", "строителей"]
+# v156-fix1: группы направлений обратки (taxi_rozh/settings/backhaulGroups — массив массивов названий точек).
+# Обе точки («Куда» активного заказа и «Откуда» нового) в списке обратки и в ОДНОЙ группе -> обратка (вне очереди).
+# Пусто/нет -> эти две группы: ЗАПАД (шелехм, новинки, тарновое) и ВОСТОК (гаврил, подгоры, выполз).
+# Кирпичная вырезается; группы — пересечение с backhaulPoints (точка не из списка обратки группой не считается).
+Q_DEFAULT_BACKHAUL_GROUPS = [["шелехм", "новинки", "тарновое"], ["гаврил", "подгоры", "выполз"]]
+Q_BUILTIN_GEO = {"гаврил": [53.36541, 50.12231], "гаврил ост": [53.36541, 50.12231], "колония": [53.25677, 50.02125],
+                 "маг": [53.31213, 50.11063], "магаз": [53.31213, 50.11063], "новинки": [53.24756, 49.91103],
+                 "подгоры": [53.31666, 50.11057], "подгоры источник": [53.3199, 50.11466], "усинк": [53.25708, 50.08484],
+                 "тарновое": [53.27634, 49.94801], "выполз": [53.29433, 50.11878], "шелехм": [53.24403, 49.86444],
+                 "шелехм лес": [53.246, 49.86], "конюшня": [53.24846, 50.07723], "юбилейн": [53.24846, 50.07723]}
+
+
+def _q_get(path):
+    """Безопасное чтение (FbError -> None): настройки/треки/geo/drv не должны ронять цикл очереди."""
+    try:
+        return fb_get(path)
+    except FbError as e:
+        log(f"fb_get {path}: {e}")
+        return None
+
+
+def _q_now_ms():
+    return int(time.time() * 1000)
+
+
+def _q_norm(s):
+    s = str(s or "").lower().replace("ё", "е")
+    s = re.sub(r"[.$#\[\]]", " ", s)
+    s = re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\b1\s+я\b", "первая", s)
+    s = re.sub(r"\b2\s+я\b", "вторая", s)
+    s = re.sub(r"\b3\s+я\b", "третья", s)
+    return s
+
+
+def _q_lev(a, b):
+    if a == b:
+        return 0
+    if not a:
+        return len(b)
+    if not b:
+        return len(a)
+    prev = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        cur = [i]
+        for j, cb in enumerate(b, 1):
+            cur.append(min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (0 if ca == cb else 1)))
+        prev = cur
+    return prev[-1]
+
+
+def _q_dist_m(a, b):
+    """Расстояние по гаверсинусу, метры."""
+    try:
+        r = 6371000.0
+        dlat = (b[0] - a[0]) * math.pi / 180.0
+        dlon = (b[1] - a[1]) * math.pi / 180.0
+        x = (math.sin(dlat / 2) ** 2 + math.cos(a[0] * math.pi / 180.0) *
+             math.cos(b[0] * math.pi / 180.0) * math.sin(dlon / 2) ** 2)
+        return 2 * r * math.asin(min(1.0, math.sqrt(x)))
+    except Exception:
+        return 1e12
+
+
+def _q_coords(c):
+    try:
+        if isinstance(c, dict):
+            c = c.get("c")
+        if not isinstance(c, (list, tuple)) or len(c) < 2:
+            return None
+        la, lo = float(c[0]), float(c[1])
+        if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+            return None
+        return (round(la, 5), round(lo, 5))
+    except Exception:
+        return None
+
+
+def _q_geo_prep(geo_raw):
+    """Индекс geo-точек taxi_rozh/geo (+ встроенные точки index.html): norm-имя -> {'key', 'coords'}.
+    -> (idx, keys_sorted)"""
+    idx = {}
+
+    def _add(name, key, coords):
+        n = _q_norm(name)
+        if n and n not in idx and coords:
+            idx[n] = {"key": str(key), "coords": coords}
+
+    if isinstance(geo_raw, dict):
+        for k, v in geo_raw.items():
+            ks = str(k or "")
+            if not ks or ks.startswith("__") or not v:
+                continue
+            if isinstance(v, dict) and v.get("del"):
+                continue
+            coords = _q_coords(v)
+            if not coords:
+                continue
+            _add(ks, ks, coords)
+            if isinstance(v, dict):
+                for a in (v.get("al") or []):
+                    _add(a, ks, coords)
+                if v.get("name"):
+                    _add(v.get("name"), ks, coords)
+    for k, c in Q_BUILTIN_GEO.items():
+        _add(k, k, _q_coords(c))
+    return idx, sorted(idx.keys(), key=len, reverse=True)
+
+
+def _q_geo_resolve(name, gidx, gkeys):
+    """Гео-точка по названию (как findPt в index.html: точное, вхождение, Левенштейн). -> dict|None"""
+    n = _q_norm(name)
+    if not n:
+        return None
+    hit = gidx.get(n)
+    if hit is None:
+        for k in gkeys:
+            if k and k in n:
+                hit = gidx[k]
+                break
+        if hit is None:
+            for k in gkeys:
+                if len(n) >= 4 and k and n in k:
+                    hit = gidx[k]
+                    break
+        if hit is None:
+            for k in gkeys:
+                if len(n) >= 4 and len(k) >= 4 and _q_lev(n, k) <= 2:
+                    hit = gidx[k]
+                    break
+        if hit is None:
+            for k in gkeys:
+                if _q_lev(n, k) <= 1:
+                    hit = gidx[k]
+                    break
+    if hit and hit.get("coords"):
+        c = hit["coords"]
+        return {"id": "c:%.5f,%.5f" % (c[0], c[1]), "key": hit.get("key"), "coords": c, "norm": n}
+    if hit and hit.get("key"):
+        return {"id": "k:" + str(hit["key"]), "key": hit["key"], "coords": None, "norm": n}
+    return {"id": "t:" + n, "key": None, "coords": None, "norm": n}
+
+
+def _q_same_point(a_raw, b_raw, gidx, gkeys):
+    """ТОЧНОЕ совпадение geo-точки (без радиуса): одинаковые координаты/ключ/нормализованное имя."""
+    ra = _q_geo_resolve(a_raw, gidx, gkeys)
+    rb = _q_geo_resolve(b_raw, gidx, gkeys)
+    if not ra or not rb:
+        return False
+    if ra["coords"] and rb["coords"]:
+        return ra["coords"] == rb["coords"]
+    if ra["key"] and rb["key"]:
+        return ra["key"] == rb["key"]
+    return ra["norm"] == rb["norm"]
+
+
+def _q_point_coords(raw, gidx, gkeys):
+    r = _q_geo_resolve(raw, gidx, gkeys)
+    return r["coords"] if (r and r.get("coords")) else None
+
+
+def _q_name_compat(a, b):
+    """Совместимость названий точек: равно / одно является префиксом другого (от 4 символов) / вхождение словом."""
+    if not a or not b:
+        return False
+    if a == b:
+        return True
+    if len(a) >= 4 and len(b) >= 4 and (a.startswith(b) or b.startswith(a)):
+        return True
+    wa, wb = " " + a + " ", " " + b + " "
+    if len(a) >= 4 and wa in wb:
+        return True
+    if len(b) >= 4 and wb in wa:
+        return True
+    return False
+
+
+def _q_bh_points(settings):
+    raw = settings.get("backhaulPoints") if isinstance(settings, dict) else None
+    pts = []
+    if isinstance(raw, list):
+        pts = [str(x).strip() for x in raw if isinstance(x, str) and str(x).strip()]
+    elif isinstance(raw, dict):
+        pts = [str(v).strip() for k, v in raw.items()
+               if not str(k).startswith("_") and isinstance(v, str) and str(v).strip()]
+    if not pts:
+        pts = list(Q_DEFAULT_BACKHAUL_POINTS)
+    return [p for p in pts if "кирпич" not in _q_norm(p)]
+
+
+def _q_bh_groups(settings):
+    """v156-fix1: группы направлений обратки из taxi_rozh/settings/backhaulGroups (массив массивов названий точек).
+    Пусто/нет/мусор -> Q_DEFAULT_BACKHAUL_GROUPS. Кирпичная вырезается (группа может стать пустой -> отбрасывается)."""
+    raw = settings.get("backhaulGroups") if isinstance(settings, dict) else None
+    groups = []
+
+    def _grp(g):
+        out = []
+        if isinstance(g, list):
+            out = [str(x).strip() for x in g if isinstance(x, str) and str(x).strip()]
+        elif isinstance(g, dict):
+            out = [str(v).strip() for k, v in g.items()
+                   if not str(k).startswith("_") and isinstance(v, str) and str(v).strip()]
+        return [x for x in out if "кирпич" not in _q_norm(x)]
+
+    if isinstance(raw, list):
+        for g in raw:
+            gg = _grp(g)
+            if gg:
+                groups.append(gg)
+    elif isinstance(raw, dict):
+        def _ord(k):
+            ks = str(k)
+            return (0, int(ks), "") if ks.isdigit() else (1, 0, ks)
+        for k in sorted(raw.keys(), key=_ord):
+            if str(k).startswith("_"):
+                continue
+            gg = _grp(raw.get(k))
+            if gg:
+                groups.append(gg)
+    if not groups:
+        groups = [list(g) for g in Q_DEFAULT_BACKHAUL_GROUPS]
+    return groups
+
+
+def queue_settings(raw):
+    """Настройки раздачи из taxi_rozh/settings: mode ('all'|'queue'), timeout (сек, 5..600, деф. 60),
+    backhaulOn (деф. True), backhaulPoints (деф. Q_DEFAULT_BACKHAUL_POINTS), backhaulGroups (деф. Q_DEFAULT_BACKHAUL_GROUPS)."""
+    s = raw if isinstance(raw, dict) else {}
+    mode = str(s.get("dispatchMode") or "").strip().lower()
+    if mode != "queue":
+        mode = "all"
+    to = s.get("queueTimeoutSec")
+    try:
+        to = int(float(to))
+    except Exception:
+        to = Q_TIMEOUT_DEFAULT
+    if to < Q_TIMEOUT_MIN or to > Q_TIMEOUT_MAX:
+        to = Q_TIMEOUT_DEFAULT
+    bh = s.get("backhaulEnabled", True)
+    bh_on = not (bh is False or bh == 0 or (isinstance(bh, str) and bh.strip().lower() in ("false", "0", "off", "no")))
+    return {"mode": mode, "timeout": to, "backhaulOn": bh_on, "backhaulPoints": _q_bh_points(s),
+            "backhaulGroups": _q_bh_groups(s)}
+
+
+def _qstate_norm(qs):
+    q = {"lastDriver": "", "lastIdx": -1, "proposals": {}, "updatedAt": 0}
+    if isinstance(qs, dict):
+        q["lastDriver"] = str(qs.get("lastDriver") or "")
+        try:
+            q["lastIdx"] = int(qs.get("lastIdx", -1))
+        except Exception:
+            q["lastIdx"] = -1
+        pr = qs.get("proposals")
+        if isinstance(pr, dict):
+            for k, p in pr.items():
+                if isinstance(p, dict) and p.get("uid"):
+                    q["proposals"][str(k)] = dict(p)
+        try:
+            q["updatedAt"] = int(qs.get("updatedAt") or 0)
+        except Exception:
+            q["updatedAt"] = 0
+    return q
+
+
+def qstate():
+    """Текущее состояние очереди (ST['qst']): lastDriver/lastIdx (указатель карусели) + proposals {orderKey: {...}}."""
+    q = _qstate_norm(ST.get("qst"))
+    ST["qst"] = q
+    return q
+
+
+def save_qstate():
+    """v156: queueState в Firebase taxi_users/<BOT_UID>/queueState (переживает рестарт) + локальный кэш."""
+    q = ST.get("qst")
+    if not isinstance(q, dict):
+        return False
+    q["updatedAt"] = _q_now_ms()
+    uid_ = None
+    try:
+        uid_ = bot_uid()
+    except Exception:
+        pass
+    ok = False
+    if uid_:
+        ok = fb_put(f"taxi_users/{uid_}/queueState", q)
+    if not ok:
+        save_state_local(ST)
+    return ok
+
+
+def _q_drivers_list(drivers_raw):
+    if isinstance(drivers_raw, list):
+        return [d for d in drivers_raw if isinstance(d, dict)]
+    if isinstance(drivers_raw, dict):
+        return [v for k, v in drivers_raw.items() if not str(k).startswith("_") and isinstance(v, dict)]
+    return []
+
+
+def _q_members(taxi_users, drivers_raw):
+    """v156: состав очереди — водители со статусом taxi_users 'ok' (не paused/fired), в порядке списка водителей
+    taxi_rozh/drivers. Ручные водители (без uid) в очереди не участвуют (у них нет приложения)."""
+    if not isinstance(taxi_users, dict) or drivers_raw is None:
+        return []
+    out = []
+    for d in _q_drivers_list(drivers_raw):
+        did = d.get("id")
+        if did in (None, ""):
+            continue
+        did = str(did)
+        uidv = d.get("uid")
+        if not uidv:
+            continue
+        if d.get("paused"):
+            continue
+        prof = taxi_users.get(str(uidv)) or taxi_users.get(did)
+        if _drv_status_of(prof) != "ok":
+            continue
+        if did not in out:
+            out.append(did)
+    return out
+
+
+def _q_next_by_circle(q, members, rejected=None):
+    """Следующий по кругу после указателя очереди (lastDriver/lastIdx), кроме rejected. -> (driver|None, idx|None)"""
+    n = len(members)
+    if n == 0:
+        return None, None
+    ld = str(q.get("lastDriver") or "")
+    rej = set(str(x) for x in (rejected or []))
+    if ld and ld in members:
+        first_i = (members.index(ld) + 1) % n
+    else:
+        # последний назначенный выбыл (paused/fired/удалён) или назначений ещё не было:
+        # продолжаем с того же номера по кругу (lastIdx % n), при lastIdx<0 — с первого
+        try:
+            li = int(q.get("lastIdx", -1))
+        except Exception:
+            li = -1
+        first_i = 0 if li < 0 else (li % n)
+    for step in range(n):
+        i = (first_i + step) % n
+        if members[i] in rej:
+            continue
+        return members[i], i
+    return None, None
+
+
+def _q_route_fields(o):
+    a = o.get("addr") or o.get("from") or o.get("ot") or ""
+    b = o.get("to") or o.get("dst") or ""
+    price = o.get("price")
+    if price in (None, ""):
+        price = o.get("p") if o.get("p") not in (None, "") else o.get("cost")
+    if price is None:
+        price = ""
+    return str(a), str(b), price
+
+
+def offer_body_for(o, timeout_sec=60, kind=""):
+    """MAX/push текст предложения заказа (очередь/обратка/гео-приоритет)."""
+    a, b, price = _q_route_fields(o if isinstance(o, dict) else {})
+    lines = ["🚕 заказ предложен тебе"]
+    if a:
+        lines.append(f"Откуда: {a}")
+    if b:
+        lines.append(f"Куда: {b}")
+    if price != "":
+        lines.append(f"Цена: {price} ₽")
+    c = str((o or {}).get("comment") or "").strip() if isinstance(o, dict) else ""
+    if c:
+        lines.append(f"Комментарий: {c[:200]}")
+    if kind == "backhaul":
+        lines.append("↩ заказ на месте высадки (обратка)")
+    lines.append(f"⏳ Прими или отклони в приложении в течение {int(timeout_sec)} сек.")
+    return "\n".join(lines)
+
+
+def forced_body_for(o):
+    """MAX/push текст принудительного назначения после полного круга."""
+    a, b, price = _q_route_fields(o if isinstance(o, dict) else {})
+    s = f"🚕 заказ назначен принудительно, ты следующий: {a} → {b}"
+    if price != "":
+        s += f", {price} ₽"
+    c = str((o or {}).get("comment") or "").strip() if isinstance(o, dict) else ""
+    if c:
+        s += f" · Комментарий: {c[:200]}"
+    return s + "\nОтклонить нельзя — прими заказ в приложении."
+
+
+def _q_in_bh(raw, bh_pts, gidx, gkeys):
+    """v156-fix1: точка входит в СПИСОК ОБРАТКИ (backhaulPoints) — имя (ё→е/префикс/слово) или та же geo-точка
+    (совпадение координат). Кирпичная игнорируется всегда. -> имя точки списка | None"""
+    n = _q_norm(raw)
+    if not n or "кирпич" in n:
+        return None
+    r = _q_geo_resolve(raw, gidx, gkeys)
+    for bp in (bh_pts or []):
+        nb = _q_norm(bp)
+        if not nb or "кирпич" in nb:
+            continue
+        if _q_name_compat(n, nb):
+            return bp
+        rb = _q_geo_resolve(bp, gidx, gkeys)
+        if r and rb and r.get("coords") and rb.get("coords") and r["coords"] == rb["coords"]:
+            return bp
+    return None
+
+
+def _q_pt_in_group(raw, group, gidx, gkeys):
+    """v156-fix1: точка raw совпадает с одной из точек группы направлений (имя или та же geo-точка)."""
+    n = _q_norm(raw)
+    if not n or "кирпич" in n:
+        return False
+    r = _q_geo_resolve(raw, gidx, gkeys)
+    for gp in (group or []):
+        ng = _q_norm(gp)
+        if not ng or "кирпич" in ng:
+            continue
+        if _q_name_compat(n, ng):
+            return True
+        rg = _q_geo_resolve(gp, gidx, gkeys)
+        if r and rg and r.get("coords") and rg.get("coords") and r["coords"] == rg["coords"]:
+            return True
+    return False
+
+
+def _q_same_bh_group(a_raw, b_raw, bh_groups, gidx, gkeys):
+    """v156-fix1: точки a_raw и b_raw принадлежат ОДНОЙ И ТОЙ ЖЕ группе направлений (backhaulGroups)."""
+    if not bh_groups or not isinstance(bh_groups, (list, tuple)):
+        return False
+    ga = gb = None
+    for i, grp in enumerate(bh_groups):
+        if ga is None and _q_pt_in_group(a_raw, grp, gidx, gkeys):
+            ga = i
+        if gb is None and _q_pt_in_group(b_raw, grp, gidx, gkeys):
+            gb = i
+        if ga is not None and gb is not None:
+            break
+    return ga is not None and gb is not None and ga == gb
+
+
+def _q_find_backhaul(new_o, orders, keys, members, bh_pts, geo_pair, bh_groups=None):
+    """v156 (Q8) + v156-fix1 (группы направлений): «заказ на месте высадки (обратка)» — водитель с активным (acc/way)
+    заказом, у которого «Куда» входит в СПИСОК ОБРАТКИ (backhaulPoints) и:
+      (а) «Откуда» нового заказа — ТА ЖЕ geo-точка (точное совпадение, без радиуса), ИЛИ
+      (б) «Откуда» нового заказа тоже в списке обратки и обе точки в ОДНОЙ группе направлений (backhaulGroups).
+    Если «Куда» активного не в списке обратки — обратки нет; обе в списке, но в разных группах — обратки нет.
+    Кирпичная игнорируется всегда. -> driver_id | ''"""
+    if not isinstance(new_o, dict) or not bh_pts:
+        return ""
+    from_raw = new_o.get("from") or new_o.get("addr") or new_o.get("ot") or ""
+    nf = _q_norm(from_raw)
+    if not nf or "кирпич" in nf:
+        return ""
+    gidx, gkeys = geo_pair
+    from_in = _q_in_bh(from_raw, bh_pts, gidx, gkeys)
+    for d_ in members:
+        for k2 in keys:
+            ao = orders.get(k2)
+            if not isinstance(ao, dict):
+                continue
+            if str(ao.get("status") or "") not in ("acc", "way"):
+                continue
+            dd = ao.get("drvId")
+            if dd in (None, "") or str(dd) != d_:
+                continue
+            to_raw = ao.get("to") or ao.get("dst") or ""
+            if not _q_in_bh(to_raw, bh_pts, gidx, gkeys):
+                continue   # «Куда» активного не в списке обратки -> обратки нет (прежнее поведение)
+            if _q_same_point(to_raw, from_raw, gidx, gkeys):
+                return d_    # (а) та же geo-точка (как раньше)
+            if from_in and _q_same_bh_group(to_raw, from_raw, bh_groups or [], gidx, gkeys):
+                return d_    # (б) обе точки в списке обратки и в одной группе направлений
+    return ""
+
+
+def _q_broadcast_free(k, o, exclude_uid, push_tokens, tu, drv_by_uid, drv_by_max, drv_paused):
+    """v156 (all): разослать освободившийся заказ всем активным, кроме отказавшегося водителя. -> delivered"""
+    chats = {u: c for u, c in ST.get("chats", {}).items() if not (isinstance(c, dict) and c.get("muted"))}
+    kept = {}
+    for u_, c_ in chats.items():
+        if str(u_) == str(exclude_uid) or str((c_ or {}).get("uid") or "") == str(exclude_uid):
+            continue
+        if drv_chat_skipped(u_, drv_by_uid, drv_by_max):
+            continue
+        sk, _why = max_link_skip(ST.get("chats") or {}, u_, tu, drv_paused)
+        if sk:
+            continue
+        kept[u_] = c_
+    sent = 0
+    text = fmt_order(k, o)
+    for u_ in kept:
+        ok_sent = False
+        for attempt in range(SEND_RETRY):
+            r = max_send(u_, text)
+            if isinstance(r, dict):
+                ok_sent = True
+                break
+            if attempt + 1 < SEND_RETRY:
+                time.sleep(SEND_PAUSE)
+        if ok_sent:
+            sent += 1
+        time.sleep(SEND_PAUSE)
+    push_sent = 0
+    toks = [x for x in (push_tokens or []) if str(x[0]) != str(exclude_uid)]
+    if toks:
+        try:
+            push_sent = send_order_pushes(k, o, toks)[0]
+        except Exception as e:
+            log(f"push {k}: ошибка: {e!r}")
+    log(f"Заказ {k}: после отказа {exclude_uid} разослан заново: MAX {sent}/{len(kept)}, push {push_sent}")
+    return sent + push_sent
+
+
+def _queue_reset_on_all(orders):
+    """v156: переключение в режим «Всем сразу» — снять активные предложения очереди (заказ остаётся за водителем
+    как ручное назначение; поле offer с заказов убираем)."""
+    qst = qstate()
+    props = qst.get("proposals") or {}
+    if not props:
+        return
+    for k in list(props.keys()):
+        o = orders.get(k)
+        if isinstance(o, dict) and isinstance(o.get("offer"), dict):
+            o2 = dict(o)
+            o2.pop("offer", None)
+            orders[k] = o2
+            fb_patch(f"taxi_rozh/orders/{k}", {"offer": None})
+    qst["proposals"] = {}
+    ST["qst"] = qst
+    log(f"Режим «Всем сразу»: предложений очереди снято: {len(props)}")
+    save_qstate()
+
+
+def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
+    """v156 (Q1–Q8): цикл раздачи в режиме «По очереди» (вызывается из _poll_orders_locked под STATE_LOCK).
+    Очередь: карусель по активным водителям (taxi_users.status=='ok') в порядке taxi_rozh/drivers; таймаут/отказ ->
+    следующий; полный круг -> принудительно первому отказавшемуся (без кнопки «Отклонить»); обратка сильнее очереди;
+    гео-приоритет при done (ближайший неразданный заказ по live-треку, иначе обычная карусель)."""
+    now_ms = _q_now_ms()
+    timeout = int(qcfg.get("timeout") or Q_TIMEOUT_DEFAULT)
+    to_ms = timeout * 1000
+    bh_on = bool(qcfg.get("backhaulOn", True))
+    bh_pts = qcfg.get("backhaulPoints") or []
+    bh_groups = qcfg.get("backhaulGroups") or []
+    qst = qstate()
+    props = qst["proposals"]
+    asg = ST.get("asg")
+    if not isinstance(asg, dict):
+        asg = {}
+    ST["asg"] = asg
+    asg_before = dict(asg)
+    state_changed = False
+    q_changed = False
+
+    def _open(o_):
+        return isinstance(o_, dict) and str(o_.get("status") or "") not in ("done", "dec")
+
+    def _drv(o_):
+        d_ = o_.get("drvId") if isinstance(o_, dict) else None
+        return "" if d_ in (None, "") else str(d_)
+
+    def _status(o_):
+        return str(o_.get("status") or "") if isinstance(o_, dict) else ""
+
+    # --- 1) taxi_users + drivers: состав очереди, фильтры paused/fired, push-токены ---
+    try:
+        tu = fb_get("taxi_users")
+    except FbError as e:
+        log(f"очередь: taxi_users не прочитан — цикл пропущен: {e}")
+        return
+    if not isinstance(tu, dict):
+        tu = {}
+    try:
+        drivers_raw = fb_get("taxi_rozh/drivers")
+    except FbError as e:
+        log(f"очередь: drivers не прочитан — цикл пропущен: {e}")
+        return
+    if drivers_raw is None:
+        drivers_raw = {}
+    members = _q_members(tu, drivers_raw)
+    drv_by_uid, drv_by_max = drv_status_skip(tu)
+    drv_paused = _drv_paused_map(drivers_raw)
+    push_tokens = collect_push_tokens(tu) if fcm_enabled() else []
+
+    def _paused(t_):
+        if not t_:
+            return True
+        if drv_by_uid.get(str(t_)) in DRV_SKIP_STATUS:
+            return True
+        if isinstance(drv_paused, dict) and drv_paused.get(str(t_)):
+            return True
+        return False
+
+    # --- 2) asg: baseline известных заказов + внешние (ручные) назначения/снятия ---
+    for k in sorted(keys):
+        o = orders.get(k)
+        if not _open(o):
+            continue
+        nd = _drv(o)
+        if k not in asg:
+            if k in seen:
+                asg[k] = nd
+            continue
+        od = str(asg.get(k) or "")
+        if od == nd:
+            continue
+        asg[k] = nd
+        state_changed = True
+        if k in props:
+            props.pop(k, None)
+            q_changed = True
+        if isinstance(o.get("offer"), dict):
+            o2 = dict(o)
+            o2.pop("offer", None)
+            orders[k] = o2
+            fb_patch(f"taxi_rozh/orders/{k}", {"offer": None})
+        if nd and not _paused(nd):
+            send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+        if od and od != nd and not _paused(od):
+            send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens)
+        log(f"Заказ {k}: ручное назначение {od or '—'} -> {nd or '—'} (вне очереди)")
+
+    # --- 3) позиции водителей из live-трека (для гео-приоритета при done) ---
+    qpos = ST.get("qpos")
+    if not isinstance(qpos, dict):
+        qpos = {}
+    ST["qpos"] = qpos
+    for k in sorted(keys):
+        o = orders.get(k)
+        if not isinstance(o, dict):
+            continue
+        if _status(o) not in ("acc", "way"):
+            continue
+        d_ = _drv(o)
+        tk = o.get("trackKey")
+        if not d_ or not tk:
+            continue
+        tr = _q_get(f"taxi_rozh/track/{k}/{tk}")
+        if not isinstance(tr, dict) or tr.get("lat") is None or tr.get("lon") is None:
+            continue
+        try:
+            la, lo, tt = float(tr.get("lat")), float(tr.get("lon")), int(float(tr.get("t") or 0))
+        except Exception:
+            continue
+        if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+            continue
+        old = qpos.get(d_)
+        try:
+            old_t = int(float(old[2])) if (isinstance(old, (list, tuple)) and len(old) >= 3) else -1
+        except Exception:
+            old_t = -1
+        if tt >= old_t:
+            qpos[d_] = [la, lo, tt]
+
+    # --- 4) снимок статусов: события done (кто завершил заказ) ---
+    qstat = ST.get("qstat")
+    if not isinstance(qstat, dict):
+        qstat = {}
+    done_events = []
+    new_stat = {}
+    for k in sorted(keys):
+        o = orders.get(k)
+        if not isinstance(o, dict):
+            continue
+        st = _status(o)
+        d_ = _drv(o)
+        prev = qstat.get(k) if isinstance(qstat.get(k), dict) else None
+        if st == "done" and prev and prev.get("s") in ("new", "acc", "way") and d_ and str(prev.get("d") or "") == d_:
+            done_events.append((k, d_))
+        if st not in ("done", "dec"):
+            new_stat[k] = {"s": st, "d": d_}
+    ST["qstat"] = new_stat
+
+    geo_box = [None]
+
+    def _geo():
+        if geo_box[0] is None:
+            geo_box[0] = _q_geo_prep(_q_get("taxi_rozh/geo"))
+        return geo_box[0]
+
+    def _rej_marker(order_key, uid_):
+        v = _q_get(f"taxi_rozh/drv/{uid_}/rej/{order_key}")
+        if v in (None, "", False, 0):
+            return 0
+        try:
+            return int(float(v))
+        except Exception:
+            return 1
+
+    def _copy_of(order_key, uid_):
+        c = _q_get(f"taxi_rozh/drv/{uid_}/orders/{order_key}")
+        return c if isinstance(c, dict) else None
+
+    def _new_offer(order_key, o, drv_id, kind, rejected, rejected_at, forced, advance_ptr):
+        """Создать/заменить предложение заказа order_key водителю drv_id (RTDB + копия + уведомление)."""
+        nonlocal q_changed, state_changed
+        now2 = _q_now_ms()
+        uid_ = str(drv_id)
+        offer = {"uid": uid_, "at": now2, "until": now2 + to_ms, "forced": bool(forced), "kind": kind,
+                 "timeout": timeout}
+        prop = {"uid": uid_, "assignedAt": now2, "expireAt": now2 + to_ms, "forced": bool(forced), "kind": kind,
+                "rejected": list(rejected or []), "rejectedAt": dict(rejected_at or {}), "round": 1,
+                "timeout": timeout}
+        prev_uid = _drv(orders.get(order_key))
+        if forced:
+            text, typ = forced_body_for(o), "order_forced"
+        else:
+            text, typ = offer_body_for(o, timeout, kind), "order_offered"
+        new_o = dict(o) if isinstance(o, dict) else {}
+        new_o["drvId"] = uid_
+        new_o["offer"] = dict(offer)
+        fb_patch(f"taxi_rozh/orders/{order_key}", {"drvId": uid_, "offer": dict(offer)})
+        fb_put(f"taxi_rozh/drv/{uid_}/orders/{order_key}", new_o)
+        if prev_uid and prev_uid != uid_:
+            fb_put(f"taxi_rozh/drv/{prev_uid}/orders/{order_key}", None)
+        orders[order_key] = new_o
+        props[order_key] = prop
+        asg[str(order_key)] = uid_
+        q_changed = True
+        state_changed = True
+        if advance_ptr:
+            try:
+                qst["lastDriver"] = uid_
+                qst["lastIdx"] = members.index(uid_)
+            except ValueError:
+                pass
+        sent, failed = send_driver_notice(uid_, text, typ, order_key, tokens=push_tokens)
+        log(f"Заказ {order_key}: предложен водителю {uid_} ({kind}{', принудительно' if forced else ''}); уведомлено каналов: {sent}"
+            + (f", ошибок {failed}" if failed else ""))
+        return sent, failed
+
+    def _next_offer_or_force(order_key, o, rejected, rejected_at):
+        """Передать заказ следующему по кругу (кроме rejected); все отказались -> принудительно первому отказавшемуся.
+        Если назначить некого (очередь пуста / отказавшиеся выбыли) — предложение снимается, заказ снова свободен."""
+        nonlocal state_changed
+        nd, _idx = _q_next_by_circle(qst, members, rejected)
+        if nd:
+            _new_offer(order_key, o, nd, "queue", rejected, rejected_at, False, True)
+            return True
+        forced_drv = None
+        for r_ in rejected:
+            if r_ in members:
+                forced_drv = r_
+                break
+        if forced_drv:
+            _new_offer(order_key, o, forced_drv, "forced", rejected, rejected_at, True, False)
+            log(f"Заказ {order_key}: полный круг — назначен принудительно водителю {forced_drv}")
+            return True
+        props.pop(order_key, None)
+        prev_uid = _drv(orders.get(order_key))
+        if prev_uid:
+            fb_put(f"taxi_rozh/drv/{prev_uid}/orders/{order_key}", None)
+        o3 = dict(o) if isinstance(o, dict) else {}
+        o3["drvId"] = None
+        o3.pop("offer", None)
+        orders[order_key] = o3
+        fb_patch(f"taxi_rozh/orders/{order_key}", {"drvId": None, "offer": None})
+        asg[str(order_key)] = ""
+        state_changed = True
+        log(f"Заказ {order_key}: назначить некого (очередь пуста) — предложение снято, заказ снова свободен")
+        return False
+
+    # --- 5) активные предложения: принятие / ручное вмешательство / отказ / таймаут ---
+    for order_key in list(props.keys()):
+        prop = props.get(order_key)
+        if not isinstance(prop, dict):
+            props.pop(order_key, None)
+            q_changed = True
+            continue
+        o = orders.get(order_key)
+        uid_ = str(prop.get("uid") or "")
+        if not _open(o) or not uid_:
+            props.pop(order_key, None)
+            q_changed = True
+            continue
+        prop_forced = bool(prop.get("forced"))
+        st = _status(o)
+        # 5a) принятие: статус заказа acc/way (или копия у водителя acc/way/done со statusT >= assignedAt)
+        accepted = st in ("acc", "way")
+        if not accepted and st == "new":
+            c = _copy_of(order_key, uid_)
+            if isinstance(c, dict) and str(c.get("status") or "") in ("acc", "way", "done"):
+                try:
+                    stt = int(float(c.get("statusT") or 0))
+                except Exception:
+                    stt = 0
+                if stt >= int(float(prop.get("assignedAt") or 0)):
+                    accepted = True
+        if accepted:
+            props.pop(order_key, None)
+            q_changed = True
+            if isinstance(o.get("offer"), dict):
+                o2 = dict(o)
+                o2.pop("offer", None)
+                orders[order_key] = o2
+                fb_patch(f"taxi_rozh/orders/{order_key}", {"offer": None})
+            asg[str(order_key)] = uid_
+            log(f"Заказ {order_key}: водитель {uid_} принял — предложение снято")
+            continue
+        # 5b) ручное переназначение (drvId изменился не нами) — уже обработано в шаге 2
+        if _drv(o) != uid_:
+            props.pop(order_key, None)
+            q_changed = True
+            continue
+        # 5c) отказ водителя (маркер drv/<uid>/rej/<k> или rejectedBy[uid] >= assignedAt)
+        rej_ts = _rej_marker(order_key, uid_)
+        if not rej_ts:
+            rb = o.get("rejectedBy")
+            if isinstance(rb, dict):
+                try:
+                    t_rb = int(float(rb.get(uid_) or 0))
+                    if t_rb >= int(float(prop.get("assignedAt") or 0)):
+                        rej_ts = t_rb
+                except Exception:
+                    pass
+        if rej_ts:
+            if prop_forced:
+                # принудительное назначение отклонить нельзя — маркер игнорируем и чистим
+                fb_put(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None)
+                continue
+            rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
+            rb[uid_] = rej_ts
+            o2 = dict(o)
+            o2["rejectedBy"] = rb
+            orders[order_key] = o2
+            fb_patch(f"taxi_rozh/orders/{order_key}", {"rejectedBy": rb})
+            fb_put(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None)
+            rejected = list(prop.get("rejected") or [])
+            if uid_ not in rejected:
+                rejected.append(uid_)
+            rejected_at = dict(prop.get("rejectedAt") or {})
+            rejected_at[uid_] = rej_ts
+            props.pop(order_key, None)
+            q_changed = True
+            log(f"Заказ {order_key}: водитель {uid_} отклонил — передаю дальше")
+            _next_offer_or_force(order_key, orders.get(order_key) or o2, rejected, rejected_at)
+            continue
+        # 5d) таймаут (у принудительного предложения таймаута нет)
+        if prop_forced:
+            continue
+        try:
+            exp = int(float(prop.get("expireAt") or 0))
+        except Exception:
+            exp = 0
+        if now_ms >= exp:
+            rejected = list(prop.get("rejected") or [])
+            if uid_ not in rejected:
+                rejected.append(uid_)
+            rejected_at = dict(prop.get("rejectedAt") or {})
+            rejected_at[uid_] = now_ms
+            props.pop(order_key, None)
+            q_changed = True
+            log(f"Заказ {order_key}: водитель {uid_} не ответил за {timeout} с — передаю дальше")
+            _next_offer_or_force(order_key, orders.get(order_key) or o, rejected, rejected_at)
+            continue
+
+    # 5e) отказ от ручного назначения (заказ с drvId, но без предложения очереди)
+    for k in sorted(keys):
+        if k in props:
+            continue
+        o = orders.get(k)
+        if not _open(o) or _status(o) != "new":
+            continue
+        d_ = _drv(o)
+        if not d_:
+            continue
+        rej_ts = _rej_marker(k, d_)
+        if not rej_ts:
+            continue
+        rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
+        rb[d_] = rej_ts
+        o2 = dict(o)
+        o2["rejectedBy"] = rb
+        orders[k] = o2
+        fb_patch(f"taxi_rozh/orders/{k}", {"rejectedBy": rb})
+        fb_put(f"taxi_rozh/drv/{d_}/rej/{k}", None)
+        log(f"Заказ {k}: водитель {d_} отклонил ручное назначение — запускаю очередь")
+        _next_offer_or_force(k, o2, [d_], {d_: rej_ts})
+
+    def _undistributed():
+        out_ = []
+        for k2 in keys:
+            if k2 in props:
+                continue
+            o2 = orders.get(k2)
+            if _open(o2) and _status(o2) == "new" and not _drv(o2):
+                try:
+                    c2 = int(float(o2.get("created") or 0))
+                except Exception:
+                    c2 = 0
+                out_.append((c2, str(k2), o2))
+        out_.sort(key=lambda x: (x[0], x[1]))
+        return out_
+
+    # --- 6) гео-приоритет: водитель завершил заказ (done) -> ближайший неразданный заказ ему вне очереди ---
+    for done_k, done_drv in done_events:
+        if done_drv not in members or _paused(done_drv):
+            continue
+        und = _undistributed()
+        if not und:
+            continue
+        pos = qpos.get(done_drv)
+        pos_ok = False
+        if isinstance(pos, (list, tuple)) and len(pos) >= 3:
+            try:
+                pos_ok = (now_ms - int(float(pos[2]))) <= Q_POS_MAX_AGE_MS
+            except Exception:
+                pos_ok = False
+        if not pos_ok:
+            log(f"Заказ {done_k}: водитель {done_drv} завершил заказ; трека нет — гео-приоритет не применяется (обычная очередь)")
+            continue
+        gidx, gkeys = _geo()
+        best = None
+        for c2, k2, o2 in und:
+            coords = _q_point_coords(o2.get("from") or o2.get("addr") or o2.get("ot"), gidx, gkeys)
+            if not coords:
+                continue
+            dist = _q_dist_m((float(pos[0]), float(pos[1])), coords)
+            if best is None or dist < best[0]:
+                best = (dist, k2, o2)
+        if best is None:
+            log(f"Заказ {done_k}: водитель {done_drv} завершил заказ; координаты «Откуда» не найдены — обычная очередь")
+            continue
+        dist, k2, o2 = best
+        log(f"Заказ {k2}: гео-приоритет — водитель {done_drv} завершил {done_k}, ближайший неразданный заказ ({int(dist)} м)")
+        _new_offer(k2, orders.get(k2) or o2, done_drv, "geo", [], {}, False, True)
+
+    # --- 7) новые заказы (created > wm, ещё не в seen) ---
+    wm_blocked = False
+    for k, created in new_keys:
+        o = orders.get(k)
+        if not _open(o):
+            seen.add(k)
+            if not wm_blocked:
+                wm = max(wm, created)
+                ST["wm"] = wm
+            state_changed = True
+            continue
+        if k in props:
+            # уже предложен (гео-приоритетом в этом же цикле)
+            seen.add(k)
+            if not wm_blocked:
+                wm = max(wm, created)
+                ST["wm"] = wm
+            state_changed = True
+            continue
+        d_ = _drv(o)
+        if d_:
+            # ручное назначение при создании (как v154-fix2 T5): личное уведомление только назначенному
+            if _paused(d_):
+                log(f"Заказ {k}: назначен водителю {d_}, но он снят с линии/отстранён — уведомление не шлём")
+                seen.add(k)
+                asg[str(k)] = d_
+                if not wm_blocked:
+                    wm = max(wm, created)
+                    ST["wm"] = wm
+                state_changed = True
+                continue
+            sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+            if sent1 > 0 or failed1 == 0:
+                seen.add(k)
+                asg[str(k)] = d_
+                if not wm_blocked:
+                    wm = max(wm, created)
+                    ST["wm"] = wm
+                state_changed = True
+            else:
+                log(f"Заказ {k}: уведомление о назначении не доставлено (временная ошибка) — повтор на следующем цикле")
+                wm_blocked = True
+            continue
+        offered = False
+        if bh_on:
+            bh_drv = _q_find_backhaul(o, orders, keys, members, bh_pts, _geo(), bh_groups)
+            if bh_drv:
+                _new_offer(k, o, bh_drv, "backhaul", [], {}, False, False)
+                offered = True
+        if not offered and members:
+            nd, _ix = _q_next_by_circle(qst, members, [])
+            if nd:
+                _new_offer(k, o, nd, "queue", [], {}, False, True)
+                offered = True
+        if not offered:
+            log(f"Заказ {k}: очередь пуста — заказ остаётся нераспределённым (повтор каждый цикл)")
+        seen.add(k)
+        if not wm_blocked:
+            wm = max(wm, created)
+            ST["wm"] = wm
+        state_changed = True
+
+    # --- 8) неразданные заказы (new, без водителя, без предложения) -> карусель ---
+    und = _undistributed()
+    if und:
+        if members:
+            for c2, k2, o2 in und:
+                nd, _ix = _q_next_by_circle(qst, members, [])
+                if not nd:
+                    break
+                _new_offer(k2, orders.get(k2) or o2, nd, "queue", [], {}, False, True)
+                if k2 not in seen:
+                    seen.add(k2)
+                    if c2 > wm:
+                        wm = c2
+                        ST["wm"] = wm
+                    state_changed = True
+        else:
+            log(f"Очередь пуста (нет активных водителей со статусом ok) — неразданных заказов: {len(und)}")
+
+    # --- 9) финализация: asg только по открытым заказам; сохраняем состояние ---
+    fin = {}
+    for k in keys:
+        o = orders.get(k)
+        if _open(o) and k in asg:
+            fin[str(k)] = str(asg.get(k) or "")
+    if fin != asg_before:
+        ST["asg"] = fin
+        state_changed = True
+    if state_changed:
+        ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
+        ST["wm"] = int(wm or 0)
+        save_state(ST)
+    if q_changed:
+        ST["qst"] = qst
+        save_qstate()
+
+
 # ---------------- Заказы ----------------
 def fmt_order(key, o):
     if not isinstance(o, dict):
@@ -823,6 +1871,13 @@ def _poll_orders_locked():
         seen.update(skip_no_created)
         ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
         save_state(ST)
+    # ---- v156: режим раздачи taxi_rozh/settings (all — как раньше; queue — очередь-карусель) ----
+    _qcfg = queue_settings(_q_get("taxi_rozh/settings"))
+    if _qcfg["mode"] == "queue":
+        _queue_poll_locked(orders, keys, seen, wm, new_keys, _qcfg)
+        return
+    if isinstance(ST.get("qst"), dict) and (ST.get("qst") or {}).get("proposals"):
+        _queue_reset_on_all(orders)
     # ---- v154-fix2 (T5): карта назначений asg[order]=drvId (персистится в maxState) ----
     asg = ST.get("asg")
     if not isinstance(asg, dict):
@@ -845,7 +1900,14 @@ def _poll_orders_locked():
             od = str(asg.get(k) or "")
             if od != nd:
                 asg_events.append((k, od, nd))
-    _need = bool(new_keys) or bool(asg_events)
+    # v156 (all): открытые заказы «new» с водителем — кандидаты на отказ (маркер drv/<uid>/rej/<order>)
+    _rej_orders = []
+    for k in sorted(keys):
+        o = orders.get(k)
+        if _o_open(o) and str(o.get("status") or "") == "new" and _o_drv(o):
+            _rej_orders.append((k, _o_drv(o)))
+    _rej_handled = set()
+    _need = bool(new_keys) or bool(asg_events) or bool(_rej_orders)
     push_tokens = []
     tu_cache = [None, False]   # [taxi_users, загружено ли] — один fb_get("taxi_users") на цикл (D5 + push-токены + T5)
     if _need and fcm_enabled():
@@ -891,8 +1953,50 @@ def _poll_orders_locked():
             return True
         return False
     delivered = 0
+    # ---- v156 (all): отказ водителя от ручного назначения -> снять назначение и разослать всем активным, кроме него ----
+    if _rej_orders:
+        _drv_all = _q_get("taxi_rozh/drv")
+        if isinstance(_drv_all, dict):
+            for k, d_ in _rej_orders:
+                ent = _drv_all.get(d_)
+                rej = ent.get("rej") if isinstance(ent, dict) else None
+                raw_ts = rej.get(k) if isinstance(rej, dict) else None
+                if raw_ts in (None, "", False, 0):
+                    continue
+                o = orders.get(k)
+                if not _o_open(o) or _o_drv(o) != d_:
+                    continue
+                try:
+                    ts = int(float(raw_ts))
+                except Exception:
+                    ts = int(time.time() * 1000)
+                rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
+                rb[d_] = ts
+                o2 = dict(o)
+                o2["rejectedBy"] = rb
+                o2["drvId"] = None
+                o2.pop("offer", None)
+                orders[k] = o2
+                fb_patch(f"taxi_rozh/orders/{k}", {"rejectedBy": rb, "drvId": None, "offer": None})
+                fb_put(f"taxi_rozh/drv/{d_}/rej/{k}", None)
+                fb_put(f"taxi_rozh/drv/{d_}/orders/{k}", None)
+                asg[k] = ""
+                _rej_handled.add(k)
+                log(f"Заказ {k}: водитель {d_} отклонил назначение (режим «всем сразу») — заказ снова свободен")
+                try:
+                    delivered += _q_broadcast_free(k, o2, d_, push_tokens, _tu, drv_by_uid, drv_by_max, drv_paused)
+                except Exception as e:
+                    log(f"Заказ {k}: ошибка повторной рассылки после отказа: {e!r}")
     wm_blocked = False  # после первого провала в цикле wm не двигаем: недоставленный заказ не должен «сгореть»
     for k, created in new_keys:
+        if k in _rej_handled:
+            seen.add(k)
+            ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
+            if not wm_blocked:
+                ST["wm"] = max(wm, created)
+                wm = ST["wm"]
+            save_state(ST)
+            continue
         o = orders.get(k)
         _drv = _o_drv(o)
         if _drv:
