@@ -764,13 +764,14 @@ Q_POS_MAX_AGE_MS = 15 * 60 * 1000   # позиция водителя из live-
 # Список обратки по умолчанию (ключи точек — как в ROUTES_RAW/geo_points; сравнение нестрогое: префикс/слово/ё→е).
 # В RTDB: taxi_rozh/settings/backhaulPoints (массив) — Павел может добавлять/убирать без деплоя.
 # Кирпичная в список не входит и дополнительно игнорируется, даже если её туда добавить («туда не ездим»).
-Q_DEFAULT_BACKHAUL_POINTS = ["выполз", "новинки", "подгоры", "шелехм", "гаврил", "поляна", "тарновое", "усинк",
+Q_DEFAULT_BACKHAUL_POINTS = ["выполз", "новинки", "подгоры", "шелехм", "гаврил", "поляна", "торновое", "усинк",
                              "спирт", "парников", "западн", "вторая проходная", "сосновая", "зеленая", "строителей"]
 # v156-fix1: группы направлений обратки (taxi_rozh/settings/backhaulGroups — массив массивов названий точек).
 # Обе точки («Куда» активного заказа и «Откуда» нового) в списке обратки и в ОДНОЙ группе -> обратка (вне очереди).
-# Пусто/нет -> эти две группы: ЗАПАД (шелехм, новинки, тарновое) и ВОСТОК (гаврил, подгоры, выполз).
+# Пусто/нет -> эти две группы: ЗАПАД (шелехм, новинки, торновое) и ВОСТОК (гаврил, подгоры, выполз).
+# ВНИМАНИЕ (v156-fix3, просьба Павла): в дефолтах — «торновое» через «о» (не «тарновое»/«Тёрновое»).
 # Кирпичная вырезается; группы — пересечение с backhaulPoints (точка не из списка обратки группой не считается).
-Q_DEFAULT_BACKHAUL_GROUPS = [["шелехм", "новинки", "тарновое"], ["гаврил", "подгоры", "выполз"]]
+Q_DEFAULT_BACKHAUL_GROUPS = [["шелехм", "новинки", "торновое"], ["гаврил", "подгоры", "выполз"]]
 Q_BUILTIN_GEO = {"гаврил": [53.36541, 50.12231], "гаврил ост": [53.36541, 50.12231], "колония": [53.25677, 50.02125],
                  "маг": [53.31213, 50.11063], "магаз": [53.31213, 50.11063], "новинки": [53.24756, 49.91103],
                  "подгоры": [53.31666, 50.11057], "подгоры источник": [53.3199, 50.11466], "усинк": [53.25708, 50.08484],
@@ -1009,6 +1010,34 @@ def queue_settings(raw):
     bh_on = not (bh is False or bh == 0 or (isinstance(bh, str) and bh.strip().lower() in ("false", "0", "off", "no")))
     return {"mode": mode, "timeout": to, "backhaulOn": bh_on, "backhaulPoints": _q_bh_points(s),
             "backhaulGroups": _q_bh_groups(s)}
+
+
+# v156-fix2 (D2): диагностика раздачи в логах Render — раз в 60 с строка
+# «Раздача: dispatchMode=<all|queue|?> (settings читаются: ok|отклонено) …» (видно, читаются ли настройки и какой режим видит мост).
+_dispatch_log = {"t": None}
+
+
+def log_dispatch_status(force=False):
+    now = time.time()
+    last = _dispatch_log.get("t")
+    if not force and last is not None and (now - last) < 60:
+        return None
+    _dispatch_log["t"] = now
+    try:
+        raw = fb_get("taxi_rozh/settings")
+    except FbError as e:
+        log("Раздача: dispatchMode=? (settings читаются: отклонено) · " + str(e)[:160])
+        return None
+    s = raw if isinstance(raw, dict) else {}
+    cfg = queue_settings(s)
+    extra = (f"таймаут {cfg['timeout']} с · обратка {'вкл' if cfg['backhaulOn'] else 'выкл'}"
+             f" · точек {len(cfg['backhaulPoints'])} · групп {len(cfg['backhaulGroups'])}")
+    if isinstance(raw, dict) and "dispatchMode" in raw:
+        mr = str(raw.get("dispatchMode") or "").strip().lower()
+        if mr not in ("all", "queue"):
+            extra += f" · dispatchMode в базе={raw.get('dispatchMode')!r} (неизвестно -> all)"
+    log(f"Раздача: dispatchMode={cfg['mode']} (settings читаются: ok) · {extra}")
+    return cfg
 
 
 def _qstate_norm(qs):
@@ -1547,9 +1576,10 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         st = _status(o)
         # 5a) принятие: статус заказа acc/way (или копия у водителя acc/way/done со statusT >= assignedAt)
         accepted = st in ("acc", "way")
-        if not accepted and st == "new":
-            c = _copy_of(order_key, uid_)
-            if isinstance(c, dict) and str(c.get("status") or "") in ("acc", "way", "done"):
+        _cp = _copy_of(order_key, uid_) if st == "new" else None   # v156-fix2: копия водителя (принятие и отказ, если маркер rej запрещён правилами)
+        if not accepted and isinstance(_cp, dict):
+            c = _cp
+            if str(c.get("status") or "") in ("acc", "way", "done"):
                 try:
                     stt = int(float(c.get("statusT") or 0))
                 except Exception:
@@ -1581,6 +1611,16 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
                     t_rb = int(float(rb.get(uid_) or 0))
                     if t_rb >= int(float(prop.get("assignedAt") or 0)):
                         rej_ts = t_rb
+                except Exception:
+                    pass
+        if not rej_ts and isinstance(_cp, dict):
+            # v156-fix2: отказ мог не дойти маркером (правила запрещают запись drv/<uid>/rej) — смотрим копию водителя
+            rbc = _cp.get("rejectedBy")
+            if isinstance(rbc, dict):
+                try:
+                    t_c = int(float(rbc.get(uid_) or 0))
+                    if t_c >= int(float(prop.get("assignedAt") or 0)):
+                        rej_ts = t_c
                 except Exception:
                     pass
         if rej_ts:
@@ -1635,6 +1675,15 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         if not d_:
             continue
         rej_ts = _rej_marker(k, d_)
+        if not rej_ts:
+            # v156-fix2: отказ по копии водителя (rejectedBy), если маркер rej не записался из-за правил
+            c5 = _copy_of(k, d_)
+            rbc5 = c5.get("rejectedBy") if isinstance(c5, dict) else None
+            if isinstance(rbc5, dict):
+                try:
+                    rej_ts = int(float(rbc5.get(d_) or 0))
+                except Exception:
+                    rej_ts = 0
         if not rej_ts:
             continue
         rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
@@ -1961,6 +2010,12 @@ def _poll_orders_locked():
                 ent = _drv_all.get(d_)
                 rej = ent.get("rej") if isinstance(ent, dict) else None
                 raw_ts = rej.get(k) if isinstance(rej, dict) else None
+                if raw_ts in (None, "", False, 0):
+                    # v156-fix2: отказ по копии заказа водителя (rejectedBy), если маркер rej не записался (правила)
+                    co_ = ent.get("orders") if isinstance(ent, dict) else None
+                    ck_ = co_.get(k) if isinstance(co_, dict) else None
+                    rbc_ = ck_.get("rejectedBy") if isinstance(ck_, dict) else None
+                    raw_ts = rbc_.get(d_) if isinstance(rbc_, dict) else None
                 if raw_ts in (None, "", False, 0):
                     continue
                 o = orders.get(k)
@@ -2519,12 +2574,14 @@ def main():
         log("ОШИБКА: состояние из Firebase не загружено — выходим, чтобы не затереть подписчиков")
         sys.exit(1)
     STATE_READY["v"] = True
+    log_dispatch_status(force=True)   # v156-fix2 (D2): стартовая строка «Раздача: dispatchMode=… (settings читаются: …)»
     t_orders = 0
     while True:
         now = time.time()
         if now - t_orders >= ORDERS_SEC:
             poll_orders()
             t_orders = now
+        log_dispatch_status()   # v156-fix2 (D2): не чаще раза в 60 с (троттлинг внутри)
         if MAX_MODE != "webhook":
             poll_updates()   # в webhook-режиме /updates не вызываем (MAX не даёт webhook + long polling вместе)
         time.sleep(1 + random.random())

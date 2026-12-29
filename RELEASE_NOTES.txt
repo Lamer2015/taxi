@@ -1,12 +1,12 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) — 29.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») — 29.12.2026
 ====================================================
 
 СОСТАВ ЗАЛИВКИ (4 файла одной партией; в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
   index.html, max_bridge.py, ver.json и этот RELEASE_NOTES.txt
 
   файл           размер   sha256                                                             прим.
-  index.html     356065   8d6a98f5eb4104a9fae06bf5fc7af7e592ae154b77c810d1612c09b5a086f87c   APP_V=156; LF, без BOM, без финального \n; 5838 строк (5837 \n); v156 + fix1
-  max_bridge.py  117669   d28d0ee58c83a34a50e500a4c14d642aa008021ce2cd00d56b4636e6f85dbbd4   LF, без BOM, финальный \n; 2533 строки; v156 + fix1 (группы обратки)
+  index.html     354732   5a34ff7c7337d451d18c3536aa3d1f228a2f22fe018922f913c0a748dca5a60d   APP_V=156; LF, без BOM, без финального \n; 5812 строк (5811 \n); v156 + fix1 + fix2 + fix3
+  max_bridge.py  121284   5bcd4880cae472197ae424097bbfdbf1a45a7218ced73beea6a4bf29fc7fb4d0   LF, без BOM, финальный \n; 2590 строк; v156 + fix1 + fix2 + fix3 (дефолт «торновое»)
   ver.json           10   9e6cc8bcd826a77ca003f0180d591c4c958e23c75d83df388f3b23744310b5ba   {"v":156}\n
 
   НЕ менялись (на проде уже v155; заливать НЕ нужно):
@@ -16,6 +16,113 @@
   Защищённые блоки v153-fix1 (money, mergeDrv..errTxt, trackTgtOf..onTrackLive, ROUTES_RAW, ordersValToArr..ordersMapJson,
   loadDrv..dispSyncNow, parseOrderPrice..priceHintSet) — 7/7 совпадают с v155 байт-в-байт.
   VAPID, FCM-логика push, подписка MAX (webhook), секреты/env Render — не трогались; новых env нет.
+
+ДОПОЛНЕНИЕ v156-fix3 (29.12.2026) — упрощение UI (P1/P2/P3/P4), просьба Павла (29.12 19:00, подтверждено 19:10):
+  P1. Карточка «⚙ Раздача заказов»: графы обратки УБРАНЫ из UI у всех (включая chief) — удалены тумблер «Обратка — заказ на
+      месте высадки (вне очереди)» (#qBackhaulOn), поле «Точки обратки» (#qBackhaulPts + «Сохранить список обратки»), редактор
+      групп «группа1 | группа2» (#qGroupsPts + «Сохранить группы»). Удалены сеттеры setBackhaulEnabled / saveBackhaulPoints /
+      saveBackhaulGroups, их биндинги, парсеры qNormBhGroup / qParseGroupsText и дефолты Q_DEFAULT_BACKHAUL_POINTS/GROUPS в
+      index.html, разбор обратки из qSettings() (qSettings теперь возвращает только {mode, timeout}).
+      ФУНКЦИОНАЛЬНОСТЬ ОБРАТКИ НЕ ТРОНУТА: мост по-прежнему читает taxi_rozh/settings/backhaulEnabled, backhaulPoints,
+      backhaulGroups (дефолты — в max_bridge.py); значения в базе продолжают действовать; узлов нет — работают дефолты моста.
+      НАПИСАНИЕ (просьба Павла): в дефолтах моста — «торновое» через «о» (НЕ «тарновое»/«Тёрновое»):
+      Q_DEFAULT_BACKHAUL_POINTS = [выполз, новинки, подгоры, шелехм, гаврил, поляна, торновое, усинк, спирт, парников, западн,
+      вторая проходная, сосновая, зеленая, строители]; Q_DEFAULT_BACKHAUL_GROUPS = [[шелехм, новинки, торновое], [гаврил,
+      подгоры, выполз]]. Заказы с написанием «тарновое» (ROUTES_RAW/geo) по-прежнему матчатся: geo-точка та же (Левенштейн ≤2 /
+      координаты — Q_BUILTIN_GEO «тарновое» не менялся), «новинки» в той же группе ЗАПАД. В index.html дефолтов/строк обратки
+      больше нет ( «тарновое» осталось только в защищённом ROUTES_RAW и GEO-данных — не трогались).
+  P2. Таймаут: графа «Таймаут принятия, сек» (#qTimeoutInput + «Сохранить» #qTimeoutSave, функция saveQueueTimeout) убрана из
+      карточки у всех. Значение берётся из RTDB taxi_rozh/settings/queueTimeoutSec; узла нет (или вне 5..600) — дефолт 60 с
+      и в приложении (qSettings().timeout -> строка режима «таймаут N с»), и в мосту (механика таймаута не менялась).
+      settingsWrite остался ТОЛЬКО для режима раздачи (setDispatchMode); qSettingsMsg/applySettingsLocal/settingsWrite — как в fix2.
+      После P1+P2 в карточке «⚙ Раздача заказов» у chief остаётся ТОЛЬКО переключатель «Всем сразу» / «По очереди» (+ подпись
+      «Режим: …» и строка сообщения). Строка режима: «🎯 Режим: очередь (по кругу) · таймаут N с» / «🎯 Режим: всем сразу
+      (заказ уходит всем активным водителям)» — упоминание обратки убрано; в «Заказах» (#queueLine) и под шапкой (#modeBar).
+  P3. Диспетчеру БЕЗ chief-флага (role==='disp' && !isChief()): вкладки «Сводка» (статистика/сводка за период, #setSubSum /
+      summaryBox) и «Заявки» (входящие заявки, #setSubReq / reqList) полностью скрыты — и кнопки в #setTabs, и панели;
+      «Водители» и «История заказов» остаются; остальные вкладки диспетчера (Заказы/Настройки/Карта) не тронуты.
+  P4. «Суммы» у disp без chief тоже скрыты: кнопка «Суммы» в главной навигации (#mainTabs) и панель #p-sums (суммы водителей/
+      выручка); showPanel('sums') у не-chief перенаправляет на «Заказы». Сами цены в карточках заказов («💵 300 ₽» и т.п.)
+      видны всем как раньше. У ВОДИТЕЛЯ вкладка «Суммы» (его заработок, #drvSetTabs/#dSubSums/#drvSums) остаётся — скрытие
+      только для disp без chief. У chief всё остаётся: все вкладки и карточки на месте.
+      Реализация: dispTabsSync() (вызывается в render() у disp): скрывает/показывает кнопки sums/sum/req, при активной скрытой
+      под-вкладке переключает на «Водители», убирает #p-sums у не-chief; guard в showPanel (p==='sums'&&!isChief() -> 'orders' и
+      panel-toggle с условием) и в обработчике #setTabs (клик по скрытым sum/req у не-chief игнорируется).
+  v156-fix3 НЕ менялись: APP_V=156, ver.json {"v":156}, sw.js, config.json, fb_rules, track.html, manifest.json, roads.json,
+      ROUTES_RAW, VAPID, подписка MAX, секреты/env; защищённые блоки v153-fix1 — 7/7 equal v155.
+  Тесты v156-fix3: bridge_test7.py +9 (135 OK: дефолты «торновое» в списке точек и группах, НЕ «тарновое»; «тарновое»/«Торновое»
+      матчатся с дефолтом «торновое» по geo-точке; ЗАПАД: Шелехметь -> Торновое/тарновое = обратка; «тарновое» -> «новинки» =
+      обратка; T19: queueTimeoutSec=90 из RTDB -> expireAt=+90000, «90 сек» в MAX, на 60-й с ещё у u1, на 90-й -> u2;
+      узла queueTimeoutSec нет -> дефолт 60 с и переход на 60-й с); test_v156_features.js переписан (92 OK): карточка chief —
+      только переключатель режима (граф таймаута/обратки/групп нет ни в HTML, ни в DOM, сеттеров/парсеров/дефолтов обратки нет),
+      qSettings() = {mode, timeout}; таймаут 90/75/60 из RTDB в строке режима, некорректный -> 60; D1/D3 (settingsWrite: тост
+      после успеха, красный при отказе, откат; строки «🎯 Режим» в «Заказах» и #modeBar, без обратки); P3/P4: у chief все вкладки
+      («Суммы», «Сводка», «Заявки») открываются; у disp без chief «Суммы»/«Сводка»/«Заявки» скрыты (showPanel('sums') -> «Заказы»,
+      клики по скрытым sum/req игнорируются), «Водители»/«История» работают, цены в карточках видны; у водителя «Суммы» на месте;
+      U2/U3/U4/Q9 — без регрессий. test_v154_fix2.js T2 обновлён под fix3 (55 OK).
+      Полный прогон: 953 OK / 0 FAIL (python 383, node 570); py_compile 8/8; node --check inline ×3 + sw.js OK.
+
+ДОПОЛНЕНИЕ v156-fix2 (29.12.2026) — «По очереди» не сохранялся: диагноз, подтверждение записи, лог моста, строка режима:
+  • ДИАГНОЗ (D1/D4). Пути записи и чтения совпадают: запись rootDb.child('settings/'+key) = taxi_rozh/settings/<key>
+    (rootDb = ref('taxi_rozh')), чтение rootDb.child('settings').on('value') + rootDb.once('value').settings. Но в правилах
+    Firebase (fb_rules_v5 из архива: у taxi_rozh есть только ".read": DISP_OK, ".write" на верхнем уровне НЕТ; запись
+    разрешена лишь в orders / drivers / statsReset* / geo (chief) / drv / track) у узла taxi_rozh/settings НЕТ правила
+    ".write" -> любой клиентский set() в taxi_rozh/settings/* отклоняется с PERMISSION_DENIED. Приложение v156 показывало
+    тост «Сохранено» ДО завершения set() и глотало отказ (.catch(()=>{})), поэтому после перезагрузки режим снова был
+    «всем сразу», а в логах/UI ничего не было видно. (Если в правилах v6 ветка settings уже есть — сверить её с фрагментом
+    ниже; теперь при отказе приложение покажет код ошибки.)
+  • D1 (index.html, settingsWrite): при клике — жёлтое «Сохранение…»; зелёный тост «✅ Сохранено …» — ТОЛЬКО после
+    успешного завершения fb.set(); при отказе — красное «❌ НЕ сохранено: нет прав на запись taxi_rozh/settings
+    (проверьте правила Firebase)» (PERMISSION_DENIED) или «❌ НЕ сохранено: ошибка записи (<код>)», console.warn
+    «[settings] НЕ сохранено: settings/<key> = … | ошибка: <код>» и ОТКАТ: перечитывает taxi_rozh/settings из Firebase,
+    обновляет S.settings и перерисовывает карточку/строку режима (UI возвращается к реальному серверному значению);
+    если set() не подтверждён за 6 с — «⏳ Сохранение не подтверждено — проверьте связь с интернетом…». Все 5 сеттеров
+    (dispatchMode, queueTimeoutSec, backhaulEnabled, backhaulPoints, backhaulGroups) переведены на settingsWrite();
+    qSettingsMsg(text, kind) — цвет ok/err/wait.
+  • D2 (max_bridge.py, log_dispatch_status): в лог Render раз в 60 с (и сразу на старте main()) пишется строка
+    «Раздача: dispatchMode=<all|queue|?> (settings читаются: ok|отклонено) · таймаут N с · обратка вкл/выкл · точек N · групп N»;
+    при ошибке чтения — «Раздача: dispatchMode=? (settings читаются: отклонено) · <ошибка>»; при неизвестном значении
+    dispatchMode — «=all» + пометка «dispatchMode в базе=… (неизвестно -> all)». Так в логах Render видно, читаются ли
+    настройки и какой режим реально видит мост.
+  • D3 (index.html): строка режима в «Заказах» (#queueLine) теперь В ОБОИХ режимах начинается с «🎯 Режим:»: «🎯 Режим:
+    очередь (по кругу) · таймаут N с · обратка: вкл/выкл» / «🎯 Режим: всем сразу (заказ уходит всем активным водителям)»
+    (раньше в режиме all было «🚕 Режим: …»). Добавлена дублирующая строка #modeBar под шапкой (под #netbar) — видна
+    диспетчеру на любой вкладке, у водителя скрыта. queueLineRender() обновляет обе строки и защищена try/catch;
+    вызовы в render() обёрнуты в try/catch (не роняют render), дополнительно строка обновляется в enterApp(), showPanel()
+    (после render) и onSettingsLive().
+  • D4 (правила, рекомендация v7; fb_rules в репозитории НЕ менялись — нет доступа к консоли). В ветку "taxi_rozh"
+    добавить (JSON валиден; chief-only запись, чтение уже разрешено наследуемым taxi_rozh .read=DISP_OK):
+        "settings": {
+          ".write": "root.child('taxi_users/'+auth.uid+'/chief').val() === true",
+          "dispatchMode": { ".validate": "newData.val() === 'all' || newData.val() === 'queue' || !newData.exists()" },
+          "queueTimeoutSec": { ".validate": "(newData.isNumber() && newData.val() >= 5 && newData.val() <= 600) || !newData.exists()" },
+          "backhaulEnabled": { ".validate": "newData.isBoolean() || !newData.exists()" }
+        },
+    Проверка в Rules Simulator: chief set /taxi_rozh/settings/dispatchMode='queue' -> allowed; не-chief disp -> denied;
+    бот (disp, не chief) -> denied (мост settings только читает). Для кнопки «Отклонить» нужна также запись маркера
+    водителем: в taxi_rozh/drv/$uid добавить
+        "rej": { "$oid": { ".write": "$uid === auth.uid && root.child('taxi_users/'+auth.uid+'/role').val() === 'drv' && root.child('taxi_users/'+auth.uid+'/status').val() === 'ok' && root.child('taxi_rozh/drv/'+auth.uid+'/orders/'+$oid).exists()" } },
+    (удаление маркера мостом разрешено наследуемым drv .write=DISP_OK). Если в v6 ветка rej уже есть — сверить.
+    ПРОВЕРКА fb_rules_v7.md (собраны Алисой 29.12): JSON между маркерами валиден; отличия от v5 — только добавлены
+    taxi_rozh/settings (с validate), taxi_rozh/drv/$uid/rej/$oid и taxi_rozh/zones (раскрыт DISP_OK), больше ничего не менялось.
+    Симулятор правил (v156_rules_v7_check.py): 39/39 OK — chief settings/dispatchMode|queueTimeoutSec|backhaulEnabled|backhaulPoints|
+    backhaulGroups ALLOW (некорректные значения DENY по validate); не-chief disp и бот (мост) в settings DENY; чтение settings
+    chief/disp2/бот ALLOW, водителю DENY; водитель пишет drv/<uid>/rej/<oid> только по своей существующей копии заказа
+    (ALLOW), без копии/чужой/paused — DENY; мост удаляет маркер и пишет копии — ALLOW; регрессия orders/drivers/geo/statsReset/
+    zones/track/taxi_users — как раньше. Замечание: sha256 файла fb_rules_v7.md в его шапке (c6ed06d0…) не совпадает с
+    фактическим sha256 файла (8bb6c6cd24d6c8993d1cc5c01edd6b7253a1150209a5a64872e839cbd0c89862, 8164 Б); sha256 JSON-блока
+    без финального \n = 4efc7e27471305b571cde9e31f465059c518a98fd4119dd2eb62621a565b6927, с \n = 40183c08… (копия JSON —
+    Temp\opencode\v156_fb_rules_v7.json). На работу правил это не влияет (важен сам JSON между маркерами).
+  • D4-устойчивость (max_bridge.py): отказ водителя теперь виден мосту и БЕЗ маркера rej — по копии заказа водителя
+    (taxi_rozh/drv/<uid>/orders/<key>.rejectedBy[uid] >= assignedAt; эту копию водитель писать может по правилу
+    orders/$oid .write … data.exists()): проверяется в queue-предложениях (5a/5c), при отказе от ручного назначения (5e)
+    и в all-режиме. Маркер rej остаётся основным быстрым путём и чистится как раньше. Т.е. «Отклонить» работает даже
+    под старыми правилами без ветки rej (с задержкой до цикла моста 8 с).
+  • Тесты v156-fix2: bridge_test7.py +10 (T17: лог раздачи queue/all/неизвестный режим/ошибка чтения/троттлинг 60 с;
+    T18: отказ по копии в queue, при ручном назначении и в all-режиме); test_v156_features.js +15 (settingsWrite: «Сохранение…»
+    до завершения set, «✅ Сохранено» после, красное «❌ НЕ сохранено» при PERMISSION_DENIED и при UNAVAILABLE, console.warn,
+    откат к серверному значению, успешная запись после снятия отказа; строка «🎯 Режим» в обоих режимах, #modeBar,
+    showPanel, скрытие у водителя). Полный прогон: 940 OK / 0 FAIL (python 374, node 566); py_compile 8/8; node --check ×3 + sw.js OK.
 
 ДОПОЛНЕНИЕ v156-fix1 (29.12.2026) — обратка по группам направлений (зоны обратки); v156 в прод ещё не заливалась, идёт одной партией:
   • taxi_rozh/settings/backhaulGroups: массив массивов названий точек (ключи как в geo_points/ROUTES_RAW; сравнение нестрогое
@@ -156,12 +263,12 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 915 OK / 0 FAIL; с учётом v156-fix1):
-  Python (364): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 116 (НОВЫЙ; +25 групп).
-  Node (551): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 953 OK / 0 FAIL; с учётом v156-fix1, v156-fix2 и v156-fix3):
+  Python (383): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 135 (НОВЫЙ; +25 групп T16, +10 fix2 T17/T18, +9 fix3 «торновое»/T19 таймаут из RTDB).
+  Node (570): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
     test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 86, test_v154_fix1 38,
-    test_v154_fix2 56 (T2 переписан под v156), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 72 (НОВЫЙ; +11 групп).
-  bridge_test7.py (116 OK, 15 групп + T16 «обратка по группам направлений» из v156-fix1): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
+    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 92 (переписан под fix3).
+  bridge_test7.py (135 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
     push всем, offer/queueState не пишутся); queue: предложение первому в списке (MAX+push только ему, текст «заказ предложен
     тебе», 60 сек), drvId+offer, копия в drv/u1/orders, queueState (lastDriver/lastIdx/proposals/expireAt), дедуп на повторе;
     карусель u1->u2->u3->u1, paused на лету исключён; занятый получает, paused/manual исключены; таймаут: 59 с — ещё u1, 60 с —
@@ -182,25 +289,38 @@
     (push без него), без дублей; все выбыли из очереди во время предложения (paused) -> по таймауту предложение снято
     (drvId/offer пусты, копия удалена), заказ свободен и подхватывается очередью, когда водитель возвращается (ok);
     выбывший во время предложения при наличии других активных -> таймаут, заказ уходит следующему активному (не принудительно
-    выбывшему); юниты geo-точек/текстов/_fb_state_obj/_q_next_by_circle/_q_members (v2 и legacy).
-  test_v156_features.js (72 OK): статика (APP_V=156, ver.json, разметка/функции/пути settings, oSave без авто-назначения,
-    rejectOrder, «Без времени», защита чужих); jsdom диспетчер (карточка chief, переключение режима/таймаут/обратка/список,
-    запись в taxi_rozh/settings/*, onSettingsLive, «предложено: Галя, до 14:35», принудительное, все заказы видны, oSave без
-    водителя -> drvId=null, не-chief не может); jsdom водитель (только свои заказы в списке/истории, чужой нельзя принять/
-    отклонить/pickEta, «Принято»+«Отклонить», «Без времени» -> acc без ETA, acceptEta с ETA, rejectOrder -> rejectedBy+маркер+
-    скрытие карточки, принудительное без «Отклонить» и rejectOrder ничего не пишет, onDrvLive фильтрует чужие);
-    v156-fix1: дефолтные группы в qSettings/поле, «Сохранить группы» -> taxi_rozh/settings/backhaulGroups, Кирпичная
-    вырезается с alert, пустое поле -> дефолт, onSettingsLive с backhaulGroups, не-chief не может менять группы.
+    выбывшему); юниты geo-точек/текстов/_fb_state_obj/_q_next_by_circle/_q_members (v2 и legacy);
+    v156-fix3: дефолты моста «торновое» (список точек 15 шт. и группы ЗАПАД/ВОСТОК), НЕ «тарновое»; «тарновое»/«Торновое»
+    матчатся с «торновое» (одна geo-точка, ЗАПАД); обратка Шелехметь -> Торновое/тарновое, тарновое -> новинки;
+    T19: queueTimeoutSec=90 из RTDB (expireAt +90000, «90 сек» в MAX, на 60-й с ещё у u1, на 90-й -> u2) и дефолт 60 с без узла.
+  test_v156_features.js (92 OK, переписан под v156-fix3): статика — карточка только с переключателем режима (нет графы
+    таймаута/обратки/групп в HTML и DOM, нет сеттеров/парсеров/дефолтов обратки, settingsWrite только для dispatchMode,
+    qSettings()={mode,timeout}, dispTabsSync/guard'ы P3/P4, D1/D3); jsdom chief — «Всем сразу»/«По очереди» через
+    settingsWrite (тост «✅ Сохранено» после set, красный «❌ НЕ сохранено»/откат при PERMISSION_DENIED и UNAVAILABLE, console.warn);
+    строки «🎯 Режим» в «Заказах» и #modeBar: «очередь (по кругу) · таймаут 60 с» (без обратки) / «всем сразу»;
+    таймаут из RTDB (90/75 с), некорректный/нет узла -> 60 с; P3/P4 chief — «Суммы», «Сводка», «Заявки» открываются,
+    #summaryBox с выручкой на месте; disp без chief — «Суммы» в #mainTabs скрыта, showPanel("sums") -> «Заказы» (#p-sums скрыт),
+    «Сводка»/«Заявки» в #setTabs скрыты, клики по ним игнорируются, «Водители»/«История» работают, цены «💵 300 ₽» и др.
+    видны; у водителя вкладка «Суммы» (его заработок) на месте; U2/U3/U4/Q9 (Отклонить, «Без времени», фильтр чужих,
+    «предложено: Галя, до 14:35», oSave без водителя -> drvId=null) — без регрессий.
   Обновлены: bridge_test3.py (1 проверка: + чтение taxi_rozh/settings в poll_orders; taxi_users при выключенном FCM не читается),
-    test_v154_fix2.js (T2 переписан: переключатель/настройки/обратка/ручное назначение; старое авто-назначение убрано),
+    test_v154_fix2.js (T2: v156 — переключатель/ручное назначение, авто-назначение убрано; v156-fix3 — в карточке только режим,
+    таймаут из RTDB/дефолт 60 с, сеттеров обратки нет),
     версии 155->156 в 10 js-тестах, test_v155_features.js (проверки X/Y с версией 156, max_bridge — наличие очереди).
   py_compile 8/8 OK; node --check inline_1/2/3 + sw.js — OK. Защищённые блоки v153-fix1: 7/7 equal v155.
   Счётчики index: «паспорт» 7, type="file" 1, script/link/meta 8/3/3, fcmTokens 2, FCM_VAPID_KEY 6, pushRegister 2,
     pushSaveToken 3, pushAutoRefresh 2, pushUiSync 6, pushEnable 1 (без изменений vs v155); новые: dispatchSettings 2,
-    dispatchMode 4, queueTimeoutSec 4, backhaulEnabled 4, backhaulPoints 6, rejectOrder 2, offerRejectedByMe 2, isMyDrvOrder 5.
-  diff index v155 -> v156(+fix1): hunks=19 +200 -18; diff max_bridge.py v155 -> v156(+fix1): hunks=12 +1108 -4 (1429 -> 2533 строки).
+    dispatchMode 4, queueTimeoutSec 2, rejectOrder 2, offerRejectedByMe 2, isMyDrvOrder 5; v156-fix3: backhaulEnabled 0,
+    backhaulPoints 0, saveQueueTimeout 0, setBackhaulEnabled 0, saveBackhaulPoints 0, saveBackhaulGroups 0, qParseGroupsText 0,
+    qTimeoutInput 0, qBackhaulOn 0, qGroupsPts 0; settingsWrite 2, qSettingsMsg 7, dispTabsSync 2, qSettings 4, qModeAll 2, qModeQueue 2.
+  diff index v155 -> v156(+fix1+fix2+fix3): hunks=27 +177 -21; diff max_bridge.py v155 -> v156(+fix1+fix2+fix3): hunks=14 +1165 -4 (1429 -> 2590 строк).
   Счётчики v156-fix1 (index): backhaulGroups 6, qGroupsPts 3, qGroupsSave 2, saveBackhaulGroups 2, qParseGroupsText 2, qNormBhGroup 3, Q_DEFAULT_BACKHAUL_GROUPS 3.
   Счётчики v156-fix1 (max_bridge.py): backhaulGroups 8, _q_bh_groups 2, _q_in_bh 3, _q_pt_in_group 3, _q_same_bh_group 2, Q_DEFAULT_BACKHAUL_GROUPS 4.
+  Счётчики v156-fix2 (index): settingsWrite 6, qSettingsMsg 7, modeBar 3, «🎯 Режим» 5, «НЕ сохранено» 3, «Сохранение…» 1.
+  Счётчики v156-fix2 (max_bridge.py): log_dispatch_status 3, _dispatch_log 3, «Раздача: dispatchMode=» 4, «settings читаются» 4.
+  Счётчики v156-fix3: index — «торновое» 0, «тарновое» 15 (только защищённый ROUTES_RAW + GEO-данные, не трогались);
+    max_bridge.py — «торновое» 4 (Q_DEFAULT_BACKHAUL_POINTS, Q_DEFAULT_BACKHAUL_GROUPS, комментарии), «тарновое» 2 (Q_BUILTIN_GEO
+    и комментарий), Q_DEFAULT_BACKHAUL_POINTS 3, Q_DEFAULT_BACKHAUL_GROUPS 4.
 
 ЧТО НЕ СДЕЛАНО / ОГРАНИЧЕНИЯ / ЧТО ИЗМЕНИЛОСЬ В ПОВЕДЕНИИ
   • Авто-назначение в приложении диспетчера (v154-fix2 T2) убрано: заказ без водителя всегда создаётся с drvId=null, раздачей
@@ -226,3 +346,9 @@
   v156-fix1 (проверка групп обратки): в карточке «⚙ Раздача заказов» поле «Группы направлений обратки» заполнено
   «шелехм, новинки, тарновое | гаврил, подгоры, выполз»; везёт в Шелехметь -> заказ из Новинок приходит этому водителю
   (kind=backhaul, пометка «обратка»), везёт в Гаврилово -> из Подгор/Выползова; Шелехметь -> Гаврилово — по карусели.
+  v156-fix3 (проверка UI): в карточке «⚙ Раздача заказов» у chief только переключатель «Всем сразу» / «По очереди»
+  (графы таймаута, обратки и групп отсутствуют); у disp без chief в «Настройках» нет вкладок «Сводка» и «Заявки», в главной
+  навигации нет «Суммы», но есть «Водители», «История заказов» и цены в карточках заказов; у chief всё на месте.
+  Значения backhaulEnabled/backhaulPoints/backhaulGroups в RTDB (если заданы) продолжают действовать в мосте;
+  дефолты моста: 15 точек и группы [шелехм, новинки, торновое] | [гаврил, подгоры, выполз] ( «торновое» через «о» ).
+  ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.

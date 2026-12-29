@@ -142,6 +142,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button class="btn sm gray" id="btnLogout">Выход</button>
  </div>
  <div id="netbar" class="netbar net-on">✅ Подключено</div>
+ <div id="modeBar" class="hidden" style="background:#1a2140;border:1px solid #2c3859;border-radius:10px;padding:6px 10px;margin:0 0 10px;font-size:13px;color:#ffd54a;font-weight:700"></div>
  <div id="notifBar" class="hidden" onclick="hideNotifBar()"></div>
 
  <div class="tabs" id="mainTabs">
@@ -198,22 +199,10 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div class="card" id="dispatchSettingsCard">
  <div class="h2">⚙ Раздача заказов</div>
  <div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Режим: <b id="qModeLbl">Всем сразу</b></div>
- <div class="tabs" id="qModeTabs" style="margin-bottom:8px">
+ <div class="tabs" id="qModeTabs" style="margin-bottom:0">
  <button type="button" data-m="all" id="qModeAll" class="on">Всем сразу</button>
  <button type="button" data-m="queue" id="qModeQueue">По очереди</button>
  </div>
- <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px">
- <span style="color:#8b93a7;font-size:13px">Таймаут принятия, сек:</span>
- <input id="qTimeoutInput" type="number" min="5" max="600" step="5" value="60" inputmode="numeric" style="width:96px;margin:0">
- <button class="btn sm" type="button" id="qTimeoutSave">Сохранить</button>
- </div>
- <label style="display:flex;gap:8px;align-items:center;color:#cfd4e0;font-size:13px;margin-bottom:8px"><input type="checkbox" id="qBackhaulOn" checked> <span>Обратка — заказ на месте высадки (вне очереди)</span></label>
- <div style="color:#8b93a7;font-size:12px;margin-bottom:4px">Точки обратки (через запятую или с новой строки; Кирпичная не даёт обратку всегда):</div>
- <textarea id="qBackhaulPts" rows="3" style="width:100%" placeholder="выполз, новинки, подгоры, ..."></textarea>
- <button class="btn sm" type="button" id="qBackhaulSave" style="margin-top:6px">Сохранить список обратки</button>
- <div style="color:#8b93a7;font-size:12px;margin:8px 0 4px">Группы направлений обратки (группы через «|», точки внутри группы через запятую; пусто — по умолчанию «шелехм, новинки, тарновое | гаврил, подгоры, выполз»):</div>
- <textarea id="qGroupsPts" rows="2" style="width:100%" placeholder="шелехм, новинки, тарновое | гаврил, подгоры, выполз"></textarea>
- <button class="btn sm" type="button" id="qGroupsSave" style="margin-top:6px">Сохранить группы</button>
  <div id="qSettingsMsg" style="color:#7ee08a;font-size:12px;margin-top:6px"></div>
  </div>
  </div>
@@ -843,15 +832,37 @@ function enterApp(){
  else{$('roleLbl').textContent=profile.fio||'Водитель';showPanel('driver');}
  lastNotif=null;
  render();
+ try{queueLineRender();}catch(e){} /* v156-fix2 (D3): строка «🎯 Режим» всегда актуальна */
  try{pushUiSync();}catch(e){}
  try{Promise.resolve(pushAutoRefresh()).catch(()=>{});}catch(e){}
 }
 function logoutAndReload(){try{auth.signOut().catch(()=>{}).then(()=>location.reload());}catch(e){location.reload();}}
 $('btnLogout').onclick=logoutAndReload;
+/* v156-fix3 (P3/P4): у диспетчера БЕЗ chief-флага скрыты вкладки «Сводка» и «Заявки» (в Настройках) и «Суммы»
+   (денежная сводка/статистика). У chief всё остаётся; «Водители» и «История» у диспетчера остаются. Водителей не касается. */
+function dispTabsSync(){
+ if(role!=='disp')return;
+ const chief=isChief();
+ const tSum=document.querySelector('#mainTabs button[data-t="sums"]');
+ if(tSum)tSum.classList.toggle('hidden',!chief);
+ document.querySelectorAll('#setTabs button').forEach(b=>{const s=b.dataset.s;if(s==='sum'||s==='req')b.classList.toggle('hidden',!chief);});
+ if(chief)return;
+ if(curPanel==='sums')curPanel='orders';
+ ['orders','sums','settings','map'].forEach(x=>{const el=$('p-'+x);if(el)el.classList.toggle('hidden',x!==curPanel||role!=='disp'||(x==='sums'&&!chief));});
+ document.querySelectorAll('#mainTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===curPanel));
+ const act=document.querySelector('#setTabs button.on');
+ if(act&&(act.dataset.s==='sum'||act.dataset.s==='req')){
+  document.querySelectorAll('#setTabs button').forEach(x=>x.classList.toggle('on',x.dataset.s==='drv'));
+  const subs={drv:'setSubDrv',hist:'setSubHist',sum:'setSubSum',req:'setSubReq',map:'setSubMap'};
+  Object.keys(subs).forEach(s=>{const el=$(subs[s]);if(el)el.classList.toggle('hidden',s!=='drv');});
+  const _mt=$('setTabs').querySelector('[data-s=map]');if(_mt)_mt.classList.add('hidden');
+ }
+}
 function showPanel(p){
  if(p==='requests')p='settings';
+ if(p==='sums'&&!isChief())p='orders'; /* v156-fix3 (P4): «Суммы» скрыты у disp без chief-флага */
  curPanel=p;
- ['orders','sums','settings','map'].forEach(x=>{const el=$('p-'+x);if(el)el.classList.toggle('hidden',x!==p||role!=='disp');});
+ ['orders','sums','settings','map'].forEach(x=>{const el=$('p-'+x);if(el)el.classList.toggle('hidden',x!==p||role!=='disp'||(x==='sums'&&!isChief()));});
  $('p-driver').classList.toggle('hidden',role!=='drv');
  if(role==='drv')$('drvTabs').classList.remove('hidden');
  document.querySelectorAll('#mainTabs button').forEach(b=>b.classList.toggle('on',b.dataset.t===p));
@@ -865,9 +876,10 @@ function showPanel(p){
   setTimeout(()=>initEdMap(),140);
  }
  render();
+ try{queueLineRender();}catch(e){} /* v156-fix2 (D3): строка «🎯 Режим» на вкладке «Заказы» всегда актуальна */
 }
 document.querySelectorAll('#mainTabs button').forEach(b=>b.onclick=()=>{showPanel(b.dataset.t);if(b.dataset.t==='map')setTimeout(()=>initTownMap('fullMap'),120);});
-$('setTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('setTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('setSubDrv').classList.toggle('hidden',s!=='drv');$('setSubHist').classList.toggle('hidden',s!=='hist');$('setSubSum').classList.toggle('hidden',s!=='sum');$('setSubReq').classList.toggle('hidden',s!=='req');$('setSubMap').classList.toggle('hidden',s!=='map');if(s==='map')setTimeout(()=>initEdMap(),120);};
+$('setTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(!isChief()&&(b.dataset.s==='sum'||b.dataset.s==='req'))return; /* v156-fix3 (P3): Сводка/Заявки скрыты у disp без chief */$('setTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('setSubDrv').classList.toggle('hidden',s!=='drv');$('setSubHist').classList.toggle('hidden',s!=='hist');$('setSubSum').classList.toggle('hidden',s!=='sum');$('setSubReq').classList.toggle('hidden',s!=='req');$('setSubMap').classList.toggle('hidden',s!=='map');if(s==='map')setTimeout(()=>initEdMap(),120);};
 $('drvTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('drvTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const t=b.dataset.t;$('drvInfo').classList.toggle('hidden',t!=='drvc');$('drvOrders').classList.toggle('hidden',t!=='drvc');$('drvSettingsBox').classList.toggle('hidden',t!=='drvn');$('drvMap').classList.toggle('hidden',t!=='drvm');if(t==='drvn')fillDrvSettings();if(t==='drvm')setTimeout(()=>initTownMap('drvMapBox'),120);
 $('drvSetTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;$('drvSetTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('dSubData').classList.toggle('hidden',s!=='data');$('dSubHist').classList.toggle('hidden',s!=='hist');$('dSubSums').classList.toggle('hidden',s!=='sums');};};
 /* xlsx-writer start */
@@ -1272,39 +1284,16 @@ function queueTouch(){
  S.drivers.forEach(d=>{if(!d)return;if(d.onShift&&!d.onShiftT){d.onShiftT=t;ch=true;}else if(!d.onShift&&d.onShiftT){d.onShiftT=0;ch=true;}});
  return ch;
 }
-/* ---- v156 (U1/Q3/Q8): настройки раздачи заказов в taxi_rozh/settings (dispatchMode, queueTimeoutSec, backhaulEnabled, backhaulPoints).
-   Режим «Всем сразу» (all) — заказ без водителя уходит всем активным (мост MAX); «По очереди» (queue) — строгая карусель в мосте. ---- */
+/* ---- v156 (U1) / v156-fix3 (P1/P2): в карточке «⚙ Раздача заказов» у chief — ТОЛЬКО переключатель режима
+   «Всем сразу» / «По очереди» (taxi_rozh/settings/dispatchMode). Графы таймаута и обратки из UI убраны (fix3);
+   мост по-прежнему читает taxi_rozh/settings: queueTimeoutSec (деф. 60 с) и настройки обратки (дефолты — в max_bridge.py);
+   записанные в базе значения продолжают действовать. ---- */
 const Q_DEFAULT_TIMEOUT=60;
-const Q_DEFAULT_BACKHAUL_POINTS=['выполз','новинки','подгоры','шелехм','гаврил','поляна','тарновое','усинк','спирт','парников','западн','вторая проходная','сосновая','зеленая','строителей'];
-/* v156-fix1: группы направлений обратки (taxi_rozh/settings/backhaulGroups): ЗАПАД (шелехм, новинки, тарновое) и ВОСТОК (гаврил, подгоры, выполз) */
-const Q_DEFAULT_BACKHAUL_GROUPS=[['шелехм','новинки','тарновое'],['гаврил','подгоры','выполз']];
-function qNormBhGroup(g){
- let arr=[];
- if(Array.isArray(g))arr=g.filter(x=>typeof x==='string');
- else if(g&&typeof g==='object')arr=Object.keys(g).filter(k=>k.indexOf('_')!==0).map(k=>g[k]).filter(x=>typeof x==='string');
- return arr.map(x=>x.trim()).filter(x=>x&&x.toLowerCase().indexOf('кирпич')<0);
-}
-function qParseGroupsText(txt){
- const parts=String(txt==null?'':txt).split('|');const groups=[];let hadKirp=false;
- parts.forEach(part=>{const g=part.split(/[\n,;]+/).map(x=>x.trim()).filter(x=>x);const f=g.filter(x=>x.toLowerCase().indexOf('кирпич')<0);if(f.length!==g.length)hadKirp=true;if(f.length)groups.push(f);});
- if(!groups.length)return {groups:Q_DEFAULT_BACKHAUL_GROUPS.map(g=>g.slice()),hadKirp:hadKirp,isDefault:true};
- return {groups:groups,hadKirp:hadKirp,isDefault:false};
-}
 function qSettings(){
  const s=(S&&S.settings&&typeof S.settings==='object')?S.settings:{};
  const mode=(String(s.dispatchMode||'').trim().toLowerCase()==='queue')?'queue':'all';
- let to=parseInt(s.queueTimeoutSec,10);if(!isFinite(to)||to<5||to>600)to=Q_DEFAULT_TIMEOUT;
- const bhRaw=s.backhaulEnabled;const bhOn=!(bhRaw===false||bhRaw===0||bhRaw==='false'||bhRaw==='0');
- let pts=[];const bp=s.backhaulPoints;
- if(Array.isArray(bp))pts=bp.filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim());
- else if(bp&&typeof bp==='object')pts=Object.keys(bp).filter(k=>k.indexOf('_')!==0).map(k=>bp[k]).filter(x=>typeof x==='string'&&x.trim()).map(x=>x.trim());
- if(!pts.length)pts=Q_DEFAULT_BACKHAUL_POINTS.slice();
- pts=pts.filter(x=>String(x).toLowerCase().indexOf('кирпич')<0);
- let groups=[];const bg=s.backhaulGroups;
- if(Array.isArray(bg))bg.forEach(g=>{const gg=qNormBhGroup(g);if(gg.length)groups.push(gg);});
- else if(bg&&typeof bg==='object')Object.keys(bg).filter(k=>k.indexOf('_')!==0).map(k=>bg[k]).forEach(g=>{const gg=qNormBhGroup(g);if(gg.length)groups.push(gg);});
- if(!groups.length)groups=Q_DEFAULT_BACKHAUL_GROUPS.map(g=>g.slice());
- return {mode:mode,timeout:to,backhaulOn:bhOn,backhaulPoints:pts,backhaulGroups:groups};
+ let to=parseInt(s.queueTimeoutSec,10);if(!isFinite(to)||to<5||to>600)to=Q_DEFAULT_TIMEOUT; /* таймаут: RTDB или дефолт 60 с (как в мосте) */
+ return {mode:mode,timeout:to};
 }
 function isQueueMode(){return qSettings().mode==='queue';}
 function dispatchModeLabel(m){return m==='queue'?'По очереди':'Всем сразу';}
@@ -1317,64 +1306,51 @@ function renderDispatchSettings(){
  const mAll=$('qModeAll'),mQ=$('qModeQueue');
  if(mAll)mAll.classList.toggle('on',q.mode==='all');
  if(mQ)mQ.classList.toggle('on',q.mode==='queue');
- const lbl=$('qModeLbl');if(lbl)lbl.textContent=(q.mode==='queue'?'Режим: очередь · таймаут '+q.timeout+' с':'Режим: всем сразу');
- const ti=$('qTimeoutInput');if(ti&&document.activeElement!==ti)ti.value=String(q.timeout);
- const bo=$('qBackhaulOn');if(bo)bo.checked=!!q.backhaulOn;
- const ta=$('qBackhaulPts');if(ta&&document.activeElement!==ta)ta.value=q.backhaulPoints.join(', ');
- const ga=$('qGroupsPts');if(ga&&document.activeElement!==ga)ga.value=q.backhaulGroups.map(g=>g.join(', ')).join(' | ');
+ const lbl=$('qModeLbl');if(lbl)lbl.textContent=(q.mode==='queue'?'Режим: очередь':'Режим: всем сразу');
 }
-function qSettingsMsg(t){const el=$('qSettingsMsg');if(el)el.textContent=t||'';}
+function qSettingsMsg(t,kind){const el=$('qSettingsMsg');if(!el)return;el.textContent=t||'';el.style.color=(kind==='err')?'#ff8a8a':((kind==='wait')?'#ffd54a':'#7ee08a');}
 function applySettingsLocal(patch){if(!S)return;S.settings=Object.assign({},(S.settings&&typeof S.settings==='object')?S.settings:{},patch||{});}
+/* v156-fix2 (D1): запись настройки в taxi_rozh/settings с подтверждением от Firebase.
+   Тост «Сохранено» — ТОЛЬКО после успешного set(); при отказе (правила/сеть) — красное «НЕ сохранено»,
+   console.warn с кодом ошибки и откат локального S.settings к значению из Firebase (перечитываем settings). */
+function settingsWrite(key, val, okMsg){
+ if(!S)return Promise.resolve({ok:false,reason:'no_state'});
+ qSettingsMsg('Сохранение…','wait');
+ let pr;
+ try{pr=rootDb.child('settings/'+key).set(val);}catch(e){pr=Promise.reject(e);}
+ let settled=false;
+ const finish=(ok,err)=>{
+  if(settled)return;settled=true;
+  if(ok){
+   try{console.log('[settings] сохранено: settings/'+key+' =',val);}catch(e){}
+   qSettingsMsg('✅ '+okMsg,'ok');
+   return;
+  }
+  const code=String((err&&(err.code||err.message))||err||'error');
+  const denied=/permission|denied/i.test(code);
+  try{console.warn('[settings] НЕ сохранено: settings/'+key+' =',val,'| ошибка:',code);}catch(e){}
+  qSettingsMsg('❌ НЕ сохранено: '+(denied?'нет прав на запись taxi_rozh/settings (проверьте правила Firebase)':'ошибка записи ('+code+')'),'err');
+  /* откат: читаем settings из Firebase (что реально сохранено) и перерисовываем UI и строку режима */
+  try{
+   Promise.resolve(rootDb.child('settings').once('value')).then(sn=>{
+    if(!S||role!=='disp')return;
+    S.settings=(sn&&sn.val&&sn.val())||{};
+    try{renderDispatchSettings();}catch(e){}
+    try{queueLineRender();}catch(e){}
+    try{render();}catch(e){}
+   }).catch(()=>{});
+  }catch(e){}
+ };
+ const timer=setTimeout(()=>{if(!settled)qSettingsMsg('⏳ Сохранение не подтверждено — проверьте связь с интернетом…','wait');},6000);
+ return Promise.resolve(pr).then(()=>{clearTimeout(timer);finish(true);return {ok:true};},
+  (err)=>{clearTimeout(timer);finish(false,err);return {ok:false,reason:String((err&&(err.code||err.message))||err)};});
+}
 function setDispatchMode(m){
  if(!(role==='disp'&&isChief()))return;
  m=(String(m)==='queue')?'queue':'all';
  applySettingsLocal({dispatchMode:m});
- try{rootDb.child('settings/dispatchMode').set(m).catch(()=>{});}catch(e){}
- qSettingsMsg('Сохранено: '+dispatchModeLabel(m)+(m==='queue'?' — заказы выдаются по кругу водителям со статусом ok (мост MAX)':' — заказ уходит всем активным водителям'));
  try{render();}catch(e){}
-}
-function saveQueueTimeout(){
- if(!(role==='disp'&&isChief()))return;
- const el=$('qTimeoutInput');if(!el)return;
- let n=parseInt(String(el.value||'').replace(',','.'),10);
- if(!isFinite(n)){alert('Таймаут — целое число секунд от 5 до 600');return;}
- if(n<5)n=5;if(n>600)n=600;
- el.value=String(n);
- applySettingsLocal({queueTimeoutSec:n});
- try{rootDb.child('settings/queueTimeoutSec').set(n).catch(()=>{});}catch(e){}
- qSettingsMsg('Таймаут сохранён: '+n+' с');
- try{render();}catch(e){}
-}
-function setBackhaulEnabled(on){
- if(!(role==='disp'&&isChief()))return;
- const v=!!on;
- applySettingsLocal({backhaulEnabled:v});
- try{rootDb.child('settings/backhaulEnabled').set(v).catch(()=>{});}catch(e){}
- qSettingsMsg('Обратка '+(v?'включена':'выключена'));
- try{render();}catch(e){}
-}
-function saveBackhaulPoints(){
- if(!(role==='disp'&&isChief()))return;
- const el=$('qBackhaulPts');if(!el)return;
- const arr=String(el.value||'').split(/[\n,;]+/).map(x=>x.trim()).filter(x=>x);
- const pts=arr.filter(x=>x.toLowerCase().indexOf('кирпич')<0);
- if(pts.length!==arr.length)alert('Кирпичная исключена из обратки всегда («туда не ездим»).');
- const fin=pts.length?pts:Q_DEFAULT_BACKHAUL_POINTS.slice();
- applySettingsLocal({backhaulPoints:fin});
- try{rootDb.child('settings/backhaulPoints').set(fin).catch(()=>{});}catch(e){}
- qSettingsMsg('Список обратки сохранён ('+fin.length+' точек)');
- try{render();}catch(e){}
-}
-function saveBackhaulGroups(){
- if(!(role==='disp'&&isChief()))return;
- const el=$('qGroupsPts');if(!el)return;
- const pr=qParseGroupsText(el.value);
- if(pr.hadKirp)alert('Кирпичная исключена из обратки всегда («туда не ездим»).');
- const fin=pr.groups;
- applySettingsLocal({backhaulGroups:fin});
- try{rootDb.child('settings/backhaulGroups').set(fin).catch(()=>{});}catch(e){}
- qSettingsMsg('Группы обратки сохранены: '+fin.length+' '+(fin.length===1?'группа':'группы')+' ('+fin.map(g=>g.length).join('+')+' точек)'+(pr.isDefault?' — по умолчанию':''));
- try{render();}catch(e){}
+ return settingsWrite('dispatchMode',m,'Сохранено: '+dispatchModeLabel(m)+(m==='queue'?' — заказы выдаются по кругу водителям со статусом ok (мост MAX)':' — заказ уходит всем активным водителям'));
 }
 function onSettingsLive(snap){
  if(!S||role!=='disp')return;
@@ -1385,18 +1361,14 @@ function onSettingsLive(snap){
 }
 (function(){
  const tabs=$('qModeTabs');if(tabs)tabs.onclick=e=>{const b=e.target.closest('button[data-m]');if(!b)return;setDispatchMode(b.dataset.m);};
- const bs=$('qTimeoutSave');if(bs)bs.onclick=saveQueueTimeout;
- const bo=$('qBackhaulOn');if(bo)bo.onchange=()=>setBackhaulEnabled(bo.checked);
- const bp=$('qBackhaulSave');if(bp)bp.onclick=saveBackhaulPoints;
- const bg=$('qGroupsSave');if(bg)bg.onclick=saveBackhaulGroups;
 })();
 function queueLineRender(){
- const el=$('queueLine');if(!el)return;
- const q=qSettings();
- if(q.mode==='queue'){
-  el.innerHTML='🎯 Режим: очередь (по кругу) · таймаут '+q.timeout+' с · обратка: '+(q.backhaulOn?'вкл':'выкл');
- }else{
-  el.innerHTML='🚕 Режим: всем сразу (заказ уходит всем активным водителям)';
+ let q;try{q=qSettings();}catch(e){q={mode:'all',timeout:Q_DEFAULT_TIMEOUT};}
+ const txtQ=(q.mode==='queue')?('🎯 Режим: очередь (по кругу) · таймаут '+q.timeout+' с'):'🎯 Режим: всем сразу (заказ уходит всем активным водителям)'; /* v156-fix3 (P1): обратка из строки убрана; таймаут — из RTDB/дефолт 60 с */
+ const el=$('queueLine');if(el)el.innerHTML=txtQ; /* строка в панели «Заказы» */
+ const mb=$('modeBar'); /* v156-fix2 (D3): дублирующая строка под шапкой — видна диспетчеру на любой вкладке */
+ if(mb){
+  if(role==='disp'){mb.classList.remove('hidden');mb.textContent=txtQ;}else{mb.classList.add('hidden');}
  }
 }
 function fmtD(ts){const d=new Date(ts);return d.getDate().toString().padStart(2,'0')+'.'+(d.getMonth()+1).toString().padStart(2,'0');}
@@ -2914,6 +2886,7 @@ function render(){
  if(!S||!role)return;
  geoApply();
  if(role==='drv'){
+ try{const _mb=$('modeBar');if(_mb)_mb.classList.add('hidden');}catch(e){} /* v156-fix2: у водителя строки режима раздачи нет */
  const d=S.drivers.find(x=>String(x.id)===String(uid));
  $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · <a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)||'-'}</a><br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+d.carNum:''}${d.birth?'<br>📅 '+bdFmt(d.birth):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${(profile&&profile.status==='paused')?'<br><span class="docwarn">⛔ Вы сняты с линии — новые заказы не поступают; незакрытые заказы можно завершить</span>':''}${tWatchErr?'<br><span class="docwarn">📡 '+esc(tWatchErr)+'</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
  if(!$('drvSettings').classList.contains('hidden')){const pdKey=(d&&d.pend)?JSON.stringify(d.pend):'';if(pdKey!==lastPendKey)fillDrvSettings();}
@@ -2995,8 +2968,9 @@ function render(){
  +(done.length>_hs.length?`<button class="btn sm gray" onclick="histMore()">Показать ещё (осталось ${done.length-_hs.length})</button>`:'')
  +(done.length?'':(profile&&profile.chief?`<div class="card" style="color:#8b93a7">История пуста</div><div class="card" style="color:#8b93a7;font-size:12px">⚙ Диагностика: всего заказов в системе: ${S.orders.length} · статусы: ${S.orders.map(o=>o.status).join(', ')||'—'} · последний: ${S.orders.length?esc(S.orders[S.orders.length-1].from||'')+' → '+esc(S.orders[S.orders.length-1].to||'')+' ('+S.orders[S.orders.length-1].status+', '+new Date(S.orders[S.orders.length-1].created).toLocaleString()+')':'—'}</div>`:'<div class="card" style="color:#8b93a7">История пуста</div>'));;
  fillOrderDrvSel();
- queueLineRender(); /* v156: строка режима раздачи */
- renderDispatchSettings(); /* v156 (U1): карточка «⚙ Раздача заказов» у chief */
+ try{queueLineRender();}catch(e){} /* v156: строка режима раздачи; v156-fix2: не роняем render */
+ try{renderDispatchSettings();}catch(e){} /* v156 (U1): карточка «⚙ Раздача заказов» у chief (v156-fix3: только переключатель режима) */
+ try{dispTabsSync();}catch(e){} /* v156-fix3 (P3/P4): скрыть «Сводка»/«Заявки»/«Суммы» у disp без chief-флага */
  const _d=new Date();_d.setHours(0,0,0,0);const _day0=_d.getTime();
  const _m=new Date();_m.setDate(1);_m.setHours(0,0,0,0);const _mon0=_m.getTime();
  const _rs=(from)=>{const taken=S.orders.filter(o=>o.created>from&&o.status!=='dec').length;
