@@ -1,4 +1,6 @@
-/* Такси Рождествено — service worker (v153): network-only fetch + FCM web-push в фоне */
+/* Такси Рождествено — service worker (v155): network-only fetch + FCM web-push в фоне; версия кэша и очистка старых кэшей */
+var CACHE_PREFIX='taxi-rozhdestveno-';
+var CACHE_NAME='taxi-rozhdestveno-v155';
 try{
  importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js');
  importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js');
@@ -12,7 +14,17 @@ try{
  });
 }catch(e){}
 self.addEventListener('install',function(e){self.skipWaiting();});
-self.addEventListener('activate',function(e){e.waitUntil(self.clients.claim());});
+self.addEventListener('activate',function(e){
+ var cleanup=Promise.resolve();
+ try{
+  if(typeof caches!=='undefined'&&caches&&typeof caches.keys==='function'){
+   cleanup=caches.keys().then(function(keys){
+    return Promise.all((keys||[]).filter(function(k){return k&&k!==CACHE_NAME&&k.indexOf(CACHE_PREFIX)===0;}).map(function(k){return caches.delete(k);}));
+   });
+  }
+ }catch(e2){}
+ e.waitUntil(cleanup.then(function(){return self.clients.claim();},function(){return self.clients.claim();}));
+});
 self.addEventListener('fetch',function(e){
  if(e.request.method!=='GET')return;
  e.respondWith(fetch(e.request));

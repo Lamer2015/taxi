@@ -143,7 +143,6 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
  <div id="netbar" class="netbar net-on">✅ Подключено</div>
  <div id="notifBar" class="hidden" onclick="hideNotifBar()"></div>
- <button class="btn sm hidden" id="btnNotify" style="margin:0 0 10px">🔔 Включить уведомления</button>
 
  <div class="tabs" id="mainTabs">
  <button data-t="orders" class="on">Заказы</button>
@@ -259,7 +258,6 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
  <div id="fmtBox" class="card hidden" style="margin-top:14px"></div>
  <div id="roadTariffBox" class="card hidden" style="margin-top:14px"></div>
- <div class="card" id="pushCardDisp" style="margin-top:14px"><div class="h2">🔔 Push-уведомления</div><div style="color:#8b93a7;font-size:13px;margin-bottom:4px" id="pushStateDisp"></div><button class="btn" type="button" onclick="pushEnable()">Включить push-уведомления</button><div style="color:#8b93a7;font-size:12px;margin-top:6px">Приходят о новых заказах, даже когда приложение закрыто (Android Chrome, ПК). На iPhone — только если приложение добавлено на экран «Домой». Если включить не удалось (не получен токен) — проверьте интернет, обновите страницу и попробуйте ещё раз.</div></div>
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
@@ -286,7 +284,6 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="dSubData"><div id="drvSettings"></div></div>
  <div id="dSubHist" class="hidden"><div id="drvHist"></div></div>
  <div id="dSubSums" class="hidden"><div id="drvSums"></div></div>
- <div class="card" id="pushCardDrv" style="margin-top:14px"><div class="h2">🔔 Push-уведомления</div><div style="color:#8b93a7;font-size:13px;margin-bottom:4px" id="pushStateDrv"></div><button class="btn" type="button" onclick="pushEnable()">Включить push-уведомления</button><div style="color:#8b93a7;font-size:12px;margin-top:6px">Приходят о новых заказах, даже когда приложение закрыто (Android Chrome, ПК). На iPhone — только если приложение добавлено на экран «Домой». Если включить не удалось (не получен токен) — проверьте интернет, обновите страницу и попробуйте ещё раз.</div></div>
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDrv" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button></div>
  </div>
  </div>
@@ -294,7 +291,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 </div>
 
 <script>
-const APP_V=154;
+const APP_V=155;
 const $=id=>document.getElementById(id);
 let S=null,USERS={};
 let uid=null,profile=null,role=null,curPanel='orders',curWait=null,expandedDrv=null;
@@ -819,7 +816,6 @@ function enterApp(){
  $('mainTabs').classList.toggle('hidden',!isDisp);
  if(isDisp){$('roleLbl').textContent='Диспетчерская';showPanel('orders');}
  else{$('roleLbl').textContent=profile.fio||'Водитель';showPanel('driver');}
- if('Notification' in window)updateNotifBtn();
  lastNotif=null;
  render();
  try{pushUiSync();}catch(e){}
@@ -2027,31 +2023,10 @@ function notify(title,body){
      return;
     }
     fb();return;
-   }else if(Notification.permission==='default'){updateNotifBtn();}
+   }
   }
  }catch(e){}
  if(!handled){handled=true;try{showNotifBar(title,body);}catch(e){}}
-}
-$('btnNotify').onclick=()=>{
- try{
-  if(!('Notification' in window)||typeof Notification==='undefined'||typeof Notification.requestPermission!=='function'){alert('Системные уведомления в этом браузере не поддерживаются — при новых событиях будут звук и сообщение в приложении.');return;}
-  if(Notification.permission==='denied'){
-   alert('Браузер запретил уведомления. Разрешить можно так:\n\n1. Откройте настройки браузера (три точки вверху).\n2. «Настройки» → «Настройки сайтов» → «Уведомления».\n3. Найдите lamer2015.github.io и включите «Разрешить» (или удалите из списка запрещённых).\n4. Вернитесь на сайт и обновите страницу — кнопка станет зелёной.');
-   return;
-  }
-  Notification.requestPermission().then(p=>{
-   if(p==='granted')notify('✅ Готово','Уведомления включены');
-   updateNotifBtn();
-  }).catch(()=>{});
- }catch(e){}
-};
-function updateNotifBtn(){
- if(!('Notification' in window)||typeof Notification==='undefined')return;
- const b=$('btnNotify');if(!b)return;
- b.classList.remove('hidden');
- if(Notification.permission==='granted'){b.classList.remove('gray');b.classList.add('green');b.textContent='🔔 Уведомления включены';b.disabled=true;}
- else if(Notification.permission==='denied'){b.classList.remove('green');b.classList.add('gray');b.textContent='🔕 Уведомления запрещены — нажмите для инструкции';b.disabled=false;}
- else{b.classList.remove('green');b.classList.remove('gray');b.textContent='🔔 Включить уведомления';b.disabled=false;}
 }
 /* ---- push-уведомления (FCM web-push, v153) ---- */
 let FCM_VAPID_KEY='BLaYomOzjsCnhulePJ5hpQMJbRVaZQMZE2Riy5FlLDYpSlCDPL5GCVIVL8tRwHI_v2j2ZpXHO2hGkq1NAe7s9U8'; /* публичный VAPID-ключ (пара сгенерирована для проекта; приватный ключ — только env Render VAPID_PRIVATE + импорт пары в Firebase Console → Cloud Messaging → Web Push certificates) */
@@ -2061,11 +2036,11 @@ function fcmMessaging(){try{if(!window.__fcmMess)window.__fcmMess=firebase.messa
 function pushStateText(){
  if(!fcmSupported()||!FCM_VAPID_KEY)return 'Push-уведомления не настроены (нужен VAPID-ключ и поддержка браузера).';
  if(Notification.permission==='denied')return 'Уведомления запрещены в настройках браузера — разрешите их для сайта.';
- if(Notification.permission==='granted')return window.__pushToken?'✅ Push включены на этом устройстве':'Уведомления разрешены — нажмите «Включить push-уведомления».';
- return 'Нажмите «Включить push-уведомления» — браузер спросит разрешение.';
+ if(Notification.permission==='granted')return window.__pushToken?'✅ Push включены на этом устройстве':'Уведомления разрешены.';
+ return 'Уведомления не включены.';
 }
-function pushUiSync(){
- try{const t=pushStateText();['pushStateDisp','pushStateDrv'].forEach(id=>{const e=$(id);if(e)e.textContent=t;});}catch(e){}
+function pushUiSync(){/* v155 (X): карточки push убраны из UI — обновлять нечего; функция оставлена для совместимости */
+ try{pushStateText();}catch(e){}
 }
 async function pushSaveToken(tok){
  try{
@@ -2870,10 +2845,13 @@ function render(){
 }
 
 let verBusy=false;
+function verHideBar(){try{const el=document.getElementById('verbar');if(el&&el.parentNode)el.parentNode.removeChild(el);}catch(e){}}
 function checkVer(){
  if(verBusy||!navigator.onLine)return;
- fetch('ver.json?nocache='+Date.now(),{cache:'no-store'}).then(r=>r.ok?r.json():null).then(j=>{
-  if(!j||!(+j.v>APP_V))return;
+ /* v155 (Y): обход HTTP-кэша GitHub Pages (max-age=600) — уникальный запрос + no-store + no-cache */
+ const _vb=Date.now()+'-'+Math.floor(Math.random()*1e6);
+ fetch('ver.json?nocache='+_vb,{cache:'no-store',headers:{'Cache-Control':'no-cache','Pragma':'no-cache'}}).then(r=>{if(!r||!r.ok)throw new Error('ver');return r.json();}).then(j=>{
+  if(!j||!(+j.v>APP_V)){verBusy=false;verHideBar();return;}
   verBusy=true;
   const isVerFile=/\/versions\/index_v\d+\.html/.test(location.pathname);
   if(document.getElementById('verbar'))return;
@@ -2882,9 +2860,16 @@ function checkVer(){
   b.style.cssText='position:fixed;left:10px;right:10px;bottom:14px;z-index:9999;background:#ffd54a;color:#111;padding:10px 12px;border-radius:12px;font-weight:700;display:flex;gap:8px;align-items:center;box-shadow:0 4px 14px rgba(0,0,0,.45)';
   b.innerHTML='<div style="flex:1">🆕 Вышло обновление приложения</div><button id="verBtn" style="padding:9px 16px;border:none;border-radius:10px;background:#1a2140;color:#fff;font-weight:700">Обновить</button>';
   document.body.appendChild(b);
-  document.getElementById('verBtn').onclick=()=>{location.replace((isVerFile?'../':'')+'?v='+j.v);};
+  document.getElementById('verBtn').onclick=()=>{
+   verBusy=true;
+   verHideBar();
+   /* v155 (Y): после «Обновить» — уникальный URL (?v=<версия>&t=<время>), чтобы браузер не взял старую страницу из кэша (max-age=600) */
+   const url=(isVerFile?'../':'')+'?v='+(+j.v)+'&t='+Date.now();
+   location.replace(url);
+  };
  }).catch(()=>{});
 }
+window.addEventListener('pageshow',e=>{if(e&&e.persisted){verBusy=false;checkVer();}});
 checkVer();
 setInterval(checkVer,5*60*1000);
 (function(){const t='Версия: '+APP_V;const a=document.getElementById('dispVerLine');if(a)a.textContent=t;const b=document.getElementById('drvVerLine');if(b)b.textContent=t;})();
@@ -5664,7 +5649,7 @@ function zoneFsBar(bar){
  }catch(e){}
 }
 </script>
-<script>if('serviceWorker' in navigator){navigator.serviceWorker.register('./sw.js').catch(function(){});}</script>
+<script>if('serviceWorker' in navigator){try{navigator.serviceWorker.register('./sw.js',{updateViaCache:'none'}).then(function(r){try{if(r&&r.update)r.update();}catch(e){}}).catch(function(){});}catch(e){}}</script>
 
 
 
