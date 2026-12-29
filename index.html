@@ -195,15 +195,14 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  <div id="p-settings" class="panel hidden">
- <div id="dispatchSettings" class="hidden">
- <div class="card" id="dispatchSettingsCard">
- <div class="h2">⚙ Раздача заказов</div>
- <div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Режим: <b id="qModeLbl">Всем сразу</b></div>
+ <div id="dispatchSettings" class="hidden" style="width:100%">
+ <div class="card" id="dispatchSettingsCard" style="width:100%;padding:10px 12px;margin-bottom:10px">
+ <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:6px"><div class="h2" style="margin:0;font-size:15px">⚙ Раздача заказов</div><div style="color:#8b93a7;font-size:13px">Режим: <b id="qModeLbl" style="color:#eee">всем сразу</b></div></div>
  <div class="tabs" id="qModeTabs" style="margin-bottom:0">
- <button type="button" data-m="all" id="qModeAll" class="on">Всем сразу</button>
- <button type="button" data-m="queue" id="qModeQueue">По очереди</button>
+ <button type="button" data-m="all" id="qModeAll" class="on" style="padding:8px 10px;font-size:14px">Всем сразу</button>
+ <button type="button" data-m="queue" id="qModeQueue" style="padding:8px 10px;font-size:14px">По очереди</button>
  </div>
- <div id="qSettingsMsg" style="color:#7ee08a;font-size:12px;margin-top:6px"></div>
+ <div id="qSettingsMsg" style="color:#7ee08a;font-size:12px;margin-top:4px;min-height:0;transition:opacity .5s"></div>
  </div>
  </div>
  <div class="tabs" id="setTabs">
@@ -252,15 +251,11 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="setSubDrv" class="hidden"><div id="p-drivers" class="panel">
  <div class="h2">Водители</div>
  <div id="manualRow" style="margin-bottom:8px"></div>
+ <div id="docAllRow" style="margin-bottom:8px"></div>
  <div id="drvList"></div>
  <div class="h2 hidden" id="firedHdr">Отстранённые (доступ закрыт)</div>
  <div id="firedList"></div>
  </div>
-
- <div class="h2" style="margin-top:16px">📄 Документы водителей</div>
- <div style="color:#8b93a7;font-size:12px;margin-bottom:8px">Фото прав водителей — смотрите и скачивайте ZIP. Ранее загруженные фото паспортов остаются в базе и в интерфейсе не показываются.</div>
- <div id="docAllRow" style="margin-bottom:8px"></div>
- <div id="docsBox"></div>
  </div>
  <div id="setSubHist" class="hidden"><div id="p-history" class="panel">
  <div style="display:flex;gap:8px;align-items:center"><div class="h2" style="margin:0">История заказов</div><button class="btn sm" id="btnHistTxt" style="margin-left:auto">⬇ Скачать Excel</button><button class="btn sm red hidden" id="btnHistDel">🗑 Удалить историю</button></div>
@@ -268,9 +263,8 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
 
  </div>
- <div id="fmtBox" class="card hidden" style="margin-top:14px"></div>
  <div id="roadTariffBox" class="card hidden" style="margin-top:14px"></div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDisp" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button><div id="verRoll" style="margin-top:8px"></div></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0" id="dispSupLine">Техподдержка: телефон 8 927 296 65 66, почта chistp007@mail.ru</div><div id="verRoll" style="margin-top:8px"></div></div>
  </div>
 
  <div id="p-map" class="panel hidden">
@@ -296,7 +290,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <div id="dSubData"><div id="drvSettings"></div></div>
  <div id="dSubHist" class="hidden"><div id="drvHist"></div></div>
  <div id="dSubSums" class="hidden"><div id="drvSums"></div></div>
- <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0">🛠 Техподдержка: chistp007@mail.ru</div><a id="supBtnDrv" class="btn sm" href="mailto:chistp007@mail.ru">✉ Написать в техподдержку</a><button class="btn sm gray" onclick="copySup()">📋 Скопировать адрес</button></div>
+ <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0" id="drvSupLine">Техподдержка: телефон 8 927 296 65 66, почта chistp007@mail.ru</div></div>
  </div>
  </div>
  </div>
@@ -332,7 +326,6 @@ function restGet(path){return fetch(FB_DEFAULT.databaseURL+'/'+path+'.json').the
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function fmtT(ts){const d=new Date(ts);return d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');}
 function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));}
-function copySup(){var t='chistp007@mail.ru';if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(t).then(function(){alert('Почта скопирована: '+t);}).catch(function(){payCopy2(t);});}else payCopy2(t);}
 function norm(){if(!S)return;if(!Array.isArray(S.drivers))S.drivers=[];if(!Array.isArray(S.orders))S.orders=[];}
 function drvMapOf(orders,drivers){
  const m={};
@@ -1296,7 +1289,6 @@ function qSettings(){
  return {mode:mode,timeout:to};
 }
 function isQueueMode(){return qSettings().mode==='queue';}
-function dispatchModeLabel(m){return m==='queue'?'По очереди':'Всем сразу';}
 function renderDispatchSettings(){
  const box=$('dispatchSettings');if(!box)return;
  const chief=!!(role==='disp'&&isChief());
@@ -1306,9 +1298,21 @@ function renderDispatchSettings(){
  const mAll=$('qModeAll'),mQ=$('qModeQueue');
  if(mAll)mAll.classList.toggle('on',q.mode==='all');
  if(mQ)mQ.classList.toggle('on',q.mode==='queue');
- const lbl=$('qModeLbl');if(lbl)lbl.textContent=(q.mode==='queue'?'Режим: очередь':'Режим: всем сразу');
+ const lbl=$('qModeLbl');if(lbl)lbl.textContent=(q.mode==='queue'?'очередь':'всем сразу'); /* v156-fix4 (P1): без дубля «Режим:» — префикс уже в разметке */
 }
-function qSettingsMsg(t,kind){const el=$('qSettingsMsg');if(!el)return;el.textContent=t||'';el.style.color=(kind==='err')?'#ff8a8a':((kind==='wait')?'#ffd54a':'#7ee08a');}
+let qMsgFadeT=null,qMsgClearT=null; /* v156-fix4 (P1): таймеры затухания кратковременного уведомления об успехе */
+function qSettingsMsg(t,kind){
+ const el=$('qSettingsMsg');if(!el)return;
+ if(qMsgFadeT){clearTimeout(qMsgFadeT);qMsgFadeT=null;}
+ if(qMsgClearT){clearTimeout(qMsgClearT);qMsgClearT=null;}
+ el.style.opacity='1';
+ el.textContent=t||'';
+ el.style.color=(kind==='err')?'#ff8a8a':((kind==='wait')?'#ffd54a':'#7ee08a');
+ if(!t)return;
+ if(kind==='ok'){ /* v156-fix4 (P1): успех гаснет сам (~2.7 с) и не остаётся в карточке навсегда; ошибка/ожидание остаются */
+  qMsgFadeT=setTimeout(()=>{el.style.opacity='0';qMsgClearT=setTimeout(()=>{if(el.textContent===t){el.textContent='';el.style.opacity='1';}},550);},2200);
+ }
+}
 function applySettingsLocal(patch){if(!S)return;S.settings=Object.assign({},(S.settings&&typeof S.settings==='object')?S.settings:{},patch||{});}
 /* v156-fix2 (D1): запись настройки в taxi_rozh/settings с подтверждением от Firebase.
    Тост «Сохранено» — ТОЛЬКО после успешного set(); при отказе (правила/сеть) — красное «НЕ сохранено»,
@@ -1350,7 +1354,7 @@ function setDispatchMode(m){
  m=(String(m)==='queue')?'queue':'all';
  applySettingsLocal({dispatchMode:m});
  try{render();}catch(e){}
- return settingsWrite('dispatchMode',m,'Сохранено: '+dispatchModeLabel(m)+(m==='queue'?' — заказы выдаются по кругу водителям со статусом ok (мост MAX)':' — заказ уходит всем активным водителям'));
+ return settingsWrite('dispatchMode',m,'Сохранено'); /* v156-fix4 (P1): короткое уведомление «✅ Сохранено» (гаснет само), без постоянного текста-пояснения */
 }
 function onSettingsLive(snap){
  if(!S||role!=='disp')return;
@@ -2906,13 +2910,15 @@ function render(){
  if(role==='disp'){
  if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>{const f=uDocsFlags(USERS[d.id]);return !!f.license;})?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Фото прав всех водителей</button>':'';
  $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
- $('docsBox').innerHTML=S.drivers.map(d=>{
+ /* v156-fix4 (P2): карточка водителя и действия — в одной карточке (отдельного блока «Документы водителей» / #docsBox больше нет) */
+ $('drvList').innerHTML=S.drivers.map(d=>{
  const u=USERS[d.id]||{};const fl=uDocsFlags(u);
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
  const hasDocs=!!fl.license; /* v154-fix2 (T4): в UI только права */
  const _pz=drvPaused(d);
- const _pill=_pz?'<span class="pill" style="background:#2c3347;color:#c3c9d6">снят с линии</span>':'<span class="pill '+(busy?'p-dec':(d.onShift?'p-acc':'p-new'))+'">'+(busy?'занят':(d.onShift?'на смене':'не на смене'))+'</span>';
+ const _pill=_pz?'<span class="pill" style="background:#2c3347;color:#c3c9d6">снят с линии</span>':`<span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span>`;
  let h='<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+d.id+'\')">👤 '+esc(d.name)+'</span>'+_pill+'</div>';
+ if(busy)h+='<div class="oline"><span>🚕 сейчас везёт: '+esc(busy.from)+' → '+esc(busy.to)+'</span></div>';
  h+='<div class="oline"><span style="font-size:17px;font-weight:700">'+(d.phone?'<a class="link" href="tel:'+d.phone+'">'+esc(d.phone)+'</a>':'—')+'</span></div><div class="oline"><span style="color:#8b93a7">🚗 '+esc(d.car||'—')+(d.carNum?' №'+esc(d.carNum):'')+'</span></div>';
  if(d.birth)h+='<div class="oline"><span>📅 Дата рождения: '+bdFmt(d.birth)+'</span></div>';
  h+='<div class="oline"><span>💵 Ставка: <b>'+drvRateOf(d)+'%</b></span></div>';
@@ -2921,22 +2927,13 @@ function render(){
  /* v154-fix2 (T4): в UI показываем только права (license); другие старые записи документов в интерфейсе не показываются */
  if(hasDocs){h+='<div class="oline"><span>Документы: <b style="color:#7ee08a">права загружены</b></span></div>';
  if(profile&&profile.chief)h+='<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button><button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button></div>';}
- if(profile&&profile.chief)h+='<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:2px"><button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+d.id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+d.id+'\')">Снять с линии</button>')+((!d.manual&&d.uid)?'<button class="btn sm red" onclick="fireUser(\''+d.id+'\')">Отстранить</button>':'')+'<button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+d.id+'\')">Удалить</button></div>';
+ h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:2px"><button class="btn sm" onclick="expandDrv(\''+d.id+'\')">📄 История</button>'
+  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+d.id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+d.id+'\')">Снять с линии</button>')+((!d.manual&&d.uid)?'<button class="btn sm red" onclick="fireUser(\''+d.id+'\')">Отстранить</button>':'')+'<button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+d.id+'\')">Удалить</button>'):'')
+  +'</div>';
+ if(expandedDrv===String(d.id))h+=drvHist(d);
  h+='</div>';
  return h;
-}).join('')||'<div class="card" style="color:#8b93a7">Водителей пока нет</div>';
- $('drvList').innerHTML=S.drivers.map(d=>{
- const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
- const _pz=drvPaused(d);
- const _pill=_pz?'<span class="pill" style="background:#2c3347;color:#c3c9d6">снят с линии</span>':`<span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span>`;
- return `<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen('${d.id}')">👤 ${esc(d.name)}</span>${_pill}</div>
- ${busy?`<div class="oline"><span>🚕 сейчас везёт: ${esc(busy.from)} → ${esc(busy.to)}</span></div>`:''}
- <div class="oline"><span style="font-size:17px;font-weight:700">${d.phone?`<a class="link" href="tel:${esc(d.phone)}">${esc(d.phone)}</a>`:'—'}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(d.car)||'—'} ${esc(d.carNum)?'№'+esc(d.carNum):''}</span></div>
- <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:2px">
- 
- <button class="btn sm" onclick="expandDrv('${d.id}')">📄 История</button>
- </div>
- ${expandedDrv===String(d.id)?drvHist(d):''}</div>`;}).join('');
+ }).join('')||'<div class="card" style="color:#8b93a7">Водителей пока нет</div>';
  const showFired=!!(profile&&profile.chief);
  $('firedHdr').classList.toggle('hidden',!showFired);
  const fired=showFired?Object.entries(USERS).filter(([id,u])=>u&&u.status==='fired'):[];
@@ -3035,8 +3032,6 @@ function verRollFill(){
  el.innerHTML='';
 }
 verRollFill();const _vrOld=render;render=function(){_vrOld();verRollFill();};
-const SUPPORT_EMAIL='chistp007@mail.ru';
-if(SUPPORT_EMAIL){['supBtnDisp','supBtnDrv'].forEach(id=>{const b=document.getElementById(id);if(b){b.href='mailto:'+SUPPORT_EMAIL;b.classList.remove('hidden');}});}
 </script>
 <div id="edModal" class="ovl hidden">
  <div style="background:#1b2237;border:1px solid #2c3859;border-radius:16px;padding:16px;max-width:420px;width:92vw;max-height:86vh;overflow:auto">
