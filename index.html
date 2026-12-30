@@ -2949,24 +2949,11 @@ function pointCandidates(q){
  for(const p of pl)if(n.startsWith(normQ(p))&&!out.includes(p))out.push(p);
  return out.slice(0,8);
 }
-function resolvePoint(q){const n=normQ(q);const c=pointCandidates(q);const ex=c.find(x=>normQ(x)===n);return ex||(c.length===1?c[0]:null);}
-function routePrice(){
- const f=resolvePoint($('oFrom').value),t=resolvePoint($('oTo').value);
- if(!f||!t)return null;
- const nf=normQ(f),nt=normQ(t),WC='любаяточка';
- const isW=s=>!s||s===WC;
- const exact=ROUTES.find(x=>{const s=normQ(x[0]),d=normQ(x[1]);if(isW(s)||isW(d))return false;return (s===nf&&d===nt)||(s===nt&&d===nf);});
- const soft=exact||ROUTES.find(x=>{const s=normQ(x[0]),d=normQ(x[1]);
-  if(isW(s)&&!isW(d))return d===nt||d===nf;
-  if(isW(d)&&!isW(s))return s===nf||s===nt;
-  return false;});
- if(soft)return {p:soft[2],note:'по базе'};
- return {p:200,note:'стандарт села'};
-}
+/* v156-fix6 (P2): старые routePrice()/resolvePoint() (цена по ROUTES/200) удалены — автопрайс только из зон; pointCandidates() остаётся для подсказок адресов */
 function updatePriceSuggest(){
- /* автоцена по дорогам (road*) подставляется в roadAutoPriceNew; ручная правка приоритетна */
+ /* v156-fix6 (P1/P2): автопрайс только из зон (точка > геокод Nominatim), с дебаунсом ~700 мс; ручная цена приоритетна */
  const h=$('priceHint');if(h){h.textContent='';h.style.color='';}
- try{if(typeof zoneAutoPriceNew==='function')zoneAutoPriceNew();else if(typeof roadAutoPriceNew==='function')roadAutoPriceNew();}catch(e){}
+ try{if(typeof zoneScheduleAutoNew==='function')zoneScheduleAutoNew();else if(typeof zoneAutoPriceNew==='function')zoneAutoPriceNew();else if(typeof roadAutoPriceNew==='function')roadAutoPriceNew();}catch(e){}
 }
 function sugRender(boxId,inputId,q){
  const box=$(boxId);if(!box)return;
@@ -2987,8 +2974,9 @@ $('oTo').addEventListener('input',updatePriceSuggest);
 try{
  $('oPrice').addEventListener('input',()=>{if(typeof zoneMarkNewManual==='function')zoneMarkNewManual();if(typeof roadMarkNewManual==='function')roadMarkNewManual();}); /* v156-fix5 (P10): ручная цена — и при дорожном тарифе */
  $('ePrice').addEventListener('input',()=>{if(typeof zoneMarkEditManual==='function')zoneMarkEditManual();if(typeof roadMarkEditManual==='function')roadMarkEditManual();});
- $('eFrom').addEventListener('input',()=>{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
- $('eTo').addEventListener('input',()=>{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
+ $('oPrice').addEventListener('input',()=>{try{if(typeof zoneHintNew==='function')zoneHintNew('');}catch(e){}}); /* v156-fix6: ручной ввод цены убирает подсказку зоны */
+ $('eFrom').addEventListener('input',()=>{if(typeof zoneScheduleAutoEdit==='function')zoneScheduleAutoEdit();else if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
+ $('eTo').addEventListener('input',()=>{if(typeof zoneScheduleAutoEdit==='function')zoneScheduleAutoEdit();else if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
  $('o'+'Save').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof zoneResetNewFormIfEmpty==='function')zoneResetNewFormIfEmpty();}catch(e){}},0);});
  $('oCancel').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof zoneResetNewFormIfEmpty==='function')zoneResetNewFormIfEmpty();}catch(e){}},0);});
 }catch(e){}
@@ -5078,13 +5066,18 @@ function zoneResolvePoint(name){
   return [lat,lon];
  }catch(e){return null;}
 }
-function zoneFindForPoint(name){
+function zoneFindByCoords(pt){
+ /* v156-fix6 (P2): зона, содержащая точку [lat,lon]. Перекрытие зон: побеждает МЕНЬШАЯ по площади
+    (вложенный полигон 250 ₽ внутри круга 200 ₽), при равной площади — меньший id. */
  try{
-  const pt=zoneResolvePoint(name);if(!pt)return null;
+  if(!Array.isArray(pt)||pt.length<2)return null;
+  const la=Number(pt[0]),lo=Number(pt[1]);
+  if(!isFinite(la)||!isFinite(lo))return null;
+  const P=[la,lo];
   let best=null,bestArea=Infinity,bestId='';
   (ZONES||[]).forEach(z=>{
    try{
-    if(!zoneContains(z,pt))return;
+    if(!zoneContains(z,P))return;
     const a=zoneAreaM2(z); if(!(a>0))return;
     const id=String(z.id);
     if(!best||a<bestArea-1e-9||(Math.abs(a-bestArea)<=1e-9&&id<bestId)){
@@ -5093,6 +5086,12 @@ function zoneFindForPoint(name){
    }catch(e){}
   });
   return best;
+ }catch(e){return null;}
+}
+function zoneFindForPoint(name){
+ try{
+  const pt=zoneResolvePoint(name);if(!pt)return null;
+  return zoneFindByCoords(pt);
  }catch(e){return null;}
 }
 function zoneDestPoint(center,distM,bearingDeg){
@@ -5185,41 +5184,111 @@ function zoneDisplayList(){
 }
 function zoneClone(z){try{return JSON.parse(JSON.stringify(z));}catch(e){return null;}}
 
-/* ---- цена: зона по from -> ROUTES -> база 200 ---- */
-function zoneRoutesPrice(fromName,toName){
- try{
-  if(typeof resolvePoint!=='function'||typeof normQ!=='function'||typeof ROUTES==='undefined'||!Array.isArray(ROUTES))return null;
-  const f=resolvePoint(fromName),t=resolvePoint(toName);
-  if(!f||!t)return null;
-  const nf=normQ(f),nt=normQ(t),WC='любаяточка';
-  const isW=s=>!s||s===WC;
-  const exact=ROUTES.find(x=>{const s=normQ(x[0]),d=normQ(x[1]);if(isW(s)||isW(d))return false;return (s===nf&&d===nt)||(s===nt&&d===nf);});
-  const soft=exact||ROUTES.find(x=>{const s=normQ(x[0]),d=normQ(x[1]);
-   if(isW(s)&&!isW(d))return d===nt||d===nf;
-   if(isW(d)&&!isW(s))return s===nf||s===nt;
-   return false;});
-  if(soft)return {p:soft[2],note:'по базе'};
-  return {p:200,note:'стандарт села'};
- }catch(e){return null;}
+/* ---- v156-fix6 (P2/P3/P5): АВТОЦЕНА ТОЛЬКО ИЗ ЗОН (полигонов Павла) ----
+   Приоритет: РУЧНАЯ ЦЕНА (fix5 P10 — не затирать) > ЗОНА (гео-точка > геокод Nominatim).
+   Гео-точки и справочник ROUTES в расчёте цены НЕ участвуют (остаются для подсказок адресов, маршрутов OSRM и обратки).
+   Нет зоны -> автопрайс пустой (не 200 и не из справочника), подсказка «нет зоны — введи цену вручную». ---- */
+function zonePriceHint(z,price){return (String((z&&z.name)||'').trim()||('зона '+String(z&&z.id!=null?z.id:'')))+': '+price+' ₽';}
+function zoneResFrom(z,via){
+ const price=zonePriceStr(z.price);
+ return {ok:true,price:price,priceNum:Number(z.price),source:'zone',zoneId:z.id,zoneName:z.name,via:via||'point',hint:zonePriceHint(z,price)};
 }
 function zoneSuggestPrice(fromName,toName){
- const from=String(fromName==null?'':fromName).trim(),to=String(toName==null?'':toName).trim();
- if(!from||!to)return {ok:false,reason:'empty'};
- let z=null;
- try{z=zoneFindForPoint(from);}catch(e){z=null;}
- if(z){
-  const price=zonePriceStr(z.price);
-  return {ok:true,price:price,priceNum:Number(z.price),source:'zone',zoneId:z.id,zoneName:z.name,hint:'Зона "'+z.name+'": '+price+' ₽'};
- }
- const rp=zoneRoutesPrice(from,to);
- if(rp){
-  const price=zonePriceStr(rp.p);
-  const isBase=(rp.note!=='по базе');
-  return {ok:true,price:price,priceNum:Number(rp.p),source:(isBase?'base':'routes'),hint:(isBase?'Стандарт села: ':'Справочник: ')+price+' ₽'};
- }
- return {ok:false,reason:'no_price'};
+ const from=String(fromName==null?'':fromName).trim();
+ if(!from)return {ok:false,reason:'empty'};
+ let z=null;try{z=zoneFindForPoint(from);}catch(e){z=null;}
+ if(z)return zoneResFrom(z,'point');
+ return {ok:false,reason:'no_zone'};
 }
 function zoneCalcPrice(fromName,toName){return zoneSuggestPrice(fromName,toName);}
+
+/* ---- v156-fix6 (P1/P4): геокодер Nominatim ТОЛЬКО НА УСТРОЙСТВЕ (мост не участвует) ----
+   Запрос: format=jsonv2, q=<адрес>, Рождествено, Самарская область, viewbox 49.95,53.30,50.15,53.19 (53.19..53.30, 49.95..50.15),
+   bounded=1; User-Agent приложения; не чаще 1 запроса/сек (GEO_RATE_MS), таймаут 5 с (GEO_TIMEOUT_MS); дебаунс 700 мс (GEO_DEBOUNCE_MS).
+   Кэш координат в localStorage (ключ — нормализованный адрес, лимит 200). Ошибки — тихий фоллбек к ручному вводу;
+   тревога в Firebase (orders/_alerts/geo — ключ с «_» игнорируется заказами/мостом) пишется только после 3 ошибок подряд. ---- */
+const GEO_CACHE_KEY='taxi_geocache_v1';
+let GEO_CACHE_MAX=200;
+let GEO_DEBOUNCE_MS=700;
+let GEO_RATE_MS=1000;
+let GEO_TIMEOUT_MS=5000;
+let GEO_UA='TaxiRozhdestveno/156 (chistp007@mail.ru)';
+let geoLastReqAt=0, geoChain=Promise.resolve(), geoFailStreak=0, geoAlertSent=false;
+let zoneAutoSeqNew=0, zoneAutoSeqEdit=0, zoneAutoTimerNew=null, zoneAutoTimerEdit=null, zoneEditAutoVal='';
+const ZONE_NO_HINT='нет зоны — введи цену вручную';
+function geoNormKey(s){return String(s==null?'':s).toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();}
+function geoCacheRead(){try{const raw=(typeof localStorage!=='undefined')?localStorage.getItem(GEO_CACHE_KEY):null;const o=raw?JSON.parse(raw):{};return (o&&typeof o==='object'&&!Array.isArray(o))?o:{};}catch(e){return {};}}
+function geoCacheGet(addr){const k=geoNormKey(addr);if(!k)return null;const o=geoCacheRead();const v=o[k];if(Array.isArray(v)&&v.length>=2){const la=+v[0],lo=+v[1];if(isFinite(la)&&isFinite(lo))return [la,lo];}return null;}
+function geoCachePut(addr,coords){try{const k=geoNormKey(addr);if(!k||!coords||coords.length<2)return;const o=geoCacheRead();o[k]=[+coords[0],+coords[1]];const ks=Object.keys(o);if(ks.length>GEO_CACHE_MAX){for(let i=0;i<ks.length-GEO_CACHE_MAX;i++)delete o[ks[i]];}if(typeof localStorage!=='undefined')localStorage.setItem(GEO_CACHE_KEY,JSON.stringify(o));}catch(e){}}
+function geoBuildUrl(addr){const q=String(addr||'').trim()+', Рождествено, Самарская область';return 'https://nominatim.openstreetmap.org/search?format=jsonv2&q='+encodeURIComponent(q)+'&viewbox=49.95,53.30,50.15,53.19&bounded=1&limit=1&addressdetails=0&accept-language=ru';}
+function geoNominatimFetch(addr){
+ return new Promise(resolve=>{
+  let done=false;const finish=v=>{if(!done){done=true;resolve(v);}};
+  let ctrl=null;try{if(typeof AbortController!=='undefined')ctrl=new AbortController();}catch(e){}
+  const timer=setTimeout(()=>{try{if(ctrl)ctrl.abort();}catch(e){}finish({ok:false,err:'timeout'});},GEO_TIMEOUT_MS);
+  let pr=null;
+  try{
+   if(typeof fetch!=='function'){clearTimeout(timer);finish({ok:false,err:'no_fetch'});return;}
+   pr=fetch(geoBuildUrl(addr),{method:'GET',headers:{'Accept':'application/json','Accept-Language':'ru','User-Agent':GEO_UA},signal:ctrl?ctrl.signal:undefined});
+  }catch(e){clearTimeout(timer);finish({ok:false,err:'network'});return;}
+  Promise.resolve(pr).then(r=>{
+   if(!r||!r.ok){clearTimeout(timer);finish({ok:false,err:'http '+(r&&r.status!=null?r.status:'?')});return null;}
+   return Promise.resolve(r.json()).catch(()=>null);
+  }).then(j=>{
+   if(j===null){clearTimeout(timer);finish({ok:false,err:'bad_json'});return;}
+   clearTimeout(timer);
+   if(Array.isArray(j)&&j.length){const it=j[0]||{};const la=parseFloat(it.lat),lo=parseFloat(it.lon);if(isFinite(la)&&isFinite(lo)){finish({ok:true,coords:[la,lo]});return;}}
+   finish({ok:false,err:'notfound'});
+  }).catch(e=>{clearTimeout(timer);finish({ok:false,err:'network'});});
+ });
+}
+function geoFailReset(){geoFailStreak=0;geoAlertSent=false;}
+function geoFailNote(err){
+ const e=String(err||'');
+ if(e==='notfound'||e==='bad_json')return; /* пустой/непонятный ответ — не сетевая тревога */
+ geoFailStreak++;
+ if(geoFailStreak>=3&&!geoAlertSent){
+  geoAlertSent=true;
+  try{rootDb.child('orders/_alerts/geo').set({t:Date.now(),n:geoFailStreak,err:e.slice(0,120)});}catch(e2){}
+ }
+}
+function geoRateWait(){
+ const dt=Date.now()-geoLastReqAt;const wait=(GEO_RATE_MS>0&&dt<GEO_RATE_MS)?(GEO_RATE_MS-dt):0;
+ return wait>0?new Promise(r=>setTimeout(r,wait)):Promise.resolve();
+}
+function zoneGeocode(addr){
+ const a=String(addr==null?'':addr).trim();
+ if(!a)return Promise.resolve(null);
+ const cached=geoCacheGet(a);
+ if(cached)return Promise.resolve(cached);
+ const run=()=>geoRateWait().then(()=>{
+  geoLastReqAt=Date.now();
+  return geoNominatimFetch(a);
+ }).then(res=>{
+  if(res&&res.ok&&res.coords){geoFailReset();geoCachePut(a,res.coords);return res.coords;}
+  geoFailNote(res&&res.err);
+  return null;
+ });
+ geoChain=geoChain.then(run,run);
+ return geoChain;
+}
+async function zoneSuggestPriceAsync(fromName,toName){
+ const from=String(fromName==null?'':fromName).trim();
+ if(!from)return {ok:false,reason:'empty'};
+ let z=null;try{z=zoneFindForPoint(from);}catch(e){z=null;}
+ if(z)return zoneResFrom(z,'point'); /* гео-точка найдена и в зоне -> запрос Nominatim НЕ делается */
+ let coords=null;try{coords=await zoneGeocode(from);}catch(e){coords=null;}
+ if(coords){let zg=null;try{zg=zoneFindByCoords(coords);}catch(e){zg=null;}if(zg)return Object.assign(zoneResFrom(zg,'geocode'),{coords:coords});}
+ return {ok:false,reason:'no_zone'};
+}
+function zoneScheduleAutoNew(){
+ if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}
+ zoneAutoTimerNew=setTimeout(()=>{zoneAutoTimerNew=null;try{zoneAutoPriceNew();}catch(e){}},GEO_DEBOUNCE_MS);
+}
+function zoneScheduleAutoEdit(){
+ if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}
+ zoneAutoTimerEdit=setTimeout(()=>{zoneAutoTimerEdit=null;try{zoneAutoPriceEdit(false);}catch(e){}},GEO_DEBOUNCE_MS);
+}
 
 /* ---- автоцена в формах ---- */
 function zoneHintNew(msg){
@@ -5228,49 +5297,55 @@ function zoneHintNew(msg){
 function zoneHintEdit(msg){
  try{const h=$('ePriceHint');if(!h)return;h.textContent=msg||'';h.style.color='';}catch(e){}
 }
-function zoneAutoPriceNew(){
+async function zoneAutoPriceNew(){
  if(ROAD_TARIFF_ON){try{return roadAutoPriceNew();}catch(e){return {ok:false,reason:'error'};}}
  try{
   const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
   if(!f||!t||!p)return {ok:false,reason:'no_form'};
-  const from=String(f.value||'').trim(),to=String(t.value||'').trim(),cur=String(p.value||'').trim();
-  if(!from&&!to&&!cur){zoneNewManual=false;zoneNewAutoVal='';}
-  if(!from||!to){zoneHintNew('');return {ok:false,reason:'empty'};}
-  const res=zoneSuggestPrice(from,to);
-  if(res.ok){
-   if(!zoneNewManual){p.value=res.price;zoneNewAutoVal=res.price;zoneHintNew(res.hint||'');}
-   return res;
-  }
-  if(!zoneNewManual){
+  const from=String(f.value||'').trim(),to=String(t.value||'').trim();
+  if(!from&&!to&&!String(p.value||'').trim()){zoneNewManual=false;zoneNewAutoVal='';}
+  if(!from||!to){if(!zoneNewManual)zoneHintNew('');return {ok:false,reason:'empty'};}
+  const my=++zoneAutoSeqNew;
+  const res=await zoneSuggestPriceAsync(from,to);
+  if(my!==zoneAutoSeqNew)return res; /* адрес уже сменился — устаревший ответ не применяем */
+  if(zoneNewManual)return res; /* ручная цена (fix5 P10) приоритетнее зоны/геокода */
+  if(res&&res.ok){
+   p.value=res.price;zoneNewAutoVal=res.price;zoneHintNew(res.hint||'');
+  }else{
+   const cur=String(p.value||'').trim();
    if(!cur||cur===zoneNewAutoVal)p.value='';
    zoneNewAutoVal='';
-   zoneHintNew('цена не определена — укажите цену вручную');
+   zoneHintNew(ZONE_NO_HINT);
   }
   return res;
  }catch(e){return {ok:false,reason:'error'};}
 }
-function zoneAutoPriceEdit(reset){
+async function zoneAutoPriceEdit(reset){
  if(ROAD_TARIFF_ON){try{return roadAutoPriceEdit(reset);}catch(e){return {ok:false,reason:'error'};}}
  try{
-  if(reset){zoneEditManual=false;zoneHintEdit('');}
+  if(reset){zoneEditManual=false;zoneEditAutoVal='';zoneAutoSeqEdit++;if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}zoneHintEdit('');return {ok:true,reset:true};}
   const f=$('eFrom'),t=$('eTo'),p=$('ePrice');
   if(!f||!t||!p)return {ok:false,reason:'no_form'};
   const from=String(f.value||'').trim(),to=String(t.value||'').trim();
-  if(!from||!to){zoneHintEdit('');return {ok:false,reason:'empty'};}
-  const res=zoneSuggestPrice(from,to);
+  if(!from||!to){if(!zoneEditManual)zoneHintEdit('');return {ok:false,reason:'empty'};}
+  const my=++zoneAutoSeqEdit;
+  const res=await zoneSuggestPriceAsync(from,to);
+  if(my!==zoneAutoSeqEdit)return res;
+  if(zoneEditManual)return res; /* ручная цена приоритетнее */
   const cur=String(p.value||'').trim();
-  if(res.ok){
-   if(cur===''&&!zoneEditManual){p.value=res.price;zoneHintEdit('');}
-   else zoneHintEdit('По текущему тарифу: '+res.price+' ₽');
+  if(res&&res.ok){
+   if(cur===''||cur===zoneEditAutoVal){p.value=res.price;zoneEditAutoVal=res.price;}
+   zoneHintEdit(res.hint||'');
    return res;
   }
-  zoneHintEdit('цена не определена — укажите цену вручную');
+  if(cur===''||cur===zoneEditAutoVal){p.value='';zoneEditAutoVal='';}
+  zoneHintEdit(ZONE_NO_HINT);
   return res;
  }catch(e){return {ok:false,reason:'error'};}
 }
 function zoneMarkNewManual(){zoneNewManual=true;if(typeof roadMarkNewManual==='function')roadMarkNewManual();} /* v156-fix5 (P10): делегат и для дорожного тарифа */
 function zoneMarkEditManual(){zoneEditManual=true;zoneHintEdit('');if(typeof roadMarkEditManual==='function')roadMarkEditManual();}
-function zoneResetNewForm(){zoneNewManual=false;zoneNewAutoVal='';}
+function zoneResetNewForm(){zoneNewManual=false;zoneNewAutoVal='';zoneAutoSeqNew++;if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}}
 function zoneResetNewFormIfEmpty(){
  try{
   const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
