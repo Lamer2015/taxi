@@ -1,12 +1,12 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) — 29.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) — 30.12.2026
 ====================================================
 
 СОСТАВ ЗАЛИВКИ (4 файла одной партией; в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
   index.html, max_bridge.py, ver.json и этот RELEASE_NOTES.txt
 
   файл           размер   sha256                                                             прим.
-  index.html     353676   d7c4f94893e9b1675257395e4c078f105a244647bf5a5424cd0629b4c0b03343   APP_V=156; LF, без BOM, без финального \n; 5807 строк (5806 \n); v156 + fix1 + fix2 + fix3 + fix4
-  max_bridge.py  121284   5bcd4880cae472197ae424097bbfdbf1a45a7218ced73beea6a4bf29fc7fb4d0   LF, без BOM, финальный \n; 2590 строк; v156 + fix1 + fix2 + fix3 (дефолт «торновое»; в fix4 не менялся)
+  index.html     362132   ea20096d36f4a16078bccd72a6e6a1a5671790a3159375109e779b8ed6fcda02   APP_V=156; LF, без BOM, без финального \n; 5973 строки (5972 \n); v156 + fix1 + fix2 + fix3 + fix4 + fix5
+  max_bridge.py  129015   d680b262b8c44ef4005fbb1a0230f82c005b6f5af1e371493858761b40d62f20   LF, без BOM, финальный \n; 2743 строки; v156 + fix1..fix5 (onShift-фильтр, стоп в MAX, лог «на линии M из N»)
   ver.json           10   9e6cc8bcd826a77ca003f0180d591c4c958e23c75d83df388f3b23744310b5ba   {"v":156}\n
 
   НЕ менялись (на проде уже v155; заливать НЕ нужно):
@@ -16,6 +16,78 @@
   Защищённые блоки v153-fix1 (money, mergeDrv..errTxt, trackTgtOf..onTrackLive, ROUTES_RAW, ordersValToArr..ordersMapJson,
   loadDrv..dispSyncNow, parseOrderPrice..priceHintSet) — 7/7 совпадают с v155 байт-в-байт.
   VAPID, FCM-логика push, подписка MAX (webhook), секреты/env Render — не трогались; новых env нет.
+
+ДОПОЛНЕНИЕ v156-fix5 (30.12.2026) — очередь/гео/обратка/«всем сразу» только водителям НА ЛИНИИ; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт»:
+  P1-P3. Очередь (queue): кандидаты карусели — ТОЛЬКО ok-водители на линии: taxi_rozh/drv/<uid>/me/onShift === true
+      (строго булево True; paused/fired/manual/без uid/offShift исключены). Указатель карусели (lastDriver/lastIdx) считается
+      только по списку на линии; «занятые не пропускаются» (acc/way) сохранено для тех, кто на линии. Полный круг отказов ->
+      принудительно первому отказавшемуся ТОЛЬКО из тех, кто на линии (если на линии один — его отказ = полный круг -> forced ему).
+      Гео-приоритет при done и обратка (kind=geo/backhaul) — только водителям на линии (done-водитель/владелец активного заказа
+      проверяются по members).
+      Реализация: _q_onshift(drv_raw, uid) (me.onShift is True); _q_members(taxi_users, drivers_raw, drv_raw=None, only_shift=True);
+      в _queue_poll_locked — одно чтение taxi_rozh/drv на цикл (P6), members_ok (все ok) и members (только на линии).
+  P4. На линии никого: заказ остаётся неразданным (drvId null, offer нет), никому не шлётся и не форсится; в лог Render строка
+      «Раздача: на линии никого — заказ <k> ждёт (всего ok: N)» (N = число ok-водителей с uid; в new-order и в доборе неразданных,
+      а также при «назначить некого»). Chief может назначить вручную — ручное назначение (drvId при создании/переназначении)
+      работает как раньше, вне очереди, даже если водитель offShift (личное «Вам назначен заказ»).
+  P5. Лог «Раздача: …» (log_dispatch_status, раз в 60 с): добавлен счётчик «на линии M из N» (M — ok-водители на смене, N — все ok):
+      «Раздача: dispatchMode=queue (settings читаются: ok) · на линии 3 из 3 · таймаут 60 с · обратка вкл · точек … · групп …».
+  P6. Эффективность: onShift читается одним fb_get('taxi_rozh/drv') на цикл poll_orders (и в queue, и в all; плюс одно чтение в
+      log_dispatch_status раз в 60 с); никаких N отдельных запросов на водителя. Если узел drv не содержит записей me (старый
+      формат/мок) — фолбэк на onShift из taxi_rozh/drivers (для очереди) / fail-open (all) — как раньше.
+  P7. «Всем сразу» (all): предложение заказа (рассылка «🚕 НОВЫЙ ЗАКАЗ» в MAX и push new_order) уходит ТОЛЬКО ok-водителям с
+      onShift=true: привязанные MAX-чаты offShift пропускаются (в логе «(не на смене: K)»), push-токены offShift исключаются;
+      повторная рассылка после отказа (_q_broadcast_free) — тоже только на линии. Если на линии никого — заказ ждёт (не в seen,
+      wm не растёт), в лог строка «Раздача: на линии никого — заказ <k> ждёт (всего ok: N)»; когда водитель выходит на линию —
+      заказ рассылается. Служебные/инфо-сообщения (личное «Вам назначен заказ»/«С вас сняли заказ»/принудительное) не фильтруются.
+      Чат без привязки uid — как раньше (fail-open); если drv не прочитан/без me — old-поведение (fail-open).
+  P8. Команда «СТОП» в MAX: message_created с текстом «стоп» (в т.ч. /стоп, /stop, stop — регистр любой, trim) в своём чате ->
+      _unsubscribe(uid) (чат удаляется вместе с привязкой) + ответ бота «Вы отписаны от уведомлений Такси Рождествено» + лог.
+      Чужой чат (chat_id != sender) — игнорируется; отписанный чат больше не получает рассылки. bot_stopped/dialog_removed и
+      /start, /start <uid>, старт — как раньше.
+  P9. Кнопка «🔗 MAX» (maxBindModal('<id>')) добавлена в ряд кнопок карточки водителя в списке #drvList — рядом со «Снять с линии»/
+      «Отстранить»/«Удалить», только chief (у не-chief кнопки нет); вёрстка fix4 (одна карточка) сохранена.
+  P10. Ручная цена в формах заказа (баг: 250 ₽ затиралось автотарифом 200 ₽): обработчики input oPrice и ePrice теперь вызывают ОБЕ
+      пары — zoneMarkNewManual()+roadMarkNewManual() и zoneMarkEditManual()+roadMarkEditManual(); zoneMarkNewManual/zoneMarkEditManual
+      стали делегатами (дополнительно вызывают roadMark*Manual). При ROAD_TARIFF_ON ручная цена держится при смене адреса и
+      перерисовках формы (roadAutoPriceNew/roadAutoPriceEdit видят roadNewManual/roadEditManual); форма редактирования — тоже.
+  P11. Цена адресов без точки («Лермонтова, 7 → больница»): КОД НЕ МЕНЯЛСЯ (решение Павла — вариант А: точку «лермонт» ~53.2437,
+      50.0547 вносит Павел в taxi_rozh/geo). Проверено тестом (синтетическая geo-точка «лермонт» внутри зоны 11 = 250 ₽):
+      «Лермонтова, 7 → больница» -> 250 ₽ (источник zone, зона 11), а не 200 ₽; подсказки pointCandidates('Лермонтова') показывают
+      «лермонт» (из ROUTES_RAW; resolvePoint/findPt находят geo-точку по префиксу «лермонт»). Пока точки нет — 200 ₽ (стандарт села).
+      Зона 19 (вершина с долготой 50.0424) — данные в RTDB zones, Дипсик не трогает; поправить в редакторе зон Павлу.
+  P12. Цикл ожиданий водителя (модель Яндекс Про):
+       - Подача (acc, «📍 Я на месте» / markOnSite): старт ожидания pickup; бесплатно WAIT_FREE_MIN=5 мин (обратный отсчёт
+         «бесплатно ещё mm:ss»), далее платно WAIT_RATE=10 ₽/мин (ceil); «Поехали» (setStatus 'way') закрывает ожидание подачи.
+       - Остановка в пути (way, «⏸ Ждать» / waitStartStop): платное ожидание stop с 1-й минуты (бесплатных минут нет), «▶ Поехали»
+         (waitResumeStop) закрывает остановку; несколько остановок разрешены, каждая платная с нуля; «Ждать» вне status==='way'
+         заблокирована (и не своя/не drv роль — тоже false).
+       - История: o.waits=[{kind:'pickup'|'stop', start:ms, end:ms|null}]; суммы: waitFee = минуты сверх порога подачи*WAIT_RATE +
+         ВСЕ минуты остановок в пути*WAIT_RATE; waitMin — всего платных минут; oTotal = price + waitFee (защищённый oTotal не менялся,
+         waitFee обновляется waitStoreTotals при переходах/старте-стопе остановки и фиксируется на done). «Выполнено» во время
+         ожидания закрывает активный сегмент. Старые поля onSite/onSiteT/wayT/waitFee/waitMin и защищённый блок money
+         (waitCalc/fixWait/waitFeeOf/waitBox/oTotal) не менялись; для legacy-заказов waitHistory строит pickup из onSiteT.
+       - Карточка: у водителя live-таймер (.waitBox[data-t2], tickWait2 раз в секунду; старый tickWait пропускает новые боксы),
+         кнопки «▶ Поехали»/«⏸ Ждать» только в активном заказе (acc/way); в пути и в done — отдельная строка «Ожидание: +M ₽»
+         (+ расшифровка «подача X мин / в пути Y мин») и «💰 К оплате: …»; в done — комиссия как раньше (oTotal уже с ожиданием).
+       - У диспетчера в карточке заказа: статус «📍 Водитель на месте» / «⏸ Водитель ждёт (остановка в пути)» + live-таймер и
+         суммарное время ожиданий (история waits берётся из копии водителя drv/<uid>/orders/<id> в S.drvRaw — mergeDrv не тронут,
+         waitFee/waitMin/statusT синхронизируются штатно).
+  v156-fix5 НЕ менялись: APP_V=156, ver.json {"v":156}, sw.js, config.json, fb_rules, track.html, manifest.json, roads.json,
+      ROUTES_RAW, VAPID, подписка MAX (кроме команды «стоп» в обработчике сообщений), секреты/env; защищённые блоки v153-fix1 — 7/7.
+  Тесты v156-fix5: bridge_test7.py 135 -> 169 OK (+34: T20 очередь только onShift + 1 чтение drv; T21 отказ/полный круг/forced только
+      на линии, T21b один на линии; T22 обратка и гео только на линии; T23 на линии никого -> ждёт + лог, подхват при выходе на
+      линию, ручное назначение chief при offShift; T24 «на линии 3 из 3» / «2 из 3»; T25 all-фильтр MAX/push + «не на смене: 1» +
+      1 чтение drv, T25b all «на линии никого» -> ждёт -> рассылка; T26 «стоп»/«/стоп»/«/stop»/«STOP»/«stop»/«СтОп» -> отписка +
+      ответ, чужой чат игнор, отписанный не получает заказ; T27 юниты _q_members/_q_chat_onshift/_q_filter_push_tokens).
+      Новый test_v156_fix5.js (48 OK): P9 кнопка «🔗 MAX» в #drvList (chief) / нет у не-chief / окно привязки; P10 оба флага
+      (zone+road) в oPrice/ePrice, ручная цена 250 держится при смене адреса; P11 без geo — 200/нет цены, с geo «лермонт» в зоне 11
+      -> 250 ₽ (source=zone, zoneId=11), pointCandidates показывает «лермонт»; P12 подача (отсчёт 3:00 на 2-й минуте, на 6-й +10 ₽),
+      «Поехали» -> waitFee=10/waitMin=1, «Ждать» в пути (30 с -> +10 ₽), «Поехали» -> waitFee=20, второе ожидание 2:05 -> 3 мин
+      (итого +50 ₽), «Выполнено» в ожидании -> waitFee=50/waitMin=5, oTotal=250, строка «Ожидание: +50 ₽» в drvHist, «Ждать» вне
+      way заблокирована, у диспетчера статус «Водитель ждёт» + суммарное время/сумма по waits из drvRaw. Старые тесты
+      bridge_test/bridge_test2 (моки fb_get без drv) прошли за счёт фолбэка при отсутствии me-записей; bridge_test3-6 без изменений.
+      Полный прогон: 21 файл, 1049 OK / 0 FAIL (python 417, node 632); py_compile 8/8; node --check inline ×3 + sw.js OK.
 
 ДОПОЛНЕНИЕ v156-fix4 (29.12.2026) — компактность карточки раздачи, «Водители» в одной карточке, чистка «Заявок» и «О приложении»
 (просьбы Павла 21:17–21:21; база — v156+fix1+fix2+fix3, в проде commit abe748d, правила v7):
@@ -303,12 +375,12 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 967 OK / 0 FAIL; с учётом v156-fix1, v156-fix2, v156-fix3 и v156-fix4):
-  Python (383): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 135 (НОВЫЙ; +25 групп T16, +10 fix2 T17/T18, +9 fix3 «торновое»/T19 таймаут из RTDB).
-  Node (584): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1049 OK / 0 FAIL; с учётом v156-fix1, v156-fix2, v156-fix3, v156-fix4 и v156-fix5):
+  Python (417): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 169 (НОВЫЙ; +25 групп T16, +10 fix2 T17/T18, +9 fix3 «торновое»/T19 таймаут из RTDB, +34 fix5 onShift/стоп/лог).
+  Node (632): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
     test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 86, test_v154_fix1 38,
-    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4).
-  bridge_test7.py (135 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
+    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (НОВЫЙ fix5: P9-P12).
+  bridge_test7.py (169 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB» + T20-T27 fix5 «только на линии»/«стоп»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
     push всем, offer/queueState не пишутся); queue: предложение первому в списке (MAX+push только ему, текст «заказ предложен
     тебе», 60 сек), drvId+offer, копия в drv/u1/orders, queueState (lastDriver/lastIdx/proposals/expireAt), дедуп на повторе;
     карусель u1->u2->u3->u1, paused на лету исключён; занятый получает, paused/manual исключены; таймаут: 59 с — ещё u1, 60 с —
@@ -359,7 +431,7 @@
     dispatchMode 4, queueTimeoutSec 2, rejectOrder 2, offerRejectedByMe 2, isMyDrvOrder 5; v156-fix3: backhaulEnabled 0,
     backhaulPoints 0, saveQueueTimeout 0, setBackhaulEnabled 0, saveBackhaulPoints 0, saveBackhaulGroups 0, qParseGroupsText 0,
     qTimeoutInput 0, qBackhaulOn 0, qGroupsPts 0; settingsWrite 2, qSettingsMsg 7, dispTabsSync 2, qSettings 4, qModeAll 2, qModeQueue 2.
-  diff index v155 -> v156(+fix1+fix2+fix3+fix4): hunks=39 +199 -48; diff max_bridge.py v155 -> v156(+fix1+fix2+fix3+fix4): hunks=14 +1165 -4 (1429 -> 2590 строк; в fix4 не менялся).
+  diff index v155 -> v156(+fix1+fix2+fix3+fix4+fix5): hunks=47 +379 -62; diff max_bridge.py v155 -> v156(+fix1..fix5): hunks=29 +1328 -14 (1429 -> 2743 строки).
   Счётчики v156-fix1 (index): backhaulGroups 6, qGroupsPts 3, qGroupsSave 2, saveBackhaulGroups 2, qParseGroupsText 2, qNormBhGroup 3, Q_DEFAULT_BACKHAUL_GROUPS 3.
   Счётчики v156-fix1 (max_bridge.py): backhaulGroups 8, _q_bh_groups 2, _q_in_bh 3, _q_pt_in_group 3, _q_same_bh_group 2, Q_DEFAULT_BACKHAUL_GROUPS 4.
   Счётчики v156-fix2 (index): settingsWrite 6, qSettingsMsg 7, modeBar 3, «🎯 Режим» 5, «НЕ сохранено» 3, «Сохранение…» 1.
@@ -375,12 +447,20 @@
     qModeLbl), «Режим: всем сразу» 1; qMsgFadeT 5, qMsgClearT 5, opacity 11; drvPaused 11 -> 10 (один список водителей вместо двух),
     drvList 2, docAllRow 2, qModeLbl 2, qSettingsMsg 7, settingsWrite 2, setDispatchMode 2, dispTabsSync 2, qSettings 4,
     dispatchSettings 2; «паспорт» 6; «торновое» 0 / «тарновое» 15 (ROUTES_RAW + GEO, без изменений).
+  Счётчики v156-fix5: index — waitStartStop 2, waitResumeStop 2, waitOnWay 2, waitOnDone 2, waitCalcSeg 3, waitStats 8, waitBoxNew 4,
+    waitPriceLine 3, tickWait2 2, waitEnsure 6, waitActiveSeg 6, waitViewOrder 4, maxBindModal 3, zoneMarkNewManual 3,
+    zoneMarkEditManual 3, roadMarkNewManual 5, roadMarkEditManual 5, roadNewManual 6, roadEditManual 4, zoneNewManual 8,
+    zoneEditManual 6, isMyDrvOrder 8 (было 5), «Ждать» 4, «Поехали» 5, «Выехал» 0, «Ожидание:» 2; max_bridge.py — _q_onshift 5,
+    _q_drv_has_me 7, _q_ok_user_count 3, _q_onshift_ok_count 3, _q_chat_onshift 3, _q_filter_push_tokens 3, _q_shift_counts 2,
+    _q_members 5, drv_all_ok 5, n_ok 4, «на линии никого» 5, «ждёт (всего ok» 5, «Вы отписаны от уведомлений Такси Рождествено» 1.
 
 ЧТО НЕ СДЕЛАНО / ОГРАНИЧЕНИЯ / ЧТО ИЗМЕНИЛОСЬ В ПОВЕДЕНИИ
   • Авто-назначение в приложении диспетчера (v154-fix2 T2) убрано: заказ без водителя всегда создаётся с drvId=null, раздачей
     управляет режим (all — рассылка всем активным, queue — карусель моста). Ручное назначение сохранено.
-  • В режиме «По очереди» состав очереди = taxi_users.status=='ok' с uid (не manual); onShift НЕ фильтрует (по формулировке
-    задачи «активные водители (статус ok)»); paused/fired исключены. Если нужно учитывать «на смене» — скажите, добавим флаг.
+  • В режиме «По очереди» состав очереди = taxi_users.status=='ok' с uid (не manual) И на линии (taxi_rozh/drv/<uid>/me/onShift
+    === true) — с v156-fix5; paused/fired/offShift исключены. В «Всем сразу» (all) предложения заказов тоже только onShift=true;
+    ручное назначение chief и служебные уведомления не фильтруются by onShift. Если drv/<uid>/me/onShift отсутствует/не булево
+    true — водитель считается НЕ на линии (в prod у водителя me/onShift пишется при «Выйти на смену/Сойти со смены»).
   • Таймаут проверяется в цикле моста (8 с) — фактический переход через 60..68 с после предложения.
   • Гео-позиция — из live-трека (track/<order>/<key>), кэш в памяти моста (свежесть 15 мин); после рестарта моста кэш пуст,
     первый done без нового трека идёт обычной каруселью. Трек пишется только при активном заказе с trackKey.
@@ -409,4 +489,9 @@
   короткое «✅ Сохранено» гаснет само; во вкладке «Водители» — одна карточка водителя с действиями и документами (без отдельного
   блока «Документы водителей»); на «Заявках» нет «Формат данных»; в «О приложении» — текст «Техподдержка: телефон 8 927 296 65 66,
   почта chistp007@mail.ru» без кнопок; версия 156.
+  v156-fix5 (проверка в бою): в Render-логе «Раздача: … · на линии M из N» (M — реально на смене); при заказе в «По очереди» его
+  получает только водитель на смене; снимите водителя с линии — предложение ему не идёт (если на линии никого: «Раздача: на линии
+  никого — заказ <k> ждёт (всего ok: N)»); «всем сразу» — то же по onShift; в MAX водитель может написать «стоп» — бот ответит
+  «Вы отписаны от уведомлений Такси Рождествено»; «🔗 MAX» в строке водителя; ручная цена 250 ₽ держится при смене адреса;
+  у водителя «Я на месте» → отсчёт 5 мин → «+10 ₽/мин», в пути «Ждать»/«Поехали» → платно с 1-й минуты, в цене строка «Ожидание: +M ₽».
   ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.

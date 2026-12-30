@@ -1761,14 +1761,15 @@ function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id
  const mine=S.orders.filter(x=>String(x.drvId)===String(uid)&&(x.status==='new'||x.status==='acc'||x.status==='way'));
  if(mine.length>MAX_ACTIVE_ORDERS){alert('Сначала завершите текущие заказы — у вас уже '+MAX_ACTIVE_ORDERS+' активных заказа');return;}
  o.accT=nowS();o.eta=(etaM===undefined||etaM===null||etaM==='')?null:etaM;if(o.eta!=null)o.eta_min=o.eta;}
- if(st==='way'){o.wayT=nowS();fixWait(o);}
- if(st==='done'){o.doneT=nowS();fixWait(o);}
+ if(st==='way'){o.wayT=nowS();fixWait(o);waitOnWay(o);} /* v156-fix5 (P12): ожидание на подаче закрыто, «Поехали» */
+ if(st==='done'){o.doneT=nowS();fixWait(o);waitOnDone(o);} /* v156-fix5 (P12): финал — закрыть активное ожидание и зафиксировать сумму */
  o.statusT=Date.now();o.status=st;
  if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);if(st==='done'||st==='dec')_tp.set({st:st,t:nowS()}).catch(()=>{});else _tp.update({st:st,t:nowS()}).catch(()=>{});}
  if(role==='drv')updTrackWatch();
  save();beep();}
-function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
- o.onSite=true;o.onSiteT=nowS();o.statusT=Date.now();save();beep();}
+function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite||o.status!=='acc')return;
+ if(role==='drv'&&!isMyDrvOrder(o))return;
+ o.onSite=true;o.onSiteT=nowS();waitStartPickup(o);o.statusT=Date.now();save();beep();} /* v156-fix5 (P12): старт ожидания на подаче */
 let lastSiteCheck=0;
 function checkSite(id,lat,lon){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  const b=findPt(o.status==='way'?o.to:o.from);if(!b)return;const d=distM([lat,lon],b);if(d<150)markOnSite(id);}
@@ -2787,6 +2788,158 @@ if(!window.__waitTick){window.__waitTick=1;setInterval(tickWait,1000);}/* с ц�
 function drvCommission(o,rate){return Math.round(Math.max(0,oTotal(o)-DRV_DEDUCT)*rate/100);}
 function drvPay(o,rate){return Math.round(oTotal(o))-drvCommission(o,rate);}
 function normQ(s){return (s||'').toLowerCase().replace(/ё/g,'е').replace(/[^а-яa-z0-9]/g,'');}
+/* ---- v156-fix5 (P12): цикл ожиданий водителя (модель Яндекс Про) ----
+   Подача (acc, «Я на месте»): бесплатно WAIT_FREE_MIN минут, далее WAIT_RATE ₽/мин.
+   Остановка в пути (way, «Ждать» → «Поехали»): платно с 1-й минуты, бесплатных минут нет.
+   История ожиданий — o.waits: [{kind:'pickup'|'stop', start:ms, end:ms|null}], сумма в o.waitFee/o.waitMin. ---- */
+function waitFmt(ms){ms=Math.max(0,+ms||0);const m=Math.floor(ms/60000),s=Math.floor(ms%60000/1000);return m+':'+String(s).padStart(2,'0');}
+function waitCalcSeg(seg,nowMs){
+ const t0=+((seg&&seg.start)||0);const t1=(seg&&seg.end!=null)?+seg.end:(+nowMs||nowS());
+ const ms=Math.max(0,t1-t0);const freeMin=(seg&&seg.kind==='pickup')?WAIT_FREE_MIN:0;
+ const paidMs=Math.max(0,ms-freeMin*60000);const min=paidMs>0?Math.ceil(paidMs/60000):0;
+ return {ms:ms,freeMs:freeMin*60000,paidMs:paidMs,min:min,fee:min*WAIT_RATE};
+}
+function waitEnsure(o){
+ if(!o)return [];
+ if(Array.isArray(o.waits))return o.waits;
+ const arr=[];
+ if(o.onSiteT){const end=(o.status==='acc')?null:(o.wayT||o.doneT||null);arr.push({kind:'pickup',start:+o.onSiteT,end:end});}
+ o.waits=arr;return arr;
+}
+function waitHistory(o){
+ if(!o)return [];
+ if(Array.isArray(o.waits))return o.waits;
+ if(o.onSiteT){const end=(o.status==='acc')?null:(o.wayT||o.doneT||null);return [{kind:'pickup',start:+o.onSiteT,end:end}];}
+ return [];
+}
+function waitStats(o,nowMs){
+ const arr=waitHistory(o);const now=(+nowMs)||nowS();
+ let ms=0,min=0,fee=0,paidMs=0,pickupMin=0,stopMin=0,active=false,activeKind='';
+ arr.forEach(seg=>{
+  if(!seg||!seg.start)return;
+  const c=waitCalcSeg(seg,now);
+  ms+=c.ms;paidMs+=c.paidMs;min+=c.min;fee+=c.fee;
+  if(seg.kind==='stop')stopMin+=c.min;else pickupMin+=c.min;
+  if(seg.end==null){active=true;activeKind=seg.kind||'';}
+ });
+ return {ms:ms,paidMs:paidMs,min:min,fee:fee,pickupMin:pickupMin,stopMin:stopMin,active:active,activeKind:activeKind,segs:arr.length};
+}
+function waitActiveSeg(o){
+ const arr=waitHistory(o);
+ for(let i=arr.length-1;i>=0;i--){const s=arr[i];if(s&&s.end==null)return s;}
+ return null;
+}
+function waitStoreTotals(o,nowMs){
+ if(!o)return null;
+ waitEnsure(o);
+ const st=waitStats(o,nowMs);
+ if(st.segs){o.waitFee=st.fee;o.waitMin=st.min;}
+ return st;
+}
+function waitStartPickup(o){
+ if(!o)return;
+ waitEnsure(o);
+ if(waitActiveSeg(o))return;
+ o.waits.push({kind:'pickup',start:nowS(),end:null});
+}
+function waitCloseActive(o,endMs,kind){
+ if(!o||!Array.isArray(o.waits))return;
+ for(let i=o.waits.length-1;i>=0;i--){const s=o.waits[i];if(s&&s.end==null&&(!kind||s.kind===kind)){s.end=endMs;return;}}
+}
+function waitOnWay(o){
+ if(!o)return;
+ waitEnsure(o);
+ waitCloseActive(o,o.wayT||nowS());
+ waitStoreTotals(o);
+}
+function waitOnDone(o){
+ if(!o)return;
+ waitEnsure(o);
+ waitCloseActive(o,o.doneT||nowS());
+ waitStoreTotals(o);
+}
+function waitStartStop(id){
+ const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
+ if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
+ if(o.status!=='way')return false; /* только в активной поездке; вне поездки «Ждать» заблокировано */
+ waitEnsure(o);
+ if(waitActiveSeg(o))return false;
+ o.waits.push({kind:'stop',start:nowS(),end:null});
+ o.statusT=Date.now();
+ waitStoreTotals(o);
+ save();beep();
+ return true;
+}
+function waitResumeStop(id){
+ const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
+ if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
+ if(o.status!=='way')return false;
+ const seg=waitActiveSeg(o);
+ if(!seg||seg.kind!=='stop')return false;
+ seg.end=nowS();
+ o.statusT=Date.now();
+ waitStoreTotals(o,seg.end);
+ save();beep();
+ return true;
+}
+function waitViewOrder(o,isDrv){
+ if(!o)return o;
+ if(isDrv)return o;
+ try{
+  const raw=(S&&S.drvRaw)||{};const uid_=o.drvId?String(o.drvId):'';const ent=uid_?raw[uid_]:null;
+  const c=ent&&ent.orders?ent.orders[String(o.id)]:null;
+  if(c&&Array.isArray(c.waits)&&String(c.status||'')===String(o.status||''))return c;
+ }catch(e){}
+ return o;
+}
+function waitBoxInner(o,nowMs){
+ const arr=waitHistory(o);if(!arr.length)return '';
+ const now=(+nowMs)||nowS();const st=waitStats(o,now);const seg=waitActiveSeg(o);
+ let h='';
+ if(seg){
+  const c=waitCalcSeg(seg,now);
+  if(seg.kind==='pickup'){
+   if(c.ms<c.freeMs)h+='⏳ Ожидание на подаче: бесплатно ещё <b>'+waitFmt(c.freeMs-c.ms)+'</b> (из '+WAIT_FREE_MIN+' мин)';
+   else h+='⏳ Ожидание на подаче: <b>'+waitFmt(c.ms)+'</b> · платно <b>+'+c.fee+' ₽</b>';
+  }else{
+   h+='⏸ Ожидание в пути: <b>'+waitFmt(c.ms)+'</b> · <b>+'+c.fee+' ₽</b> (платно с 1-й минуты)';
+  }
+ }
+ if(!seg||arr.length>1){
+  if(h)h+='<br>';
+  h+='Всего ожиданий: <b>'+waitFmt(st.ms)+'</b> · <b>'+(st.fee>0?'+'+st.fee+' ₽':'бесплатно')+'</b>';
+  if(st.stopMin>0)h+=' <span style="color:#8b93a7">(подача '+st.pickupMin+' мин / в пути '+st.stopMin+' мин)</span>';
+ }
+ return h;
+}
+function waitBoxNew(o,isDrv){
+ const vo=waitViewOrder(o,isDrv);
+ const st=waitStats(vo,nowS());
+ if(!st.segs)return '';
+ const paid=st.active?st.paidMs>0:st.fee>0;
+ return '<div class="waitBox'+(paid?' paid':'')+'" data-oid="'+esc(String(vo.id!=null?vo.id:o.id))+'" data-t2="1">'+waitBoxInner(vo,nowS())+'</div>';
+}
+function waitPriceLine(o){
+ const st=waitStats(o,nowS());
+ if(!st.segs&&!(+o.waitFee>0))return '';
+ const fee=st.segs?st.fee:(+o.waitFee||0);
+ const extra=[];
+ if(st.pickupMin)extra.push('подача '+st.pickupMin+' мин');
+ if(st.stopMin)extra.push('в пути '+st.stopMin+' мин');
+ return '<div class="oline"><span>Ожидание: +'+fee+' ₽</span><span style="color:#8b93a7">'+(st.segs?waitFmt(st.ms):'')+(extra.length?' · '+extra.join(' / '):'')+'</span></div>';
+}
+function tickWait2(){
+ if(typeof document==='undefined'||!S||!Array.isArray(S.orders))return;
+ document.querySelectorAll('.waitBox[data-t2]').forEach(el=>{
+  const oid=el.dataset.oid;const o=S.orders.find(x=>String(x.id)===String(oid));if(!o)return;
+  const vo=waitViewOrder(o,role==='drv');
+  const st=waitStats(vo,nowS());if(!st.segs)return;
+  const paid=st.active?st.paidMs>0:st.fee>0;
+  el.classList.toggle('paid',paid);
+  el.innerHTML=waitBoxInner(vo,nowS());
+ });
+}
+if(!window.__waitTick2){window.__waitTick2=1;setInterval(tickWait2,1000);}
 function pointCandidates(q){
  const n=normQ(q);if(!n)return [];
  const out=[];
@@ -2832,8 +2985,8 @@ $('oTo').addEventListener('input',()=>sugRender('sugTo','oTo',$('oTo').value));
 $('oFrom').addEventListener('input',updatePriceSuggest);
 $('oTo').addEventListener('input',updatePriceSuggest);
 try{
- $('oPrice').addEventListener('input',()=>{if(typeof zoneMarkNewManual==='function')zoneMarkNewManual();});
- $('ePrice').addEventListener('input',()=>{if(typeof zoneMarkEditManual==='function')zoneMarkEditManual();});
+ $('oPrice').addEventListener('input',()=>{if(typeof zoneMarkNewManual==='function')zoneMarkNewManual();if(typeof roadMarkNewManual==='function')roadMarkNewManual();}); /* v156-fix5 (P10): ручная цена — и при дорожном тарифе */
+ $('ePrice').addEventListener('input',()=>{if(typeof zoneMarkEditManual==='function')zoneMarkEditManual();if(typeof roadMarkEditManual==='function')roadMarkEditManual();});
  $('eFrom').addEventListener('input',()=>{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
  $('eTo').addEventListener('input',()=>{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(false);});
  $('o'+'Save').addEventListener('click',()=>{setTimeout(()=>{try{if(typeof zoneResetNewFormIfEmpty==='function')zoneResetNewFormIfEmpty();}catch(e){}},0);});
@@ -2852,9 +3005,14 @@ function orderCard(o,isDrv){
  h+=`<div class="oline"><span>🚗 ${d?esc(d.name)+(d.carNum?' №'+d.carNum:''):'— не назначен —'}</span>${o.status==='done'&&o.doneT?`<span>✅ выполнено в ${fmtT(o.doneT)}</span>`:''}</div>`;
  h+=`<div class="oline"><span style="font-size:17px;font-weight:700">${o.phone?`<a class="link" href="tel:${esc(o.phone)}">${esc(o.phone)}</a>`:'—'}</span></div>`;
  h+=`<div class="oline"><span>💵 ${o.price?esc(o.price)+' ₽':''} · ${o.type}</span></div>`;
- if(isDrv&&o.status==='done'){const rr=drvRateOf(d),c=drvCommission(o,rr);h+=`<div class="oline" style="color:#8b93a7"><span>комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;}
+ if(isDrv&&o.status==='done'){const rr=drvRateOf(d),c=drvCommission(o,rr);h+=waitPriceLine(o);h+=`<div class="oline" style="color:#8b93a7"><span>комиссия: ${c} ₽${o.waitFee?' · ожидание +'+o.waitFee+' ₽':''}</span></div>`;} /* v156-fix5 (P12): ожидание отдельной строкой в цене */
  if(o.accT&&o.status!=='done'&&o.status!=='dec')h+=`<div class="accline">принял в ${fmtT(o.accT)}${o.wayT?' · выехал в '+fmtT(o.wayT):''}</div>`;
- if(!isDrv&&o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`+waitBox(o);
+ if(!isDrv){
+  const _wo=waitViewOrder(o,false);const _ws=waitStats(_wo,nowS());
+  if(o.onSite&&(o.status==='acc'||o.status==='way'))h+=`<div class="eta">📍 Водитель на месте${o.onSiteT?' в '+fmtT(o.onSiteT):''}</div>`;
+  if(o.status==='way'&&_ws.active&&_ws.activeKind==='stop')h+=`<div class="eta">⏸ Водитель ждёт (остановка в пути)</div>`;
+  if((o.status==='acc'||o.status==='way'||o.status==='done')&&(_ws.segs||o.waitFee))h+=waitBoxNew(_wo,false); /* v156-fix5 (P12): статус ожидания и суммарное время у диспетчера */
+ }
  if(_etaV&&o.status==='acc'&&!o.onSite)h+=`<div class="eta">⏱ приедет через ~${_etaV} мин</div>`,h+=`<div class="accline">сейчас: принял — ожидает клиента</div>`; /* v154-fix2 (T7): ETA в карточке у диспетчера и водителя */
  /* v156 (U4): диспетчеру — статус очереди: «предложено: <ФИО>, до <время>» (из поля offer заказа) */
  if(!isDrv&&o.status==='new'&&o.offer&&o.offer.uid){const _ofd=drvById(o.offer.uid);h+=`<div class="eta">📨 ${o.offer.forced?'назначено принудительно':'предложено'}: ${esc(_ofd?_ofd.name:'—')}${o.offer.until?', до '+fmtT(o.offer.until):''}</div>`;}
@@ -2874,10 +3032,18 @@ function orderCard(o,isDrv){
  if(_etaV&&!o.onSite)h+=`<button class="btn" onclick="pickEta(${o.id})">⏱ приеду через ~${_etaV} мин · изменить</button>`;
  else if(!o.onSite)h+=`<button class="btn" onclick="pickEta(${o.id})">Указать время подачи</button>`;
  if(etaPickId===o.id)h+=`<div class="eta-pick">${etaBtns}</div>`;
- h+=(o.onSite?waitBox(o):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+
- `<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'way')">Выехал</button></div>`;
+ h+=(o.onSite?waitBoxNew(o,true):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+
+ `<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'way')">Поехали</button></div>`;
  }
- if(o.status==='way')h+=(o.onSite?waitBox(o)+`<div class="oline"><b>💰 К оплате: ${oTotal(o)} ₽</b></div>`:'')+`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`;
+ if(o.status==='way'){
+  const _wst=waitStats(o,nowS());const _act=waitActiveSeg(o);
+  h+=waitBoxNew(o,true);
+  if(_wst.segs)h+=waitPriceLine(o);
+  h+=`<div class="oline"><b>💰 К оплате: ${(+o.price||0)+_wst.fee} ₽</b></div>`;
+  h+=`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button>`+
+   ((_act&&_act.kind==='stop')?`<button class="btn" onclick="waitResumeStop(${o.id})">▶ Поехали</button>`:`<button class="btn gray" onclick="waitStartStop(${o.id})">⏸ Ждать</button>`)+
+   `<button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`; /* v156-fix5 (P12): «Ждать»/«Поехали» только в активной поездке */
+ }
  }else{
  if(o.status==='new')h+=`<button class="btn sm red" onclick="event.stopPropagation();setStatus(${o.id},'dec')">Отменить</button>`;
  if(o.status==='acc'||o.status==='way')h+=`<div class="btnrow"><button class="btn sm" onclick="event.stopPropagation();trackLink(${o.id})">🔗 Ссылка клиенту</button></div>`;
@@ -2928,7 +3094,7 @@ function render(){
  if(hasDocs){h+='<div class="oline"><span>Документы: <b style="color:#7ee08a">права загружены</b></span></div>';
  if(profile&&profile.chief)h+='<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button><button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button></div>';}
  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:2px"><button class="btn sm" onclick="expandDrv(\''+d.id+'\')">📄 История</button>'
-  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+d.id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+d.id+'\')">Снять с линии</button>')+((!d.manual&&d.uid)?'<button class="btn sm red" onclick="fireUser(\''+d.id+'\')">Отстранить</button>':'')+'<button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+d.id+'\')">Удалить</button>'):'')
+  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+d.id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+d.id+'\')">Снять с линии</button>')+((!d.manual&&d.uid)?'<button class="btn sm red" onclick="fireUser(\''+d.id+'\')">Отстранить</button>':'')+'<button class="btn sm" onclick="maxBindModal(\''+d.id+'\')">🔗 MAX</button><button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+d.id+'\')">Удалить</button>'):'') /* v156-fix5 (P9): «🔗 MAX» в строке водителя (chief-only) */
   +'</div>';
  if(expandedDrv===String(d.id))h+=drvHist(d);
  h+='</div>';
@@ -5102,8 +5268,8 @@ function zoneAutoPriceEdit(reset){
   return res;
  }catch(e){return {ok:false,reason:'error'};}
 }
-function zoneMarkNewManual(){zoneNewManual=true;}
-function zoneMarkEditManual(){zoneEditManual=true;zoneHintEdit('');}
+function zoneMarkNewManual(){zoneNewManual=true;if(typeof roadMarkNewManual==='function')roadMarkNewManual();} /* v156-fix5 (P10): делегат и для дорожного тарифа */
+function zoneMarkEditManual(){zoneEditManual=true;zoneHintEdit('');if(typeof roadMarkEditManual==='function')roadMarkEditManual();}
 function zoneResetNewForm(){zoneNewManual=false;zoneNewAutoVal='';}
 function zoneResetNewFormIfEmpty(){
  try{

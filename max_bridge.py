@@ -1030,7 +1030,9 @@ def log_dispatch_status(force=False):
         return None
     s = raw if isinstance(raw, dict) else {}
     cfg = queue_settings(s)
-    extra = (f"таймаут {cfg['timeout']} с · обратка {'вкл' if cfg['backhaulOn'] else 'выкл'}"
+    cnt = _q_shift_counts()
+    sh = (f"на линии {cnt[0]} из {cnt[1]}" if cnt is not None else "на линии ? из ?")
+    extra = (f"{sh} · таймаут {cfg['timeout']} с · обратка {'вкл' if cfg['backhaulOn'] else 'выкл'}"
              f" · точек {len(cfg['backhaulPoints'])} · групп {len(cfg['backhaulGroups'])}")
     if isinstance(raw, dict) and "dispatchMode" in raw:
         mr = str(raw.get("dispatchMode") or "").strip().lower()
@@ -1094,9 +1096,35 @@ def _q_drivers_list(drivers_raw):
     return []
 
 
-def _q_members(taxi_users, drivers_raw):
+def _q_drv_has_me(drv_raw):
+    """v156-fix5: есть ли в taxi_rozh/drv записи me (профили водителей). Если нет — узел не прочитан/старый формат
+    (в тестах-моках fb_get может вернуть что угодно) -> onShift неизвестен, работаем как раньше (fail-open/фолбэк)."""
+    if not isinstance(drv_raw, dict):
+        return False
+    for k, v in drv_raw.items():
+        if str(k).startswith("_"):
+            continue
+        if isinstance(v, dict) and isinstance(v.get("me"), dict):
+            return True
+    return False
+
+
+def _q_onshift(drv_raw, uid):
+    """v156-fix5 (P1): водитель на линии — taxi_rozh/drv/<uid>/me/onShift === true (истинное булево True)."""
+    if not isinstance(drv_raw, dict) or uid in (None, ""):
+        return False
+    ent = drv_raw.get(str(uid))
+    if not isinstance(ent, dict):
+        return False
+    me = ent.get("me")
+    return isinstance(me, dict) and me.get("onShift") is True
+
+
+def _q_members(taxi_users, drivers_raw, drv_raw=None, only_shift=True):
     """v156: состав очереди — водители со статусом taxi_users 'ok' (не paused/fired), в порядке списка водителей
-    taxi_rozh/drivers. Ручные водители (без uid) в очереди не участвуют (у них нет приложения)."""
+    taxi_rozh/drivers; ручные (без uid) не участвуют. v156-fix5 (P1): только те, кто НА ЛИНИИ —
+    taxi_rozh/drv/<uid>/me/onShift === true (drv_raw — прочитанный taxi_rozh/drv; если drv_raw не передан,
+    фолбэк по полю onShift из taxi_rozh/drivers — для юнитов/совместимости)."""
     if not isinstance(taxi_users, dict) or drivers_raw is None:
         return []
     out = []
@@ -1113,9 +1141,79 @@ def _q_members(taxi_users, drivers_raw):
         prof = taxi_users.get(str(uidv)) or taxi_users.get(did)
         if _drv_status_of(prof) != "ok":
             continue
+        if only_shift:
+            if drv_raw is None:
+                # фолбэк без drv/<uid>/me/onShift (юниты/legacy): явный onShift=false исключает, отсутствие поля — не исключает
+                if d.get("onShift") is False or d.get("onShift") == 0:
+                    continue
+            elif not _q_onshift(drv_raw, uidv):
+                continue
         if did not in out:
             out.append(did)
     return out
+
+
+def _q_ok_user_count(taxi_users):
+    """v156-fix5 (P4/P5): сколько ok-водителей в taxi_users (для лога «всего ok: N» в all-режиме)."""
+    if not isinstance(taxi_users, dict):
+        return 0
+    n = 0
+    for k, u in taxi_users.items():
+        if not isinstance(u, dict):
+            continue
+        if str(u.get("role") or "") not in ("", "drv"):
+            continue
+        if _drv_status_of(u) == "ok":
+            n += 1
+    return n
+
+
+def _q_onshift_ok_count(taxi_users, drv_raw):
+    """v156-fix5 (P7): сколько ok-водителей на линии (drv/<uid>/me/onShift === true)."""
+    if not isinstance(taxi_users, dict) or not isinstance(drv_raw, dict):
+        return 0
+    n = 0
+    for k, u in taxi_users.items():
+        if not isinstance(u, dict):
+            continue
+        if str(u.get("role") or "") not in ("", "drv"):
+            continue
+        if _drv_status_of(u) == "ok" and _q_onshift(drv_raw, k):
+            n += 1
+    return n
+
+
+def _q_chat_onshift(chats, chat_key, drv_raw):
+    """v156-fix5 (P7): можно ли слать предложение в MAX-чат по onShift. drv_raw не прочитан (None) — fail-open
+    (как раньше); чат без привязки uid — fail-open; привязанный — только если drv/<uid>/me/onShift === true."""
+    if not _q_drv_has_me(drv_raw):
+        return True
+    rec = chats.get(chat_key) if isinstance(chats, dict) else None
+    target = str(rec.get("uid") or "").strip() if isinstance(rec, dict) else ""
+    if not target:
+        return True
+    return _q_onshift(drv_raw, target)
+
+
+def _q_filter_push_tokens(tokens, drv_raw):
+    """v156-fix5 (P7): push-токены только водителям на линии (если drv прочитан; None — fail-open как раньше)."""
+    if not _q_drv_has_me(drv_raw):
+        return list(tokens or [])
+    return [t for t in (tokens or []) if _q_onshift(drv_raw, t[0])]
+
+
+def _q_shift_counts():
+    """v156-fix5 (P5): (на линии M, всего ok N) для строки лога «Раздача: …»; None при ошибке чтения."""
+    try:
+        tu = fb_get("taxi_users")
+        dr = fb_get("taxi_rozh/drivers")
+        drv = fb_get("taxi_rozh/drv")
+    except FbError:
+        return None
+    drv = drv if _q_drv_has_me(drv) else None
+    ok = _q_members(tu, dr, drv, only_shift=False)
+    on = _q_members(tu, dr, drv, only_shift=True)
+    return (len(on), len(ok))
 
 
 def _q_next_by_circle(q, members, rejected=None):
@@ -1272,17 +1370,20 @@ def _q_find_backhaul(new_o, orders, keys, members, bh_pts, geo_pair, bh_groups=N
     return ""
 
 
-def _q_broadcast_free(k, o, exclude_uid, push_tokens, tu, drv_by_uid, drv_by_max, drv_paused):
-    """v156 (all): разослать освободившийся заказ всем активным, кроме отказавшегося водителя. -> delivered"""
-    chats = {u: c for u, c in ST.get("chats", {}).items() if not (isinstance(c, dict) and c.get("muted"))}
+def _q_broadcast_free(k, o, exclude_uid, push_tokens, tu, drv_by_uid, drv_by_max, drv_paused, drv_all=None):
+    """v156 (all) + v156-fix5 (P7): разослать освободившийся заказ всем активным НА ЛИНИИ, кроме отказавшегося. -> delivered"""
+    chats_all = ST.get("chats") or {}
+    chats = {u: c for u, c in chats_all.items() if not (isinstance(c, dict) and c.get("muted"))}
     kept = {}
     for u_, c_ in chats.items():
         if str(u_) == str(exclude_uid) or str((c_ or {}).get("uid") or "") == str(exclude_uid):
             continue
         if drv_chat_skipped(u_, drv_by_uid, drv_by_max):
             continue
-        sk, _why = max_link_skip(ST.get("chats") or {}, u_, tu, drv_paused)
+        sk, _why = max_link_skip(chats_all, u_, tu, drv_paused)
         if sk:
+            continue
+        if not _q_chat_onshift(chats_all, u_, drv_all):
             continue
         kept[u_] = c_
     sent = 0
@@ -1301,11 +1402,15 @@ def _q_broadcast_free(k, o, exclude_uid, push_tokens, tu, drv_by_uid, drv_by_max
         time.sleep(SEND_PAUSE)
     push_sent = 0
     toks = [x for x in (push_tokens or []) if str(x[0]) != str(exclude_uid)]
+    toks = _q_filter_push_tokens(toks, drv_all)
     if toks:
         try:
             push_sent = send_order_pushes(k, o, toks)[0]
         except Exception as e:
             log(f"push {k}: ошибка: {e!r}")
+    if sent + push_sent == 0 and _q_drv_has_me(drv_all) and _q_onshift_ok_count(tu, drv_all) == 0:
+        log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {_q_ok_user_count(tu)})")
+        return 0
     log(f"Заказ {k}: после отказа {exclude_uid} разослан заново: MAX {sent}/{len(kept)}, push {push_sent}")
     return sent + push_sent
 
@@ -1376,7 +1481,16 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         return
     if drivers_raw is None:
         drivers_raw = {}
-    members = _q_members(tu, drivers_raw)
+    # v156-fix5 (P1/P6): одно чтение taxi_rozh/drv на цикл; на линии = drv/<uid>/me/onShift === true
+    try:
+        _drv_raw = fb_get("taxi_rozh/drv")
+    except FbError as e:
+        log(f"очередь: drv не прочитан — цикл пропущен: {e}")
+        return
+    _drv_src = _drv_raw if _q_drv_has_me(_drv_raw) else None
+    members_ok = _q_members(tu, drivers_raw, _drv_src, only_shift=False)
+    members = _q_members(tu, drivers_raw, _drv_src)
+    n_ok = len(members_ok)
     drv_by_uid, drv_by_max = drv_status_skip(tu)
     drv_paused = _drv_paused_map(drivers_raw)
     push_tokens = collect_push_tokens(tu) if fcm_enabled() else []
@@ -1556,7 +1670,10 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         fb_patch(f"taxi_rozh/orders/{order_key}", {"drvId": None, "offer": None})
         asg[str(order_key)] = ""
         state_changed = True
-        log(f"Заказ {order_key}: назначить некого (очередь пуста) — предложение снято, заказ снова свободен")
+        if not members:
+            log(f"Раздача: на линии никого — заказ {order_key} ждёт (всего ok: {n_ok})")
+        else:
+            log(f"Заказ {order_key}: назначить некого (очередь пуста/все отказавшиеся не на линии) — предложение снято, заказ снова свободен")
         return False
 
     # --- 5) активные предложения: принятие / ручное вмешательство / отказ / таймаут ---
@@ -1799,7 +1916,7 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
                 _new_offer(k, o, nd, "queue", [], {}, False, True)
                 offered = True
         if not offered:
-            log(f"Заказ {k}: очередь пуста — заказ остаётся нераспределённым (повтор каждый цикл)")
+            log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {n_ok})")
         seen.add(k)
         if not wm_blocked:
             wm = max(wm, created)
@@ -1822,7 +1939,8 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
                         ST["wm"] = wm
                     state_changed = True
         else:
-            log(f"Очередь пуста (нет активных водителей со статусом ok) — неразданных заказов: {len(und)}")
+            for _c2, _k2, _o2 in und:
+                log(f"Раздача: на линии никого — заказ {_k2} ждёт (всего ok: {n_ok})")
 
     # --- 9) финализация: asg только по открытым заказам; сохраняем состояние ---
     fin = {}
@@ -1957,6 +2075,16 @@ def _poll_orders_locked():
             _rej_orders.append((k, _o_drv(o)))
     _rej_handled = set()
     _need = bool(new_keys) or bool(asg_events) or bool(_rej_orders)
+    # v156-fix5 (P7): одно чтение taxi_rozh/drv на цикл — onShift для all-режима (drv_all_ok=False -> fail-open, как раньше)
+    drv_all = None
+    drv_all_ok = False
+    if _need:
+        try:
+            drv_all = fb_get("taxi_rozh/drv")
+            drv_all_ok = _q_drv_has_me(drv_all)
+        except FbError as e:
+            log(f"рассылка: drv не прочитан (onShift не проверен): {e}")
+            drv_all = None
     push_tokens = []
     tu_cache = [None, False]   # [taxi_users, загружено ли] — один fb_get("taxi_users") на цикл (D5 + push-токены + T5)
     if _need and fcm_enabled():
@@ -1975,7 +2103,7 @@ def _poll_orders_locked():
         _chats_now = ST.get("chats") or {}
         _active_chats = {u: c for u, c in _chats_now.items() if not (isinstance(c, dict) and c.get("muted"))}
         _linked = [str(c.get("uid")) for c in _active_chats.values() if isinstance(c, dict) and c.get("uid")]
-        if not tu_cache[1] and (_active_chats or _linked):
+        if not tu_cache[1] and (_active_chats or _linked or drv_all_ok):
             try:
                 tu_cache = [fb_get("taxi_users"), True]
             except FbError as e:
@@ -2004,7 +2132,7 @@ def _poll_orders_locked():
     delivered = 0
     # ---- v156 (all): отказ водителя от ручного назначения -> снять назначение и разослать всем активным, кроме него ----
     if _rej_orders:
-        _drv_all = _q_get("taxi_rozh/drv")
+        _drv_all = drv_all if isinstance(drv_all, dict) else _q_get("taxi_rozh/drv")
         if isinstance(_drv_all, dict):
             for k, d_ in _rej_orders:
                 ent = _drv_all.get(d_)
@@ -2039,7 +2167,7 @@ def _poll_orders_locked():
                 _rej_handled.add(k)
                 log(f"Заказ {k}: водитель {d_} отклонил назначение (режим «всем сразу») — заказ снова свободен")
                 try:
-                    delivered += _q_broadcast_free(k, o2, d_, push_tokens, _tu, drv_by_uid, drv_by_max, drv_paused)
+                    delivered += _q_broadcast_free(k, o2, d_, push_tokens, _tu, drv_by_uid, drv_by_max, drv_paused, drv_all=drv_all)
                 except Exception as e:
                     log(f"Заказ {k}: ошибка повторной рассылки после отказа: {e!r}")
     wm_blocked = False  # после первого провала в цикле wm не двигаем: недоставленный заказ не должен «сгореть»
@@ -2081,28 +2209,38 @@ def _poll_orders_locked():
                 wm_blocked = True
             continue
         text = fmt_order(k, o)
-        chats = {u: c for u, c in ST.get("chats", {}).items()
+        _chats_all_src = ST.get("chats") or {}
+        chats = {u: c for u, c in _chats_all_src.items()
                  if not (isinstance(c, dict) and c.get("muted"))}
-        if chats:
+        # v156-fix5 (P7): «всем сразу» — предложение только ok-водителям на линии (onShift=true)
+        _noshift = bool(drv_all_ok and _q_onshift_ok_count(_tu, drv_all) == 0)
+        if _noshift:
+            chats = {}
+        elif chats:
             _n_all = len(chats)
             _kept = {}
             _n_link = 0
+            _n_shift = 0
             for _u, _c in chats.items():
                 if drv_chat_skipped(_u, drv_by_uid, drv_by_max):
                     continue
-                _sk, _why = max_link_skip(ST.get("chats") or {}, _u, _tu, drv_paused)   # v154-fix1 (T1)
+                _sk, _why = max_link_skip(_chats_all_src, _u, _tu, drv_paused)   # v154-fix1 (T1)
                 if _sk:
                     _n_link += 1
                     continue
+                if not _q_chat_onshift(_chats_all_src, _u, drv_all):
+                    _n_shift += 1
+                    continue
                 _kept[_u] = _c
             if len(_kept) < _n_all:
-                log(f"Заказ {k}: снятые с линии/отстранённые пропущены: {_n_all - len(_kept)}" + (f" (по привязке MAX: {_n_link})" if _n_link else ""))
+                log(f"Заказ {k}: снятые с линии/отстранённые пропущены: {_n_all - len(_kept)}" + (f" (по привязке MAX: {_n_link})" if _n_link else "") + (f" (не на смене: {_n_shift})" if _n_shift else ""))
             chats = _kept
+        _ptok = _q_filter_push_tokens(push_tokens, drv_all)
         if not chats:
             push_sent = 0
-            if push_tokens:
+            if _ptok:
                 try:
-                    push_sent = send_order_pushes(k, o, push_tokens)[0]
+                    push_sent = send_order_pushes(k, o, _ptok)[0]
                 except Exception as e:
                     log(f"push {k}: ошибка: {e!r}")
             if push_sent > 0:
@@ -2113,9 +2251,13 @@ def _poll_orders_locked():
                     ST["wm"] = max(wm, created)
                     wm = ST["wm"]
                 save_state(ST)
-            elif push_tokens and any(t[3] not in (ST.get("fcmDead") or {}) for t in push_tokens):
+            elif _ptok and any(t[3] not in (ST.get("fcmDead") or {}) for t in _ptok):
                 # живые push-токены есть, но отправка не удалась (временная ошибка) — повторим на след. цикле
                 log(f"Заказ {k}: push не доставлен (временная ошибка) — повтор на следующем цикле")
+                wm_blocked = True
+            elif _noshift:
+                if not wm_blocked:
+                    log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {_q_ok_user_count(_tu)})")
                 wm_blocked = True
             else:
                 log("Новый заказ, но подписчиков пока нет — пропускаю")
@@ -2141,9 +2283,9 @@ def _poll_orders_locked():
         delivered += sent
         log(f"Заказ {k}: разослан {sent}/{len(chats)} водителям")
         push_sent = 0
-        if push_tokens:
+        if _ptok:
             try:
-                push_sent = send_order_pushes(k, o, push_tokens)[0]
+                push_sent = send_order_pushes(k, o, _ptok)[0]
             except Exception as e:
                 log(f"push {k}: ошибка: {e!r}")
         delivered += push_sent
@@ -2289,6 +2431,17 @@ def handle_update(upd):
                 _subscribe(uid, "message_created")
             elif uid and text.startswith("/start "):
                 _subscribe(uid, "message_created", raw_text[7:].strip())   # v154-fix1 (T1): /start <payload> (регистр сохранён)
+            elif uid and text in ("стоп", "/стоп", "/stop", "stop"):
+                # v156-fix5 (P8): отписка текстом «стоп» (/стоп, /stop, stop, регистр любой) — только в своём чате
+                _cid = msg.get("chat_id")
+                if _cid in (None, "") and isinstance(msg.get("chat"), dict):
+                    _cid = msg["chat"].get("chat_id")
+                if _cid not in (None, "") and str(_cid) != str(uid):
+                    log(f"стоп-команда из чужого чата ({_cid} от {uid}) — игнорирую")
+                else:
+                    _unsubscribe(uid, "стоп-команда")
+                    max_send(uid, "Вы отписаны от уведомлений Такси Рождествено")
+                    log(f"Подписчик {uid} отписался командой «стоп»")
         elif ut == "bot_started":
             _subscribe(_uid_from_upd(upd), "bot_started", upd.get("payload"))
         elif ut in ("bot_stopped", "dialog_removed", "bot_removed"):
