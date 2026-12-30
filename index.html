@@ -70,6 +70,14 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 #notifBar b{color:#fff}
 .leaflet-tooltip.zoneTip{background:rgba(18,24,43,.88);border:1px solid #b06cff;color:#fff;box-shadow:none;font-weight:700;padding:2px 6px}
 .leaflet-tooltip.zoneTip:before{display:none}
+/* v156-fix7: глазик пароля — справа внутри поля, тап-зона 44px, поле не сдвигается (padding-right) и текст не перекрывается */
+.pwd-wrap{position:relative}
+.pwd-wrap input{padding-right:56px}
+.pwd-eye{position:absolute;right:4px;top:50%;transform:translateY(-50%);width:44px;height:44px;min-width:44px;min-height:44px;padding:0;margin:0;border:0;border-radius:10px;background:transparent;color:#cfd4e0;font-size:19px;line-height:1;display:flex;align-items:center;justify-content:center;cursor:pointer;-webkit-tap-highlight-color:transparent}
+.pwd-eye:hover,.pwd-eye:focus{background:#232838;color:#fff}
+.pwd-eye:focus{outline:2px solid #ffd54a;outline-offset:-2px}
+.pwd-eye.on{color:#ffd54a}
+.pwd-eye:active{transform:translateY(-50%) scale(.95);filter:brightness(.85)}
 </style>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
@@ -91,7 +99,10 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  </div>
  <div id="loginForm">
  <input type="email" id="inEmail" placeholder="Почта" autocapitalize="off">
+ <div class="pwd-wrap">
  <input type="password" id="inPass" placeholder="Пароль">
+ <button type="button" class="pwd-eye" id="inPassEye" data-pwd="inPass" aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button>
+ </div>
  <label class="chk"><input type="checkbox" id="remember" checked=""> Запомнить меня</label>
  <button class="btn" id="btnIn">Войти</button>
  <button class="btn gray" id="btnReset">Забыли пароль?</button>
@@ -117,8 +128,14 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <label class="chk"><input type="checkbox" id="rConsent"> Даю согласие на обработку моих персональных данных (ФИО, телефон, дата рождения, фото водительского удостоверения) для проверки личности и допуска к перевозкам. Данные видит только руководитель службы и хранит их защищённо.</label>
  </div>
  <input type="email" id="rEmail" placeholder="Почта" autocapitalize="off">
+ <div class="pwd-wrap">
  <input type="password" id="rPass" placeholder="Пароль (минимум 6 символов)">
+ <button type="button" class="pwd-eye" id="rPassEye" data-pwd="rPass" aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button>
+ </div>
+ <div class="pwd-wrap">
  <input type="password" id="rPass2" placeholder="Повторите пароль">
+ <button type="button" class="pwd-eye" id="rPass2Eye" data-pwd="rPass2" aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button>
+ </div>
  <button class="btn" id="btnReg">Зарегистрироваться</button>
  <p style="color:#8b93a7;font-size:13px;margin-top:10px">После регистрации на почту придёт письмо с подтверждением, а заявка уйдёт диспетчеру на одобрение.</p>
  </div>
@@ -325,7 +342,42 @@ function restGet(path){return fetch(FB_DEFAULT.databaseURL+'/'+path+'.json').the
 
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
 function fmtT(ts){const d=new Date(ts);return d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');}
-function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));}
+function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));if(name==='authScr'){try{if(typeof pwdEyeReset==='function')pwdEyeReset();}catch(e){}}}
+/* ---- v156-fix7: глазик пароля (показать/скрыть) во всех полях type=password; состояние НЕ сохраняется ---- */
+let pwdEyeSeq=0;
+function pwdEyeSet(btn,show){
+ const inp=btn&&$(btn.dataset.pwd);if(!inp)return;
+ inp.type=show?'text':'password';
+ btn.textContent=show?'🙈':'👁';
+ const lbl=show?'Скрыть пароль':'Показать пароль';
+ btn.setAttribute('aria-label',lbl);btn.setAttribute('title',lbl);btn.setAttribute('aria-pressed',show?'true':'false');
+ btn.classList.toggle('on',!!show);
+}
+function pwdEyeBind(btn){
+ if(!btn||btn.__pwdEyeBound)return;btn.__pwdEyeBound=true;
+ btn.addEventListener('click',e=>{if(e){e.preventDefault();e.stopPropagation();}const inp=$(btn.dataset.pwd);pwdEyeSet(btn,!!(inp&&inp.type==='password'));});
+ btn.addEventListener('keydown',e=>{if(e&&(e.key==='Enter'||e.key===' '||e.key==='Spacebar')){e.preventDefault();e.stopPropagation();const inp=$(btn.dataset.pwd);pwdEyeSet(btn,!!(inp&&inp.type==='password'));}});
+}
+function pwdEyeInitAll(){
+ try{
+  document.querySelectorAll('input[type="password"]').forEach(inp=>{
+   if(!inp||inp.__pwdEyeWrapped)return;
+   let wrap=(inp.closest?inp.closest('.pwd-wrap'):null);
+   if(wrap){inp.__pwdEyeWrapped=true;return;}
+   wrap=document.createElement('div');wrap.className='pwd-wrap';
+   if(inp.parentNode)inp.parentNode.insertBefore(wrap,inp);
+   wrap.appendChild(inp);
+   const btn=document.createElement('button');btn.type='button';btn.className='pwd-eye';
+   if(!inp.id)inp.id='pwd_'+String(++pwdEyeSeq);
+   btn.dataset.pwd=inp.id;btn.setAttribute('aria-label','Показать пароль');btn.setAttribute('aria-pressed','false');btn.setAttribute('title','Показать пароль');btn.textContent='👁';
+   wrap.appendChild(btn);
+   inp.__pwdEyeWrapped=true;
+  });
+  document.querySelectorAll('.pwd-eye[data-pwd]').forEach(btn=>{pwdEyeBind(btn);pwdEyeSet(btn,!!($(btn.dataset.pwd)&&$(btn.dataset.pwd).type==='text'));});
+ }catch(e){}
+}
+function pwdEyeReset(){try{document.querySelectorAll('.pwd-eye[data-pwd]').forEach(btn=>pwdEyeSet(btn,false));}catch(e){}}
+try{pwdEyeInitAll();}catch(e){}
 function norm(){if(!S)return;if(!Array.isArray(S.drivers))S.drivers=[];if(!Array.isArray(S.orders))S.orders=[];}
 function drvMapOf(orders,drivers){
  const m={};

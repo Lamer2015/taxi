@@ -1,12 +1,12 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) — 30.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) — 30.12.2026
 ====================================================
 
 СОСТАВ ЗАЛИВКИ (4 файла одной партией; в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
   index.html, max_bridge.py, ver.json и этот RELEASE_NOTES.txt
 
   файл           размер   sha256                                                             прим.
-  index.html     368962   869198205968566b885a75778f21f62c3952623d57ee68fe7fb1f7d48bb607a1   APP_V=156; LF, без BOM, без финального \n; 6048 строк (6047 \n); v156 + fix1..fix6
-  max_bridge.py  129015   d680b262b8c44ef4005fbb1a0230f82c005b6f5af1e371493858761b40d62f20   LF, без BOM, финальный \n; 2743 строки; v156 + fix1..fix5 (в fix6 НЕ менялся — геокод только на устройстве)
+  index.html     372718   0e3b6e90dc76f2a6c1bb5bdbc7b1b013dee8917b3efe71dfb65e7999c200fc33   APP_V=156; LF, без BOM, без финального \n; 6100 строк (6099 \n); v156 + fix1..fix7
+  max_bridge.py  129015   d680b262b8c44ef4005fbb1a0230f82c005b6f5af1e371493858761b40d62f20   LF, без BOM, финальный \n; 2743 строки; v156 + fix1..fix5 (в fix6 и fix7 НЕ менялся)
   ver.json           10   9e6cc8bcd826a77ca003f0180d591c4c958e23c75d83df388f3b23744310b5ba   {"v":156}\n
 
   НЕ менялись (на проде уже v155; заливать НЕ нужно):
@@ -16,6 +16,40 @@
   Защищённые блоки v153-fix1 (money, mergeDrv..errTxt, trackTgtOf..onTrackLive, ROUTES_RAW, ordersValToArr..ordersMapJson,
   loadDrv..dispSyncNow, parseOrderPrice..priceHintSet) — 7/7 совпадают с v155 байт-в-байт.
   VAPID, FCM-логика push, подписка MAX (webhook), секреты/env Render — не трогались; новых env нет.
+
+ДОПОЛНЕНИЕ v156-fix7 (30.12.2026) — ГЛАЗИК ПАРОЛЯ (показать/скрыть) во всех полях пароля (просьба Павла 23:27):
+  Изменён ТОЛЬКО index.html (max_bridge.py не менялся; ver.json без изменений).
+  P1. Глазик во всех полях type=password — форма входа (#inPass), форма заявки на регистрацию (#rPass, #rPass2); других полей
+      пароля в приложении нет (смены пароля в настройках нет). Каждое поле обёрнуто в .pwd-wrap, справа ВНУТРИ поля — кнопка
+      <button type="button" class="pwd-eye" id="inPassEye|rPassEye|rPass2Eye" data-pwd="inPass|rPass|rPass2"
+      aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button>. По умолчанию пароль скрыт (type=password).
+      Клик — type="text" (виден), иконка 🙈, aria-label «Скрыть пароль», aria-pressed=true; повторный клик — обратно type="password",
+      👁, «Показать пароль», aria-pressed=false. Кнопка type="button" (ничего не сабмитит); событие click не всплывает (stopPropagation).
+      pwdEyeInitAll() также автоматически оборачивает и добавляет глазик любому новому input[type=password], появившемуся в DOM
+      (на случай будущих полей). pwdEyeSet/pwdEyeBind/pwdEyeInitAll/pwdEyeReset.
+  P2. Стили: .pwd-wrap{position:relative}; .pwd-wrap input{padding-right:56px} — текст не перекрывается глазиком, ширина поля не
+      сдвигается; .pwd-eye — position:absolute; right:4px; top:50%; translateY(-50%); width:44px; height:44px; min-width/height:44px
+      (тап-зона 44px >= 40px); фон прозрачный, цвет #cfd4e0, hover/focus фон #232838/цвет #fff, фокус-обводка 2px #ffd54a,
+      .pwd-eye.on — #ffd54a; -webkit-tap-highlight-color:transparent (тач на телефоне). Кнопка — обычный button (Tab-фокус,
+      tabIndex=0); Enter/Space на кнопке переключают (keydown preventDefault/stopPropagation — не сабмитят, без двойного клика),
+      клик/тап — тоже. Enter в самом поле входа по-прежнему вызывает btnIn.click() (старая логика входа не тронута).
+  P3. Границы: логика проверки паролей (login/register), запись в Firebase, правила — НЕ тронуты; атрибуты/placeholder полей
+      сохранены (pattern/inputmode, если были, не менялись); состояние глазика НЕ сохраняется (localStorage не пишется); при
+      перезагрузке (свежий DOM: type="password" в разметке) и при новом рендере/показе auth-экрана (screen('authScr') вызывает
+      pwdEyeReset()) все пароли снова скрыты, глазики в исходном состоянии. APP_V=156, ver.json {"v":156}, sw.js/config.json/
+      fb_rules/track.html/manifest.json/roads.json/ROUTES_RAW — не тронуты; fix5 (onShift, «стоп», «🔗 MAX», ожидания) и fix6
+      (зоны-прайс, Nominatim-геокод) не затронуты; защищённые блоки v153-fix1 — 7/7 equal v155.
+  Тесты v156-fix7: новый test_v156_fix7.js (44 OK): статика (3 input type=password + 3 .pwd-wrap + 3 кнопки type=button .pwd-eye
+      с aria-label «Показать пароль», иконки 👁/🙈, CSS: width/height/min 44px >= 40, position:absolute right:4px, padding-right:56px,
+      фокус #ffd54a; <form> не добавлено; pwdEyeInitAll/Reset; маркеры fix6/fix5); jsdom: (а) клик по каждому глазику переключает
+      password<->text (inPass, rPass, rPass2) и value сохраняется; (д) aria-label «Показать пароль»<->«Скрыть пароль», иконка 👁<->🙈,
+      aria-pressed; (б) Enter/Space на глазике переключают, preventDefault, btnIn/btnReg.click НЕ вызывается (не сабмитит);
+      Enter в поле входа по-прежнему вызывает btnIn.click(); Tab-фокус (tabIndex=0, не disabled); (в) localStorage не меняется,
+      screen('authScr') сбрасывает все пароли в password, свежий JSDOM (перезагрузка) — все скрыты и не зависят от старого окна;
+      новое динамическое поле type=password оборачивается pwdEyeInitAll и переключается; fix6 (гео-точка «лермонт» -> зона 11 ->
+      250 ₽; без зоны пусто) и fix5 (waitStartStop/waitResumeStop/waitOnWay/waitOnDone) на месте.
+      Остальные 22 файла — без изменений, 0 FAIL. Полный прогон: 23 файла, 1140 OK / 0 FAIL (python 417, node 723); py_compile 8/8;
+      node --check inline ×3 + sw.js OK.
 
 ДОПОЛНЕНИЕ v156-fix6 (30.12.2026) — ЕДИНАЯ СИСТЕМА ЦЕН: автопрайс ТОЛЬКО из зон-полигонов Павла (решение Павла 21:40, финальное):
   Изменён ТОЛЬКО index.html (max_bridge.py не менялся; ver.json без изменений). Гео-точки и справочник ROUTES НЕ удалены и НЕ
@@ -430,11 +464,11 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1096 OK / 0 FAIL; с учётом v156-fix1..v156-fix6):
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1140 OK / 0 FAIL; с учётом v156-fix1..v156-fix7):
   Python (417): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 169 (НОВЫЙ; +25 групп T16, +10 fix2 T17/T18, +9 fix3 «торновое»/T19 таймаут из RTDB, +34 fix5 onShift/стоп/лог).
-  Node (679): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
+  Node (723): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
     test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 86, test_v154_fix1 38,
-    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (НОВЫЙ fix6: только зоны + Nominatim-геокод).
+    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод), test_v156_fix7 44 (НОВЫЙ fix7: глазик пароля).
   bridge_test7.py (169 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB» + T20-T27 fix5 «только на линии»/«стоп»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
     push всем, offer/queueState не пишутся); queue: предложение первому в списке (MAX+push только ему, текст «заказ предложен
     тебе», 60 сек), drvId+offer, копия в drv/u1/orders, queueState (lastDriver/lastIdx/proposals/expireAt), дедуп на повторе;
@@ -486,7 +520,7 @@
     dispatchMode 4, queueTimeoutSec 2, rejectOrder 2, offerRejectedByMe 2, isMyDrvOrder 5; v156-fix3: backhaulEnabled 0,
     backhaulPoints 0, saveQueueTimeout 0, setBackhaulEnabled 0, saveBackhaulPoints 0, saveBackhaulGroups 0, qParseGroupsText 0,
     qTimeoutInput 0, qBackhaulOn 0, qGroupsPts 0; settingsWrite 2, qSettingsMsg 7, dispTabsSync 2, qSettings 4, qModeAll 2, qModeQueue 2.
-  diff index v155 -> v156(+fix1..fix6): hunks=64 +527 -135; diff max_bridge.py v155 -> v156(+fix1..fix5): hunks=29 +1328 -14 (1429 -> 2743 строки; в fix6 не менялся).
+  diff index v155 -> v156(+fix1..fix7): hunks=70 +580 -136; diff max_bridge.py v155 -> v156(+fix1..fix5): hunks=29 +1328 -14 (1429 -> 2743 строки; в fix6 и fix7 не менялся).
   Счётчики v156-fix1 (index): backhaulGroups 6, qGroupsPts 3, qGroupsSave 2, saveBackhaulGroups 2, qParseGroupsText 2, qNormBhGroup 3, Q_DEFAULT_BACKHAUL_GROUPS 3.
   Счётчики v156-fix1 (max_bridge.py): backhaulGroups 8, _q_bh_groups 2, _q_in_bh 3, _q_pt_in_group 3, _q_same_bh_group 2, Q_DEFAULT_BACKHAUL_GROUPS 4.
   Счётчики v156-fix2 (index): settingsWrite 6, qSettingsMsg 7, modeBar 3, «🎯 Режим» 5, «НЕ сохранено» 3, «Сохранение…» 1.
@@ -514,6 +548,10 @@
     ZONE_NO_HINT 3, GEO_CACHE_KEY 3, GEO_DEBOUNCE_MS 4, GEO_RATE_MS 5, GEO_TIMEOUT_MS 3, orders/_alerts/geo 2, ROUTES 8
     (подсказки/маршруты/обратка — не в автопрайсе); «Стандарт села» 0, «Справочник:» 0; Nominatim-запросов в тестах: 18 (мок,
     test_v156_fix6.js; в test_v156_fix5.js — 0).
+  Счётчики v156-fix7: index — pwdEyeSet 5, pwdEyeBind 2, pwdEyeInitAll 2, pwdEyeReset 3, pwd-eye 12 (.pwd-eye CSS + 3 кнопки +
+    селекторы), pwd-wrap 7, inPassEye 1, rPassEye 1, rPass2Eye 1; input type="password" в HTML — 3 (+1 в JS-селекторе),
+    class="pwd-eye" 3, class="pwd-wrap" 3, aria-label="Показать пароль" 3, «Показать пароль» 9, «Скрыть пароль» 1, 👁 5, 🙈 2,
+    width:44px 2, height:44px 2, padding-right:56px 1; Nominatim-запросов в тестах fix7 — 0 (не вызывался).
 
 ЧТО НЕ СДЕЛАНО / ОГРАНИЧЕНИЯ / ЧТО ИЗМЕНИЛОСЬ В ПОВЕДЕНИИ
   • Авто-назначение в приложении диспетчера (v154-fix2 T2) убрано: заказ без водителя всегда создаётся с drvId=null, раздачей
@@ -561,6 +599,9 @@
   никого — заказ <k> ждёт (всего ok: N)»); «всем сразу» — то же по onShift; в MAX водитель может написать «стоп» — бот ответит
   «Вы отписаны от уведомлений Такси Рождествено»; «🔗 MAX» в строке водителя; ручная цена 250 ₽ держится при смене адреса;
   у водителя «Я на месте» → отсчёт 5 мин → «+10 ₽/мин», в пути «Ждать»/«Поехали» → платно с 1-й минуты, в цене строка «Ожидание: +M ₽».
+  v156-fix7 (проверка в бою): в форме входа и регистрации справа внутри полей пароля — глазик 👁; тап/клик показывает пароль
+  (🙈, aria-label «Скрыть пароль»), повторный — скрывает; поле не сдвигается, текст не перекрывается; Tab+Enter/Space работают;
+  после перезагрузки страницы пароль снова скрыт.
   v156-fix6 (проверка в бою): «Лермонтова, 7 → больница» — при отсутствии гео-точки «лермонт» приложение сходит в Nominatim
   (1 запрос, в Network видно nominatim.openstreetmap.org/search?format=jsonv2...), координата попадает в зону 11 -> 250 ₽ и
   подсказка «Зона 11: 250 ₽»; повторный ввод того же адреса — без запроса (localStorage taxi_geocache_v1); адрес вне зон -> поле
