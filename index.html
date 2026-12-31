@@ -520,29 +520,81 @@ function drvMapOf(orders,drivers){
  return m;
 }
 function putDrvField(field,val){
- rootDb.child('drv/'+uid+'/me/'+field).set(val).catch(()=>{});
+ return rootDb.child('drv/'+uid+'/me/'+field).set(val);
 }
 function rememberCopyBase(list){try{(list||[]).forEach(o=>{if(o&&o.id!=null)DRV_COPY_BASE[String(o.id)]=JSON.parse(JSON.stringify(o));});}catch(e){}}
 function putOrderCopy(o){
- if(!o||o.id==null)return;
+ if(!o||o.id==null)return Promise.resolve();
  /* v156-fix9: на сервер уходят только разрешённые водителю поля; финансовые/закрывающие поля — из последней серверной копии */
  const base=DRV_COPY_BASE[String(o.id)];
  let copy;
- if(base){copy=Object.assign({},base);['status','eta','eta_min','statusT','comment','waits','rejectedBy','onSite','onSiteT','accT','wayT'].forEach(k=>{if(k in o)copy[k]=o[k];else delete copy[k];});}
- else copy=Object.assign({},o);
- rootDb.child('drv/'+uid+'/orders/'+o.id).set(copy).catch(()=>{});
+ /* v156-fix10: и база, и локальные данные проходят whitelist — служебные поля моста (allExcluded/waitSrvAt и т.п.)
+    и broadcast-offer в копию водителя не попадают; per-driver offer сохраняется 6-ключевым. */
+ /* водитель НЕ может удалить rejectedBy[uid] из своей копии (rules v8), поэтому для self-write не вырезаем его из базы */
+ if(base){copy=_driverCopyFromMaster(base,uid,{stripOwnReject:false});['status','eta','eta_min','statusT','comment','waits','rejectedBy','onSite','onSiteT','accT','wayT'].forEach(k=>{if(k in o)copy[k]=o[k];else delete copy[k];});}
+ else copy=_driverCopyFromMaster(o,uid,{stripOwnReject:false});
+ return rootDb.child('drv/'+uid+'/orders/'+o.id).set(copy);
 }
-function putPend(p){rootDb.child('drv/'+uid+'/pend').set(p).catch(()=>{});}
-function save(){
+function putPend(p){return rootDb.child('drv/'+uid+'/pend').set(p);}
+/* ---- v156-fix10 (AUD-17): водительские записи ждём и показываем ошибку; критичные копии и необязательные поля разделены ---- */
+function _drvSnapState(){try{return {orders:JSON.parse(JSON.stringify(S.orders||[])),drivers:JSON.parse(JSON.stringify(S.drivers||[]))};}catch(e){return null;}}
+function _drvTasks(){
+ const tasks=[];
+ try{
+  if(!S||!Array.isArray(S.orders))return tasks;
+  S.orders.forEach(o=>{if(o&&String(o.drvId)===String(uid))tasks.push({kind:'copy',id:String(o.id),p:putOrderCopy(o)});});
+ }catch(e){}
+ return tasks;
+}
+function _drvRollback(snap,failedCopyIds,failedMe){
+ if(!snap)return;
+ try{
+  if(Array.isArray(failedCopyIds)&&failedCopyIds.length){
+   const snapById={};(snap.orders||[]).forEach(o=>{if(o&&o.id!=null)snapById[String(o.id)]=o;});
+   failedCopyIds.forEach(id=>{
+    const i=S.orders.findIndex(x=>String(x.id)===String(id));
+    const so=snapById[String(id)];
+    if(so){if(i>=0)S.orders[i]=JSON.parse(JSON.stringify(so));else S.orders.push(JSON.parse(JSON.stringify(so)));}
+    else if(i>=0)S.orders.splice(i,1);
+   });
+  }
+  if(Array.isArray(failedMe)&&failedMe.length){
+   const sd=(snap.drivers||[]).find(x=>String(x.id)===String(uid));
+   const d=(S.drivers||[]).find(x=>String(x.id)===String(uid));
+   if(d&&sd)failedMe.forEach(f=>{if(f in sd)d[f]=sd[f];else{try{delete d[f];}catch(e){}}});
+  }
+ }catch(e){}
+}
+function tryalert(m){try{if(typeof alert==='function')alert(m);}catch(e){}}
+function _drvHandleWrites(tasks,snap){
+ if(!tasks||!tasks.length)return Promise.resolve({ok:true});
+ return Promise.all(tasks.map(t=>Promise.resolve(t.p).then(()=>({ok:true,t})).catch(err=>({ok:false,t,err})))).then(res=>{
+  const failedCopies=res.filter(r=>!r.ok&&r.t.kind==='copy').map(r=>r.t.id);
+  const failedMe=res.filter(r=>!r.ok&&r.t.kind==='me').map(r=>r.t.field);
+  if(!failedCopies.length&&!failedMe.length)return {ok:true};
+  if(snap){
+   _drvRollback(snap,failedCopies,failedMe);
+  }else{
+   try{refreshS();}catch(e){}
+  }
+  const parts=[];
+  if(failedCopies.length)parts.push('Не удалось сохранить заказ'+(failedCopies.length>1?'ы':'')+' на сервере — изменение отменено. Проверьте связь и попробуйте ещё раз.');
+  if(failedMe.length){
+   const _shift=failedMe.indexOf('onShift')>=0;
+   parts.push(failedCopies.length?('Смена/настройки трекинга также не сохранены'+( _shift?' (возможно, вы сняты с линии)':'')+' — возвращены к прежним значениям.'):('Не удалось сохранить '+( _shift?'смену (возможно, вы сняты с линии) — статус смены не изменён':'настройку трекинга — она возвращена к прежнему значению')+'. Проверьте связь и попробуйте ещё раз.'));
+  }
+  tryalert(parts.join(' '));
+  try{render();syncNotifs();updTrackWatch();}catch(e){}
+  try{console.warn('[drv-write]',failedCopies,failedMe);}catch(e){}
+  return {ok:false,failedCopies:failedCopies,failedMe:failedMe};
+ }).catch(()=>{tryalert('Не удалось сохранить изменения — проверьте связь и попробуйте ещё раз.');return {ok:false};});
+}
+function save(rollbackSnap){
  if(!S)return;norm();
  if(role==='drv'){
-  const d=S.drivers.find(x=>String(x.id)===String(uid));
-  if(d){
-   if('onShift' in d)putDrvField('onShift',d.onShift);
-   if(d.trackDeny!==undefined)putDrvField('trackDeny',!!d.trackDeny);
-  }
-  S.orders.forEach(o=>{if(String(o.drvId)===String(uid))putOrderCopy(o);});
-  render();return;
+  let tasks=[];try{tasks=_drvTasks();}catch(e){}
+  render();
+  return _drvHandleWrites(tasks,rollbackSnap||null);
  }
  try{_dispSave();}catch(e){}
  render();
@@ -600,6 +652,38 @@ function errTxt(e){
  if(c.includes('network'))return 'Связь с сервером нестабильна — попробуйте ещё раз через минуту';
  return 'Ошибка: '+((e&&e.message)||c||'неизвестная');
 }
+
+/* ---- v156-fix10 (AUD-09/AUD-13/AUD-25): mergeDrv получает только копии владельца master.drvId.
+   Тело защищённого mergeDrv не изменялось: фильтруем копии обёрткой до вызова оригинала.
+   - master.drvId задан → принимаем копию только с тем же copy.drvId (старые/чужие/проигравшие в all — мимо);
+   - master.drvId пуст → all-broadcast копии (у них есть drvId) не мержим вообще: назначение делает мост;
+     legacy-копия без drvId (старые данные/тест fix9 AUD-04) остаётся совместимой;
+   - me/pend водителей передаются без изменений. ---- */
+const _mergeDrvOrig=mergeDrv;
+mergeDrv=function(orders,drivers,drv){
+ if(!drv||typeof drv!=='object'||!Array.isArray(orders))return _mergeDrvOrig(orders,drivers,drv);
+ const byId={};orders.forEach(o=>{if(o&&o.id!=null)byId[String(o.id)]=o;});
+ const f={};
+ Object.keys(drv).forEach(u2=>{
+  const dd=drv[u2]||{};const om=(dd.orders&&typeof dd.orders==='object')?dd.orders:{};
+  const ent=(dd.me||dd.pend)?Object.assign({},dd):{orders:{}};
+  const fom={};
+  Object.keys(om).forEach(oid=>{
+   const copy=om[oid];if(!copy)return;
+   const m=byId[String(oid)];if(!m)return;
+   const mDrv=(m.drvId!=null&&String(m.drvId)!=='')?String(m.drvId):'';
+   const cDrv=(copy.drvId!=null&&String(copy.drvId)!=='')?String(copy.drvId):'';
+   if(mDrv){if(cDrv!==mDrv)return;}
+   else if(cDrv)return;
+   fom[oid]=copy;
+  });
+  ent.orders=fom;
+  if(dd.me)ent.me=dd.me;
+  if(dd.pend)ent.pend=dd.pend;
+  f[u2]=ent;
+ });
+ return _mergeDrvOrig(orders,drivers,f);
+};
 
 /* ---- живая синхронизация ---- */
 let usersAttached=false,drvAttached=false,geoAttached=false,rootAttached=false;
@@ -733,6 +817,33 @@ function _v2DriverPaths(dc){
  dc.removed.forEach(r=>{p['drivers/'+r.id]=null;});
  return p;
 }
+/* ---- v156-fix10 (AUD-09/13/25): единый whitelist полей driver-copy ----
+   В копию водителя пишем только разрешённые rules v8 поля; служебные поля моста
+   (allExcluded, waitSrvAt, syncComment и т.п.) и broadcast-offer (targets/excluded/syncComment) не тащим.
+   offer — только 6-ключевой per-driver (uid,at,until,forced,kind,timeout), если uid совпадает с владельцем копии. */
+const DRV_COPY_FIELDS=['id','phone','from','to','addr','ot','dst','price','priceManual','type','created','trackKey','comment','eta','eta_min','status','statusT','accT','wayT','onSite','onSiteT','waits','rejectedBy','waitFee','waitMin','oTotal','doneT','onCloseT','drvId'];
+function _driverCopyFromMaster(o,ownerUid,opts){
+ const c={};
+ if(!o||typeof o!=='object')return c;
+ DRV_COPY_FIELDS.forEach(k=>{
+  if(!Object.prototype.hasOwnProperty.call(o,k)||o[k]===undefined)return;
+  try{c[k]=JSON.parse(JSON.stringify(o[k]));}catch(e){c[k]=o[k];}
+ });
+ if(c.drvId!=null)c.drvId=String(c.drvId);
+ if(ownerUid!=null&&ownerUid!=='')c.drvId=String(ownerUid);
+ /* AUD-16/B-10: в копии, которую пишет диспетчер/мост, отказ самого владельца не сохраняем;
+    для driver self-write (putOrderCopy) rejectedBy[uid] не трогаем — rules v8 запрещают его удаление водителю. */
+ if(c.rejectedBy&&typeof c.rejectedBy==='object'&&(!opts||opts.stripOwnReject!==false)&&ownerUid!=null){
+  const rb={};Object.keys(c.rejectedBy).forEach(k=>{if(String(k)!==String(ownerUid))rb[k]=c.rejectedBy[k];});
+  if(Object.keys(rb).length)c.rejectedBy=rb;else delete c.rejectedBy;
+ }
+ const of=o.offer;
+ if(of&&typeof of==='object'&&of.uid!=null&&(ownerUid==null||String(of.uid)===String(ownerUid))){
+  const oo={};['uid','at','until','forced','kind','timeout'].forEach(k=>{if(of[k]!==undefined)oo[k]=of[k];});
+  c.offer=oo;
+ }
+ return c;
+}
 function _drvPathsFor(oc,dc){
  const p={};
  const _chief=!!(profile&&profile.chief); /* v156-fix9 AUD-12: me/pend пишет только chief; non-chief — лишь копии заказов */
@@ -741,7 +852,7 @@ function _drvPathsFor(oc,dc){
   const nd=(o&&o.drvId)?String(o.drvId):'';
   const od=(c.old&&c.old.drvId)?String(c.old.drvId):'';
   if(od&&od!==nd)p['drv/'+od+'/orders/'+id]=null;
-  if(nd)p['drv/'+nd+'/orders/'+id]=o;
+  if(nd)p['drv/'+nd+'/orders/'+id]=_driverCopyFromMaster(o,nd);
  });
  oc.removed.forEach(r=>{
   const od=(r.old&&r.old.drvId)?String(r.old.drvId):'';
@@ -778,7 +889,7 @@ function _missingDrvPaths(){
   if(!_isPlainObj(o)||o.id==null||!o.drvId)return;
   const k=String(o.drvId);const ent=_isPlainObj(raw[k])?raw[k]:{};
   const ords=_isPlainObj(ent.orders)?ent.orders:{};
-  if(!(String(o.id) in ords))p['drv/'+k+'/orders/'+String(o.id)]=o;
+  if(!(String(o.id) in ords))p['drv/'+k+'/orders/'+String(o.id)]=_driverCopyFromMaster(o,k);
  });
  return p;
 }
@@ -832,7 +943,41 @@ function dropFiredDrivers(){
  S.drivers=S.drivers.filter(d=>!d||ids.indexOf(String(d.id))<0);
  return ids;
 }
+function _isPermErr(err){const c=String((err&&(err.code||err.message))||err||'');return /PERMISSION_DENIED|permission/i.test(c);}
+function _liveWarn(scope,err){try{console.warn('[live '+scope+']',(err&&(err.code||err.message))||err);}catch(e){}}
+function onUsersAllErr(err){
+ _liveWarn('users',err);
+ if(_isPermErr(err)){try{if(usersSelfRef)usersSelfRef.once('value').then(s=>{try{onUsersSelf(s);}catch(e){}}).catch(()=>{});}catch(e){}}
+}
+function onUsersSelfErr(err){
+ _liveWarn('users/self',err);
+ if(!_isPermErr(err))return;
+ try{
+  if(role==='disp')_dispSelfBlock('Доступ к профилю закрыт — возможно, права изменены. Войдите заново.');
+  else{if(curWait!=='blocked'){curWait='blocked';showWait('blocked');}try{auth.signOut().catch(()=>{});}catch(e){}}
+ }catch(e){}
+}
+function _usersSafeErr(k){return function(err){_liveWarn('users/safe '+k,err);};}
+let blockReason='';
+function _dispSelfBlock(reason){
+ try{curWait='blocked';}catch(e){}
+ if(reason)blockReason=reason;
+ try{detachLive();}catch(e){}
+ try{S=null;}catch(e){}
+ try{USERS={};}catch(e){}
+ try{DRV_COPY_BASE={};}catch(e){}
+ try{screen('waitScr');renderWait();}catch(e){}
+ try{if(typeof auth!=='undefined'&&auth&&typeof auth.signOut==='function'){const _p=auth.signOut();if(_p&&typeof _p.catch==='function')_p.catch(()=>{});}}catch(e){}
+}
+function _switchUsersWatch(chief){
+ try{usersDb.off('value',onUsersAll);}catch(e){}
+ try{_usersSafeDetach();}catch(e){}
+ USERS={};
+ if(chief){try{usersDb.on('value',onUsersAll,onUsersAllErr);}catch(e){}}
+ else {try{syncUsersSafe();}catch(e){}}
+}
 function onUsersAll(snap){
+ if(role!=='disp'||!(profile&&profile.chief))return; /* v156-fix10 AUD-18: root taxi_users — только chief; после live-снятия флага данные не принимаем */
  USERS=snap.val()||{};
  if(profile&&profile.chief)migrateDocsOnce();
  const _fd=dropFiredDrivers();
@@ -854,16 +999,49 @@ function syncUsersSafe(){
  Object.keys(usersSafeRefs).forEach(k=>{if(!want[k]){try{usersSafeRefs[k].status.off('value');}catch(e){}try{usersSafeRefs[k].hasDocs.off('value');}catch(e){}delete usersSafeRefs[k];try{delete USERS[k];}catch(e){}}});
  Object.keys(want).forEach(k=>{
   if(usersSafeRefs[k])return;
-  const ent={};usersSafeRefs[k]=ent;USERS[k]=USERS[k]||{role:'drv'};
-  ent.status=usersDb.child(k+'/status');ent.status.on('value',snap=>{USERS[k]=USERS[k]||{role:'drv'};USERS[k].status=snap.val();onUsersSafeChange();});
-  ent.hasDocs=usersDb.child(k+'/hasDocs');ent.hasDocs.on('value',snap=>{USERS[k]=USERS[k]||{role:'drv'};if(snap.val()!=null)USERS[k].hasDocs=snap.val();else delete USERS[k].hasDocs;onUsersSafeChange();});
+   const ent={};usersSafeRefs[k]=ent;USERS[k]=USERS[k]||{role:'drv'};
+   const _e1=_usersSafeErr(k+'/status'),_e2=_usersSafeErr(k+'/hasDocs');
+   ent.status=usersDb.child(k+'/status');ent.status.on('value',snap=>{USERS[k]=USERS[k]||{role:'drv'};USERS[k].status=snap.val();onUsersSafeChange();},_e1);
+   ent.hasDocs=usersDb.child(k+'/hasDocs');ent.hasDocs.on('value',snap=>{USERS[k]=USERS[k]||{role:'drv'};if(snap.val()!=null)USERS[k].hasDocs=snap.val();else delete USERS[k].hasDocs;onUsersSafeChange();},_e2);
  });
 }
 function onUsersSelf(snap){
  const p=snap.val();
- if(!p){if(role==='drv'&&uid){try{auth.signOut().catch(()=>{});}catch(e){}}return;} /* v154 (D4): профиль удалён руководителем — выходим */
+ if(!p){
+  if(role==='drv'&&uid){try{auth.signOut().catch(()=>{});}catch(e){}} /* v154 (D4): профиль удалён руководителем — выходим */
+  else if(role==='disp'&&uid){_dispSelfBlock('Профиль удалён руководителем — доступ закрыт. Войдите заново.');}
+  return;
+ }
+ /* v156-fix10 (AUD-18): роль изменена в БД — переинициализируем приложение под новую роль */
+ if(role&&p.role&&p.role!==role){
+  profile=p;
+  try{detachLive();}catch(e){}
+  S=null;USERS={};DRV_COPY_BASE={};curWait=null;blockReason='';
+  try{const cu=(auth&&auth.currentUser)||null;if(cu)afterLogin(cu);else screen('authScr');}catch(e){try{screen('authScr');}catch(e2){}}
+  return;
+ }
+ const wasChief=!!(profile&&profile.chief);
  profile=p;
  const st=p.status;
+ if(role==='disp'){
+  /* v156-fix10 (AUD-18): live-профиль диспетчера: fired/rejected/удаление/смена роли/снятие chief-флага */
+  if(st==='fired'||st==='rejected'||st==='pending'){
+   _dispSelfBlock(st==='fired'?'Доступ приостановлен: руководитель отстранил вас от работы.':(st==='rejected'?'Доступ отклонён руководителем. Свяжитесь с диспетчерской.':'Профиль переведён в ожидание подтверждения — доступ приостановлен.'));
+   return;
+  }
+  if(curWait==='blocked'&&st==='ok'){curWait=null;blockReason='';USERS={};try{afterLogin(auth.currentUser);}catch(e){}return;}
+  const nowChief=isChief();
+  if(wasChief!==nowChief){
+   try{_switchUsersWatch(nowChief);}catch(e){}
+   if(!nowChief){
+    try{mapEditMode=false;applyMapMode();}catch(e){}
+    if(curPanel==='sums'||curPanel==='map'){try{showPanel('orders');}catch(e){}}
+   }
+  }
+  try{dispTabsSync();}catch(e){}
+  if(S){try{render();}catch(e){}}else{try{screen('authScr');}catch(e){}}
+  return;
+ }
  if((st==='fired'||st==='rejected')&&curWait!=='blocked'){curWait='blocked';showWait('blocked');}
  if(curWait==='blocked'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
  if(curWait==='pending'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
@@ -878,8 +1056,9 @@ function onDrvLive(snap){
 }
 function attachUsers(){
  if(usersAttached||!uid)return;usersAttached=true;
- if(role==='disp'){if(profile&&profile.chief)usersDb.on('value',onUsersAll);else syncUsersSafe();return;}
- usersSelfRef=usersDb.child(uid);usersSelfRef.on('value',onUsersSelf);
+ /* v156-fix10 (AUD-18): собственный профиль слушаем для ВСЕХ ролей (self-read разрешён правилами v8) */
+ usersSelfRef=usersDb.child(uid);usersSelfRef.on('value',onUsersSelf,onUsersSelfErr);
+ if(role==='disp'){if(profile&&profile.chief)usersDb.on('value',onUsersAll,onUsersAllErr);else syncUsersSafe();return;}
 }
 function attachDrvLive(){
  if(drvAttached||role!=='drv'||!uid)return;drvAttached=true;
@@ -997,7 +1176,7 @@ function renderWait(){
  $('wOut').onclick=()=>{location.reload();};
  }
  if(curWait==='blocked'){
- $('waitBox').innerHTML=`<div class="h2">⛔ Доступ приостановлен</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Диспетчер отстранил вас от работы. Если считаете это ошибкой, свяжитесь с диспетчерской напрямую.</p>${wErr}<button class="btn gray" id="wOut">Выйти</button>`;
+ $('waitBox').innerHTML=`<div class="h2">⛔ Доступ приостановлен</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">${esc(blockReason||'Диспетчер отстранил вас от работы. Если считаете это ошибкой, свяжитесь с диспетчерской напрямую.')}</p>${wErr}<button class="btn gray" id="wOut">Выйти</button>`;
  $('wOut').onclick=logoutAndReload;
  }
  if(curWait==='error'){
@@ -1644,7 +1823,17 @@ function drvHist(d){
 }
 
 /* ---- водители ---- */
-function toggleShift(id){const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;d.onShift=!d.onShift;save();}
+function toggleShift(id){
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ if(role==='drv'&&String(d.id)===String(uid)){
+  /* v156-fix10 (AUD-17): смена — отдельная запись drv/<uid>/me/onShift; ошибка (в т.ч. paused) откатывается и показывается */
+  const snap=_drvSnapState();
+  d.onShift=!d.onShift;
+  render();
+  return _drvHandleWrites([{kind:'me',field:'onShift',p:putDrvField('onShift',d.onShift)}],snap);
+ }
+ d.onShift=!d.onShift;return save();
+}
 function setStatsReset(k){
  const nm={day:'за сегодня',mon:'за месяц',all:'за всё время'}[k]||'';
  if(!confirm('Обнулить счёт «'+nm+'»? Счёт начнётся заново с текущего момента. Заказы в истории не удаляются.'))return;
@@ -1843,39 +2032,334 @@ function refreshS(){
  const p=rootDb.once('value').then(sn=>sn.val());
  return p.then(r=>{if(r)_applyRootData(r);}).catch(()=>rootDb.once('value').then(sn=>sn.val()).then(r=>{if(r)_applyRootData(r);}).catch(()=>{}));
 }
-let editId=null;
+let editId=null,editSeq=0,editSnap=null,editDrv0='',editDrvServer='',editDrvShown='',editDrvTouched=false,editBusy=false,editDelBusy=false;
+/* ---- v156-fix10 (AUD-13/AUD-16): гонки редактирования, частичная запись, переназначение, live-профиль заказа ---- */
+function _editFormClose(){
+ try{$('editForm').classList.add('hidden');}catch(e){}
+ try{$('newOrderForm').classList.remove('hidden');}catch(e){}
+ editId=null;editSnap=null;editBusy=false;editDelBusy=false;editSeq++;
+}
+function _editDrvFill(o,want){
+ const sel=$('eDrv');if(!sel)return;
+ const srvId=String((o&&o.drvId!=null)?o.drvId:'');
+ const cur=(want!=null)?String(want):srvId;
+ const bs=busyIds();
+ sel.innerHTML='<option value="">— не назначен —</option>'+S.drivers.filter(d=>!drvPaused(d)||String(d.id)===srvId||String(d.id)===cur).map(d=>`<option value="${d.id}"${String(d.id)===cur?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
+ if(cur&&String(sel.value||'')!==cur){
+  const oo=document.createElement('option');oo.value=cur;oo.textContent=cur;oo.selected=true;sel.appendChild(oo);
+ }
+}
+function _editSync(id){
+ try{
+  const k=String(id);const o=S&&S.orders?S.orders.find(x=>String(x.id)===k):null;
+  if(o)SYNC.orders[k]=JSON.stringify(o);else delete SYNC.orders[k];
+ }catch(e){}
+}
+function _editReplaceLocal(order){
+ try{
+  if(!order||order.id==null)return;
+  const k=String(order.id);const i=S.orders.findIndex(x=>String(x.id)===k);
+  const cp=JSON.parse(JSON.stringify(order));
+  if(i>=0)S.orders[i]=cp;else S.orders.push(cp);
+  _editSync(k);
+ }catch(e){}
+}
+function _editRemoveLocal(id){
+ try{
+  const k=String(id);S.orders=S.orders.filter(x=>String(x.id)!==k);delete SYNC.orders[k];
+ }catch(e){}
+}
+function readFreshOrder(id){
+ return rootDb.child('orders/'+String(id)).once('value').then(function(snap){
+  let v=null;try{v=snap?snap.val():null;}catch(e){v=null;}
+  let exists=null;try{if(snap&&typeof snap.exists==='function')exists=!!snap.exists();}catch(e){exists=null;}
+  return {ok:true,val:v,exists:exists};
+ }).catch(function(err){return {ok:false,err:err};});
+}
+function _classifyFreshOrder(r){
+ if(!r||!r.ok)return {state:'error',err:r&&r.err};
+ const v=r.val;
+ if(v&&typeof v==='object'){
+  if(v.status==='done'||v.status==='dec')return {state:'terminal',val:v};
+  return {state:'ok',val:v};
+ }
+ if(r.exists===false)return {state:'deleted'}; /* настоящий Firebase: заказа нет */
+ return {state:'unverified'}; /* мок/нет подтверждения — работаем по локальным данным */
+}
+function _orderHasProgress(o){
+ if(!o)return false;
+ if(o.status==='acc'||o.status==='way')return true;
+ if(o.accT||o.wayT||o.onSite||o.onSiteT||o.doneT||o.onCloseT)return true;
+ if(Array.isArray(o.waits)&&o.waits.length)return true;
+ if((+o.waitFee||0)>0||(+o.waitMin||0)>0)return true;
+ return false;
+}
+function _orderResetProgress(o,drv,ts){
+ o.status='new';o.drvId=(drv==null||drv==='')?null:String(drv);o.statusT=ts;
+ ['accT','wayT','doneT','onCloseT','onSite','onSiteT','waits','waitFee','waitMin','eta','eta_min','offer','rejectedBy'].forEach(k=>{try{delete o[k];}catch(e){}});
+ return o;
+}
+function _freshDriverCopy(order,drv){
+ /* v156-fix10: новая копия водителю собирается только по whitelist (без allExcluded/waitSrvAt/broadcast-offer) */
+ const c=_driverCopyFromMaster(order,drv);
+ c.drvId=String(drv);c.status='new';
+ ['accT','wayT','doneT','onCloseT','onSite','onSiteT','waits','waitFee','waitMin','eta','eta_min','offer','rejectedBy'].forEach(k=>{try{delete c[k];}catch(e){}});
+ return c;
+}
+function _orderCopyTargets(o){
+ const out=[];const add=u=>{if(u!=null&&String(u)!==''&&out.indexOf(String(u))<0)out.push(String(u));};
+ if(!o)return out;
+ if(o.drvId!=null&&String(o.drvId)!=='')add(o.drvId);
+ else if(o.offer&&typeof o.offer==='object'){
+  if(Array.isArray(o.offer.targets))o.offer.targets.forEach(add);
+  if(o.offer.uid!=null)add(o.offer.uid);
+ }
+ return out;
+}
+function _resetPathsFor(id,drv,ts){
+ const b='orders/'+String(id)+'/';const p={};
+ p[b+'drvId']=(drv==null||drv==='')?null:String(drv);
+ p[b+'status']='new';p[b+'statusT']=ts;
+ p[b+'offer']=null;p[b+'rejectedBy']=null;
+ p[b+'accT']=null;p[b+'wayT']=null;p[b+'doneT']=null;p[b+'onCloseT']=null;
+ p[b+'onSite']=null;p[b+'onSiteT']=null;p[b+'waits']=null;
+ p[b+'waitFee']=0;p[b+'waitMin']=0;p[b+'eta']=null;p[b+'eta_min']=null;
+ return p;
+}
+function _editDrvError(drvId,orderId){
+ if(!drvId)return '';
+ const d=S.drivers.find(x=>String(x.id)===String(drvId));
+ if(!d||drvPaused(d))return 'Этот водитель снят с линии — назначить его на заказ нельзя. Выберите другого водителя.';
+ if(drvActiveCount(drvId,orderId)>=MAX_ACTIVE_ORDERS)return 'У водителя уже максимум активных заказов ('+MAX_ACTIVE_ORDERS+'). Сначала завершите текущие заказы или выберите другого водителя.';
+ return '';
+}
+function _editRestore(id,pre,preSync){
+ try{
+  const k=String(id);
+  if(pre){const i=S.orders.findIndex(x=>String(x.id)===k);const cp=JSON.parse(JSON.stringify(pre));if(i>=0)S.orders[i]=cp;else S.orders.push(cp);}
+  else S.orders=S.orders.filter(x=>String(x.id)!==k);
+  if(preSync!=null)SYNC.orders[k]=preSync;else delete SYNC.orders[k];
+  const cur=S.orders.find(x=>String(x.id)===k);
+  if(cur){const srv=String(cur.drvId!=null?cur.drvId:'');editDrvServer=srv;editDrvShown=srv;editDrvTouched=false;if(editId!=null&&String(editId)===k)_editDrvFill(cur,srv);}
+ }catch(e){}
+}
+function editOrderLive(){
+ if(!S||role!=='disp'||editId==null)return;
+ const ef=$('editForm');if(!ef||ef.classList.contains('hidden'))return;
+ const o=S.orders.find(x=>String(x.id)===String(editId));
+ if(!o){editBusy=false;editDelBusy=false;tryalert('Заказ удалён — редактирование закрыто.');_editFormClose();try{render();}catch(e){}return;}
+ if(o.status==='done'||o.status==='dec'){editBusy=false;editDelBusy=false;tryalert('Заказ уже завершён или отменён — редактирование закрыто.');_editFormClose();try{render();}catch(e){}return;}
+ if(editBusy)return; /* пока eSave ждёт свежее чтение/запись, не дёргаем select серверными эхо-снимками */
+ const srv=String(o.drvId!=null?o.drvId:'');
+ if(srv!==editDrvServer){
+  const sel=$('eDrv');const curSel=sel?String(sel.value||''):'';
+  const userDiverged=editDrvTouched||curSel!==editDrvShown;
+  editDrvServer=srv;
+  if(!userDiverged){editDrvShown=srv;editDrv0=srv;editDrvTouched=false;_editDrvFill(o,srv);}
+  else{editDrvTouched=curSel!==srv;_editDrvFill(o,curSel);}
+ }
+}
 function openEdit(id){
  if(role!=='disp')return;
- const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;
- editId=o.id;$('ePhone').value=o.phone||'';$('eFrom').value=o.from;$('eTo').value=o.to;
+ const o=S.orders.find(x=>String(x.id)===String(id));
+ if(!o||o.status==='done'||o.status==='dec'){
+  tryalert(o?'Заказ уже завершён или отменён — редактирование недоступно.':'Заказ не найден — возможно, он уже удалён.');
+  if(editId!=null)_editFormClose();
+  return;
+ }
+ editSeq++;editBusy=false;editDelBusy=false;editId=o.id;
+ editDrv0=String(o.drvId!=null?o.drvId:'');editDrvServer=editDrv0;editDrvShown=editDrv0;editDrvTouched=false;
+ editSnap={phone:o.phone||'',from:o.from||'',to:o.to||'',price:(o.price==null?'':o.price),type:o.type||'Поездка',comment:o.comment||'',drvId:editDrv0};
+ $('ePhone').value=o.phone||'';$('eFrom').value=o.from;$('eTo').value=o.to;
  $('ePrice').value=o.price||'';$('eType').value=o.type||'Поездка';$('eComment').value=o.comment||'';
- const bs=busyIds();$('eDrv').innerHTML='<option value="">— не назначен —</option>'+S.drivers.filter(d=>!drvPaused(d)||String(d.id)===String(o.drvId)).map(d=>`<option value="${d.id}"${String(d.id)===String(o.drvId)?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
+ _editDrvFill(o,editDrv0);
  $('newOrderForm').classList.add('hidden');$('editForm').classList.remove('hidden');
  try{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(true);else if(typeof roadAutoPriceEdit==='function')roadAutoPriceEdit(true);}catch(e){}
+ /* v156-fix10 (AUD-13): серверная ревалидация сразу после локального открытия — форму не оставляем на done/dec/удалённом */
+ const _seq=editSeq,_id=String(o.id);
+ readFreshOrder(_id).then(r=>{
+  if(_seq!==editSeq||editId==null||String(editId)!==_id)return;
+  const cls=_classifyFreshOrder(r);
+  if(cls.state==='terminal'){
+   try{_editReplaceLocal(cls.val);}catch(e){}
+   tryalert('Заказ уже завершён или отменён — редактирование недоступно.');
+   _editFormClose();try{render();}catch(e){}
+  }else if(cls.state==='deleted'){
+   _editRemoveLocal(_id);
+   tryalert('Заказ удалён — редактирование недоступно.');
+   _editFormClose();try{render();}catch(e){}
+  }else if(cls.state==='error'){
+   tryalert('Не удалось проверить актуальность заказа — редактирование закрыто. Проверьте связь и попробуйте открыть заново.');
+   _editFormClose();try{render();}catch(e){}
+  }else if(cls.state==='ok'){
+   const cur=S.orders.find(x=>String(x.id)===_id);
+   const fd=String(cls.val.drvId!=null?cls.val.drvId:'');
+   if(cur&&fd!==editDrvServer&&(editDrvTouched||String($('eDrv').value||'')===editDrvShown)){
+    cur.drvId=(cls.val.drvId!=null?cls.val.drvId:null);editDrvServer=fd;editDrvShown=fd;editDrv0=fd;editDrvTouched=false;_editSync(_id);_editDrvFill(cur,fd);
+   }
+  }
+ }).catch(()=>{});
 }
+$('eDrv').addEventListener('change',()=>{try{editDrvTouched=String($('eDrv').value||'')!==editDrvServer;}catch(e){}});
 $('eSave').onclick=()=>{
- const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
- if(o.status==='done'||o.status==='dec'){alert('Заказ уже завершён или отменён — редактирование недоступно.');$('editForm').classList.add('hidden');editId=null;$('newOrderForm').classList.remove('hidden');return;}
+ if(role!=='disp'||editBusy||editDelBusy)return;
+ const o=S.orders.find(x=>String(x.id)===String(editId));if(!o){tryalert('Заказ не найден — возможно, он удалён.');if(editId!=null)_editFormClose();return;}
+ if(o.status==='done'||o.status==='dec'){tryalert('Заказ уже завершён или отменён — редактирование недоступно.');_editFormClose();return;}
  const from=$('eFrom').value.trim(),to=$('eTo').value.trim();
- if(!from||!to){alert('Укажите, откуда и куда везти');return;}
+ if(!from||!to){tryalert('Укажите, откуда и куда везти');return;}
+ if(typeof zoneAutoBusyEdit==='function'&&zoneAutoBusyEdit()){tryalert('Идёт расчёт цены по адресу — подождите секунду и нажмите «Сохранить» ещё раз (или введите цену вручную).');return;}
  const ep=parseOrderPrice($('ePrice').value);
- if(!ep.ok){alert('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)');return;}
- const _nd=$('eDrv').value||null;
- if(_nd&&String(_nd)!==String(o.drvId||'')){const _d=S.drivers.find(x=>String(x.id)===String(_nd));if(!_d||drvPaused(_d)){alert('Этот водитель снят с линии — назначить его на заказ нельзя. Выберите другого водителя.');return;}}
- if(_nd&&String(_nd)!==String(o.drvId||'')&&drvActiveCount(_nd,o.id)>=MAX_ACTIVE_ORDERS){alert('У водителя уже максимум активных заказов ('+MAX_ACTIVE_ORDERS+'). Сначала завершите текущие заказы или выберите другого водителя.');return;} /* v154-fix2 (T7): лимит активных заказов при переназначении */
- if(_nd&&String(_nd)!==String(o.drvId||'')){const _dq=S.drivers.find(x=>String(x.id)===String(_nd));if(_dq)_dq.lastAssignT=Date.now();} /* v154-fix2 (T2): ручное назначение сдвигает очередь */
- o.phone=$('ePhone').value.trim();o.from=from;o.to=to;o.price=ep.empty?0:Number(ep.value);o.type=$('eType').value;o.comment=$('eComment').value.trim();o.drvId=_nd; /* v156-fix9: цена в БД — числом (правила v8), пустая — 0 */
- save();beep();$('editForm').classList.add('hidden');editId=null;
- $('newOrderForm').classList.remove('hidden');
+ if(!ep.ok){tryalert('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)');return;}
+ const snap=editSnap||{phone:'',from:'',to:'',price:'',type:'Поездка',comment:'',drvId:String(o.drvId!=null?o.drvId:'')};
+ const id=String(o.id);
+ const selVal=String($('eDrv').value||'');
+ const userDrvChange=!!editDrvTouched||(selVal!==String(editDrvShown||''));
+ const targetNow=userDrvChange?selVal:'';
+ /* синхронные проверки как раньше: снятый водитель/лимит активных — только при реальной смене select */
+ if(targetNow&&targetNow!==String(o.drvId!=null?o.drvId:'')){
+  const msg=_editDrvError(targetNow,o.id);if(msg){tryalert(msg);return;}
+  const _dq=S.drivers.find(x=>String(x.id)===String(targetNow));if(_dq)_dq.lastAssignT=nowTs(); /* v154-fix2 (T2) */
+ }
+ /* v156-fix10 (AUD-13/AUD-15): собираем ТОЛЬКО изменённые пользователем поля */
+ const vPhone=$('ePhone').value.trim(),vType=$('eType').value,vCm=$('eComment').value.trim();
+ const newPrice=ep.empty?0:Number(ep.value);
+ const chg={};
+ if(vPhone!==(snap.phone||''))chg.phone=vPhone;
+ if(from!==(snap.from||''))chg.from=from;
+ if(to!==(snap.to||''))chg.to=to;
+ if(newPrice!==(Number(snap.price)||0))chg.price=newPrice;
+ if(vType!==(snap.type||'Поездка'))chg.type=vType;
+ if(vCm!==(snap.comment||''))chg.comment=vCm;
+ let progressConfirmed=false;
+ const localDrvNow=String(o.drvId!=null?o.drvId:'');
+ const localDrvChange=userDrvChange&&targetNow!==localDrvNow;
+ if(localDrvChange&&_orderHasProgress(o)){
+  if(!confirm('У заказа «'+from+' → '+to+'» уже есть прогресс (водитель принял/в пути/ожидание). Переназначить заказ и сбросить прогресс?'))return;
+  progressConfirmed=true;
+ }
+ const pre=JSON.parse(JSON.stringify(o));
+ const preSync=SYNC.orders[id];
+ /* оптимистично обновляем локальный заказ сразу (старые синхронные проверки/UI), запись — после свежего чтения */
+ Object.keys(chg).forEach(k=>{o[k]=chg[k];});
+ if(userDrvChange){
+  if(localDrvChange){
+   if(_orderHasProgress(o))_orderResetProgress(o,targetNow||null,nowTs()); /* прогресс старого водителя не остаётся */
+  }
+  try{delete o.offer;}catch(e){} /* v156-fix10 (AUD-16): ручное назначение снимает offer/rejectedBy (даже если выбран уже предложенный водитель) */
+  try{delete o.rejectedBy;}catch(e){}
+  o.drvId=targetNow?String(targetNow):null;
+  editDrvServer=String(o.drvId||'');editDrvShown=editDrvServer;editDrvTouched=false;editDrv0=editDrvServer;
+ }else if(selVal!==String(editDrvShown||'')){
+  /* select изменён программно/без события — считаем реальной сменой */
+  o.drvId=selVal?selVal:null;editDrvServer=selVal;editDrvShown=selVal;editDrvTouched=false;
+ }
+ _editSync(id);
+ editBusy=true;
+ const seq=editSeq;
+ const finishClose=()=>{if(seq===editSeq&&String(editId)===id)_editFormClose();};
+ const failRollback=(msg,closeForm)=>{
+  _editRestore(id,pre,preSync);editBusy=false;
+  if(msg)tryalert(msg);
+  try{render();}catch(e){}
+  if(closeForm)finishClose();
+ };
+ readFreshOrder(id).then(r=>{
+  /* если заказ успел стать терминальным/исчезнуть локально — не пишем */
+  const cur0=S.orders.find(x=>String(x.id)===id);
+  if(!cur0){editBusy=false;tryalert('Заказ удалён — сохранение отменено.');finishClose();try{render();}catch(e){}return;}
+  if(cur0.status==='done'||cur0.status==='dec'){editBusy=false;tryalert('Заказ уже завершён или отменён — сохранение отменено.');finishClose();try{render();}catch(e){}return;}
+  const cls=_classifyFreshOrder(r);
+  if(cls.state==='error'){failRollback('Не удалось проверить актуальность заказа — сохранение отменено. Проверьте связь и попробуйте ещё раз.',false);return;}
+  if(cls.state==='deleted'){_editRemoveLocal(id);editBusy=false;tryalert('Заказ удалён — сохранение отменено.');finishClose();try{render();}catch(e){}return;}
+  if(cls.state==='terminal'){try{_editReplaceLocal(cls.val);}catch(e){}editBusy=false;tryalert('Заказ уже завершён или отменён — сохранение отменено.');finishClose();try{render();}catch(e){}return;}
+  let freshBase;
+  if(cls.state==='ok')freshBase=JSON.parse(JSON.stringify(cls.val));
+  else freshBase=JSON.parse(JSON.stringify(pre)); /* мок/нет подтверждения: локальный снимок на момент клика */
+  const freshDrv=String(freshBase.drvId!=null?freshBase.drvId:'');
+  let wantDrv;
+  if(userDrvChange)wantDrv=targetNow;
+  else if(selVal!==String(editDrvShown||''))wantDrv=selVal;
+  else wantDrv=freshDrv;
+  const drvChanged=String(wantDrv||'')!==freshDrv;
+  /* ручное назначение уже предложенного/отклонённого водителя: чистим offer/rejectedBy, прогресс не сбрасываем */
+  const manualClean=!drvChanged&&!!userDrvChange&&!!wantDrv&&((freshBase.offer&&typeof freshBase.offer==='object')||!!freshBase.rejectedBy);
+  if(drvChanged&&wantDrv){
+   const msg=_editDrvError(wantDrv,id);
+   if(msg){failRollback(msg,false);return;}
+  }
+  if(drvChanged&&!progressConfirmed){
+   if(_orderHasProgress(freshBase)||_orderHasProgress(pre)||_orderHasProgress(cur0)){
+    if(!confirm('У заказа «'+(freshBase.from||from)+' → '+(freshBase.to||to)+'» уже есть прогресс. Переназначить заказ и сбросить прогресс?')){failRollback('Переназначение отменено — изменения не сохранены.',false);return;}
+    progressConfirmed=true;
+   }
+  }
+  const ts=nowTs();
+  const fin=JSON.parse(JSON.stringify(freshBase));
+  fin.id=(freshBase.id!=null)?freshBase.id:o.id;
+  Object.keys(chg).forEach(k=>{fin[k]=chg[k];});
+  if(drvChanged)_orderResetProgress(fin,wantDrv||null,ts);
+  else if(manualClean){try{delete fin.offer;}catch(e){}try{delete fin.rejectedBy;}catch(e){}}
+  const paths={};
+  Object.keys(chg).forEach(k=>{paths['orders/'+id+'/'+k]=chg[k];});
+  if(drvChanged){
+   Object.assign(paths,_resetPathsFor(id,wantDrv||null,ts));
+   if(freshDrv&&freshDrv!==String(wantDrv||''))paths['drv/'+freshDrv+'/orders/'+id]=null;
+   if(wantDrv)paths['drv/'+wantDrv+'/orders/'+id]=_freshDriverCopy(fin,wantDrv);
+  }else if(Object.keys(chg).length){
+   /* простая правка: обновляем те же поля в существующих копиях (статус/waits/offer не трогаем) */
+   _orderCopyTargets(freshBase).forEach(u=>{Object.keys(chg).forEach(k=>{paths['drv/'+u+'/orders/'+id+'/'+k]=chg[k];});});
+  }
+  if(manualClean){
+   paths['orders/'+id+'/offer']=null;paths['orders/'+id+'/rejectedBy']=null;
+   paths['drv/'+wantDrv+'/orders/'+id+'/offer']=null;paths['drv/'+wantDrv+'/orders/'+id+'/rejectedBy']=null;
+  }
+  if(!Object.keys(paths).length){editBusy=false;if(seq===editSeq){editDrvServer=String(fin.drvId!=null?fin.drvId:'');editDrvShown=editDrvServer;}finishClose();try{render();}catch(e){}return;}
+  Promise.resolve(rootDb.update(paths)).then(()=>{
+   _editReplaceLocal(fin);
+   editDrvServer=String(fin.drvId!=null?fin.drvId:'');editDrvShown=editDrvServer;editDrvTouched=false;
+   editBusy=false;
+   try{render();syncNotifs();}catch(e){}
+   beep();
+   finishClose();
+  }).catch(err=>{
+   try{console.warn('[eSave]',err);}catch(e){}
+   failRollback('Не удалось сохранить заказ — проверьте связь и попробуйте ещё раз. Изменения не сохранены.',false);
+  });
+ }).catch(()=>{failRollback('Не удалось проверить актуальность заказа — сохранение отменено. Проверьте связь и попробуйте ещё раз.',false);});
 };
-$('eCancel').onclick=()=>{$('editForm').classList.add('hidden');editId=null;$('newOrderForm').classList.remove('hidden');};
+$('eCancel').onclick=()=>{
+ try{if(typeof zoneAutoPriceEdit==='function')zoneAutoPriceEdit(true);}catch(e){}
+ _editFormClose();
+};
 $('eDel').onclick=()=>{
- const o=S.orders.find(x=>String(x.id)===String(editId));if(!o)return;
- if(o.status==='done'||o.status==='dec'){alert('Заказ уже завершён или отменён — отмена недоступна.');$('editForm').classList.add('hidden');editId=null;$('newOrderForm').classList.remove('hidden');return;}
- o.status='dec';o.eta=null;o.statusT=Date.now();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT); /* v156-fix9 AUD-14: фиксируем накопленное ожидание */
- if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});
- save();beep();$('editForm').classList.add('hidden');editId=null;
- $('newOrderForm').classList.remove('hidden');
+ if(role!=='disp'||editDelBusy)return;
+ const o=S.orders.find(x=>String(x.id)===String(editId));
+ if(!o){if(editId!=null)_editFormClose();return;}
+ if(o.status==='done'||o.status==='dec'){tryalert('Заказ уже завершён или отменён — отмена недоступна.');_editFormClose();return;}
+ if(editBusy){tryalert('Идёт сохранение изменений — дождитесь завершения и повторите отмену.');return;}
+ const id=String(o.id),seq=editSeq;
+ editDelBusy=true;
+ readFreshOrder(id).then(r=>{
+  editDelBusy=false;
+  const cls=_classifyFreshOrder(r);
+  const cur=S.orders.find(x=>String(x.id)===id);
+  const finishClose=()=>{if(seq===editSeq&&String(editId)===id)_editFormClose();};
+  if(cls.state==='error'){tryalert('Не удалось проверить актуальность заказа — отмена не выполнена. Проверьте связь и попробуйте ещё раз.');return;}
+  if(cls.state==='terminal'){
+   if(cls.val)try{_editReplaceLocal(cls.val);}catch(e){}
+   tryalert('Заказ уже завершён или отменён — отмена недоступна.');finishClose();try{render();}catch(e){}return;
+  }
+  if(cls.state==='deleted'){
+   _editRemoveLocal(id);
+   tryalert('Заказ удалён — отмена недоступна.');finishClose();try{render();}catch(e){}return;
+  }
+  if(!cur){tryalert('Заказ не найден — возможно, он уже удалён.');finishClose();return;}
+  if(cur.status==='done'||cur.status==='dec'){tryalert('Заказ уже завершён или отменён — отмена недоступна.');finishClose();return;}
+  /* v156-fix10 (AUD-13): dec пишем только после свежей проверки, что заказ не завершён/не удалён */
+  cur.status='dec';cur.eta=null;cur.statusT=nowTs();cur.onCloseT=nowS();waitFinalizeMaster(cur,cur.onCloseT); /* v156-fix9 AUD-14: фиксируем накопленное ожидание */
+  if(cur.trackKey)rootDb.child('track/'+cur.id+'/'+cur.trackKey).set({st:'dec',t:nowTs()}).catch(()=>{});
+  save();beep();finishClose();try{render();}catch(e){}
+ }).catch(()=>{editDelBusy=false;tryalert('Не удалось проверить актуальность заказа — отмена не выполнена. Проверьте связь и попробуйте ещё раз.');});
 };
 function parseOrderPrice(raw){
  const s=String(raw==null?'':raw).trim().replace(',','.');
@@ -1896,6 +2380,7 @@ $('oSave').onclick=()=>{
  if(Date.now()-lastOSaveOkT<700&&!$('oFrom').value.trim()&&!$('oTo').value.trim())return; /* v154 (аудит): двойной клик после создания — форма уже пуста */
  const from=$('oFrom').value.trim(),to=$('oTo').value.trim();
  if(!from||!to){alert('Укажите, откуда и куда везти');return;}
+ if(typeof zoneAutoBusyNew==='function'&&zoneAutoBusyNew()){priceHintSet('⏳ Считаем цену по адресу — подождите секунду и нажмите «Принять заказ» ещё раз (или введите цену вручную)','err');try{alert('Идёт расчёт цены по адресу — подождите секунду и нажмите «Сохранить» ещё раз (или введите цену вручную).');}catch(e){}return;} /* v156-fix10 (AUD-15): не сохраняем старую/пустую цену во время авторасчёта */
  const pp=parseOrderPrice($('oPrice').value);
  if(!pp.ok){priceHintSet('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)','err');return;}
  const _od=$('oDrv').value||'';
@@ -1904,8 +2389,8 @@ $('oSave').onclick=()=>{
  /* v156: авто-назначение в приложении убрано — раздачей управляет переключатель «Всем сразу»/«По очереди» (мост MAX):
     вручную выбранный водитель назначается сразу, иначе drvId=null (очередь/рассылка в мосте) */
  const _asg=_od?(S.drivers.find(x=>String(x.id)===String(_od))||null):null;
- if(_asg)_asg.lastAssignT=Date.now();
- S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.empty?0:Number(pp.value),type:$('oType').value,comment:$('oComment').value.trim(),drvId:_asg?String(_asg.id):null,status:'new',created:Date.now(),trackKey:tkeyGen()}); /* v156-fix9: цена в БД — числом (правила v8), пустая — 0 */
+ if(_asg)_asg.lastAssignT=nowTs();
+ S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.empty?0:Number(pp.value),type:$('oType').value,comment:$('oComment').value.trim(),drvId:_asg?String(_asg.id):null,status:'new',created:nowTs(),trackKey:tkeyGen()}); /* v156-fix9: цена в БД — числом (правила v8), пустая — 0; v156-fix10 AUD-25: created по серверному времени */
  priceHintSet('');
  save();beep();
  ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
@@ -1970,15 +2455,23 @@ const name=$('sName').value.trim(),phone=normPhone($('sPhone').value),car=$('sCa
  if(!safePhone(phone)){alert('Укажите телефон в формате +7XXXXXXXXXX (6–15 цифр, допускается +)');return;}
  if(!birth){alert('Укажите дату рождения');return;}
  if(!/^\d{4}-\d{2}-\d{2}$/.test(birth)){alert('Некорректная дата рождения');return;}
- putPend({name:name,phone:phone,car:car,carNum:carNum,birth:birth,t:Date.now()});
- alert('Данные отправлены руководителю на подтверждение');
- setTimeout(fillDrvSettings,600);
+ const _pend={name:name,phone:phone,car:car,carNum:carNum,birth:birth,t:nowTs()};
+ /* v156-fix10 (AUD-17): ждём запись и не показываем успех при ошибке */
+ Promise.resolve(putPend(_pend)).then(()=>{
+  alert('Данные отправлены руководителю на подтверждение');
+  setTimeout(fillDrvSettings,600);
+ }).catch(()=>{tryalert('Не удалось отправить данные на подтверждение — проверьте связь и попробуйте ещё раз.');});
  };
  const td=$('sTrackDeny');
  if(td)td.onchange=()=>{
  const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
- dd.trackDeny=!!td.checked;save();
- alert(dd.trackDeny?'Трекинг запрещён — клиент не увидит машину':'Трекинг разрешён — клиент увидит машину на карте');
+ const snap=_drvSnapState();
+ dd.trackDeny=!!td.checked;
+ const want=dd.trackDeny;
+ /* v156-fix10 (AUD-17): необязательное поле — пишем отдельно, при ошибке откат и сообщение */
+ Promise.resolve(_drvHandleWrites([{kind:'me',field:'trackDeny',p:putDrvField('trackDeny',!!want)}],snap)).then(r=>{
+  if(r&&r.ok)alert(want?'Трекинг запрещён — клиент не увидит машину':'Трекинг разрешён — клиент увидит машину на карте');
+ });
  updTrackWatch();
  };
  const st=$('sSoundTest');
@@ -1995,33 +2488,38 @@ let etaPickId=null;
 function isMyDrvOrder(o){return !!o&&String(o.drvId)===String(uid);}
 function offerRejectedByMe(o){
  if(!o||role!=='drv')return false;
+ if(o.status&&o.status!=='new')return false; /* v156-fix10: принятый/завершённый заказ не скрываем из-за старого отказа/offer */
+ if(!o.offer||typeof o.offer!=='object')return false; /* v156-fix10 (AUD-16): без offer (ручное назначение) всегда видно */
  const rb=o.rejectedBy;if(!rb||typeof rb!=='object')return false;
  const t=+rb[String(uid)]||0;if(!t)return false;
- const oa=(o.offer&&+o.offer.at)||0;
- if(o.offer&&o.offer.forced&&oa>t)return false; /* принудительное назначение после отказа — показываем снова */
- return !o.offer||t>=oa; /* отказ на текущем предложении (или ручное назначение без offer) — скрываем */
+ const oa=+o.offer.at||0;
+ if(o.offer.forced&&oa>t)return false; /* принудительное назначение после отказа — показываем снова */
+ return t>=oa; /* скрываем только отказ на актуальном активном предложении */
 }
 function rejectOrder(id){
  const o=S.orders.find(x=>String(x.id)===String(id));if(!o||role!=='drv')return;
  if(!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ отклонить нельзя */
  if(o.status!=='new')return;
  if(o.offer&&o.offer.forced)return; /* принудительное назначение отклонить нельзя */
- const t=Date.now();
- o.rejectedBy=Object.assign({},(o.rejectedBy&&typeof o.rejectedBy==='object')?o.rejectedBy:{});
- o.rejectedBy[String(uid)]=t;
- try{rootDb.child('drv/'+uid+'/rej/'+id).set(t).catch(()=>{});}catch(e){}
- save(); /* копия с rejectedBy уходит в drv/<uid>/orders/<id>; мост переводит заказ следующему */
- beep();
-}
+ const snap=_drvSnapState();
+ const t=nowTs();
+  o.rejectedBy=Object.assign({},(o.rejectedBy&&typeof o.rejectedBy==='object')?o.rejectedBy:{});
+  o.rejectedBy[String(uid)]=t;
+  try{rootDb.child('drv/'+uid+'/rej/'+id).set(t).catch(err=>{try{console.warn('[rej]',err);}catch(e){}});}catch(e){}
+ const _pr=save(snap); /* копия с rejectedBy уходит в drv/<uid>/orders/<id>; мост переводит заказ следующему */
+  beep();
+ return _pr;
+ }
 function pickEta(id){
  if(role==='drv'){const o0=S.orders.find(x=>String(x.id)===String(id));if(!o0||!isMyDrvOrder(o0))return;}
  etaPickId=(String(etaPickId)===String(id))?null:id;render();
 }
-function acceptEta(id,m){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): принять чужой нельзя */if(m!==null&&m!==undefined&&m!==''){const n=Number(m);if(!isFinite(n)||n<0||n>1440)return;m=n;}else m=null;o.eta=m;o.eta_min=m;etaPickId=null; /* v154-fix2 (T7): ETA (мин) в o.eta и o.eta_min; v156 (Q9): m=null — «Без времени» (принятие не блокируется) */
- if(o.status==='new')setStatus(id,'acc',m);else{o.statusT=Date.now();save();beep();}}
+function acceptEta(id,m){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): принять чужой нельзя */if(m!==null&&m!==undefined&&m!==''){const n=Number(m);if(!isFinite(n)||n<0||n>1440)return;m=n;}else m=null;const snap=(role==='drv')?_drvSnapState():null;o.eta=m;o.eta_min=m;etaPickId=null; /* v154-fix2 (T7): ETA (мин) в o.eta и o.eta_min; v156 (Q9): m=null — «Без времени» (принятие не блокируется) */
+ if(o.status==='new')return setStatus(id,'acc',m);else{o.statusT=nowTs();const _pr=save(snap);beep();return _pr;}}
 function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return; /* v154 (аудит): заказ мог исчезнуть */
  if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ принять/изменить нельзя */
  if(o.status==='done'||o.status==='dec')return; /* v156-fix9 AUD-03: терминальный статус не меняем */
+ const snap=(role==='drv')?_drvSnapState():null;
  if(st==='dec'){o.status='dec';o.eta=null;o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);} /* v156-fix9 AUD-14: закрыть ожидание и зафиксировать waitFee */
  if(st==='acc'){
  /* v154-fix2 (T7): водитель может принять СЛЕДУЮЩИЙ заказ, будучи на заказе (с ETA), но не более MAX_ACTIVE_ORDERS активных (new/acc/way) */
@@ -2030,13 +2528,14 @@ function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id
  o.accT=nowS();o.eta=safeEta(etaM);if(o.eta!=null)o.eta_min=o.eta;}
  if(st==='way'){o.wayT=nowS();fixWait(o);waitOnWay(o);} /* v156-fix5 (P12): ожидание на подаче закрыто, «Поехали» */
  if(st==='done'){o.doneT=nowS();fixWait(o);waitOnDone(o);} /* v156-fix5 (P12): финал — закрыть активное ожидание и зафиксировать сумму */
- o.statusT=Date.now();o.status=st;
- if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);if(st==='done'||st==='dec')_tp.set({st:st,t:nowS()}).catch(()=>{});else _tp.update({st:st,t:nowS()}).catch(()=>{});}
+ o.statusT=nowTs();o.status=st;
+ if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);if(st==='done'||st==='dec')_tp.set({st:st,t:nowTs()}).catch(()=>{});else _tp.update({st:st,t:nowTs()}).catch(()=>{});}
  if(role==='drv')updTrackWatch();
- save();beep();}
+ const _pr=save(snap);beep();return _pr;}
 function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite||o.status!=='acc')return;
  if(role==='drv'&&!isMyDrvOrder(o))return;
- o.onSite=true;o.onSiteT=nowS();waitStartPickup(o);o.statusT=Date.now();save();beep();} /* v156-fix5 (P12): старт ожидания на подаче */
+ const snap=(role==='drv')?_drvSnapState():null;
+ o.onSite=true;o.onSiteT=nowS();waitStartPickup(o);o.statusT=nowTs();const _pr=save(snap);beep();return _pr;} /* v156-fix5 (P12): старт ожидания на подаче */
 let lastSiteCheck=0;
 function checkSite(id,lat,lon){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  const b=findPt(o.status==='way'?o.to:o.from);if(!b)return;const d=distM([lat,lon],b);if(d<150)markOnSite(id);}
@@ -2049,7 +2548,7 @@ function siteAutoCheck(){
  const now=Date.now();if(now-lastSiteCheck<15000)return;lastSiteCheck=now;
  if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>{checkSite(w.id,p.coords.latitude,p.coords.longitude);},()=>{},{enableHighAccuracy:true,timeout:8000,maximumAge:20000});
 }
-function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;o.status='dec';o.eta=null;o.statusT=Date.now();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save();}
+function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;const snap=(role==='drv')?_drvSnapState():null;o.status='dec';o.eta=null;o.statusT=nowTs();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save(snap);}
 
 /* ---- live-трекинг машин (v137) ---- */
 let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0,tWatchErr=null,tWatchRetry=null,tWatchErrOid=null,tWatchTgt=null,tInsT=null;
@@ -3140,12 +3639,13 @@ function waitStartStop(id){
  const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
  if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
  if(o.status!=='way')return false; /* только в активной поездке; вне поездки «Ждать» заблокировано */
+ const snap=_drvSnapState();
  waitEnsure(o);
  if(waitActiveSeg(o))return false;
  o.waits.push({kind:'stop',start:nowS(),end:null});
- o.statusT=Date.now();
+ o.statusT=nowTs();
  waitStoreTotals(o);
- save();beep();
+ save(snap);beep();
  return true;
 }
 function waitResumeStop(id){
@@ -3154,10 +3654,11 @@ function waitResumeStop(id){
  if(o.status!=='way')return false;
  const seg=waitActiveSeg(o);
  if(!seg||seg.kind!=='stop')return false;
+ const snap=_drvSnapState();
  seg.end=nowS();
- o.statusT=Date.now();
+ o.statusT=nowTs();
  waitStoreTotals(o,seg.end);
- save();beep();
+ save(snap);beep();
  return true;
 }
 function waitViewOrder(o,isDrv){
@@ -3340,6 +3841,7 @@ function render(){
  siteAutoCheck();
  }
  if(role==='disp'){
+ try{editOrderLive();}catch(e){} /* v156-fix10: eDrv/форма следуют live-данным; done/dec/удаление закрывают форму */
  if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>{const f=uDocsFlags(USERS[d.id]);return !!f.license;})?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Фото прав всех водителей</button>':'';
  $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
  /* v156-fix4 (P2): карточка водителя и действия — в одной карточке (отдельного блока «Документы водителей» / #docsBox больше нет) */
@@ -3528,6 +4030,10 @@ function distM(a,b){const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1]
 let srvOff=0;
 try{firebase.database().ref('.info/serverTimeOffset').on('value',s=>{srvOff=+s.val()||0;});}catch(e){}
 function nowS(){return Date.now()+srvOff;}
+/* v156-fix10 (AUD-25/26): клиентские метки времени — по серверному времени (serverTimeOffset),
+   явно будущий/битый offset (дальше недели от локального времени) не пишем. Неделя, а не 5 минут:
+   телефон с отставшими часами на несколько минут/часов должен получать корректное серверное время. */
+function nowTs(){let t=0;try{t=+nowS();}catch(e){}const d=Date.now();if(!isFinite(t)||t<=0)return d;if(t>d+604800000)return d;return Math.round(t);}
 let rMap=null,rWatch=null,rSteps=[],rIdx=0,rDest=null,rPos=null,rLine=null,rPosMarker=null,rRecalcT=0,rUserDragged=0,rPrev=null,rHeadDeg=null,rBuiltFrom=null,rFollow=0,rFollowed=0,rFollowT=0,rProgZoom=0,rBuildT=0;
 function manIcon(st){const m=(st&&st.maneuver)||{};const t=m.type||'';const md=m.modifier||'';
  if(t==='arrive')return '🏁';if(t==='depart')return '⬆';if(t==='roundabout'||t==='rotary')return '⭮';
@@ -3688,7 +4194,9 @@ function closeRouteMap(){
 try{['resize','orientationchange'].forEach(ev=>{window.addEventListener(ev,()=>{if(rMap)try{rMap.invalidateSize();}catch(e){}});});}catch(e){}
 try{document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&rMap)setTimeout(()=>{try{if(rMap)rMap.invalidateSize();}catch(e){}},60);});}catch(e){}
 const CHIEF_UID='G6rkaawZe2gVKpAIF8ANkx16hnp1';
-function isChief(){return role==='disp'&&(!!(profile&&profile.chief)||uid===CHIEF_UID);}
+/* v156-fix10 (AUD-18): chief-права по rules v8 даёт ТОЛЬКО taxi_users/<uid>/chief===true; uid-фолбэк убран,
+   чтобы после live-снятия флага не оставалось chief-кнопок/вкладок с мёртвыми правами. */
+function isChief(){return role==='disp'&&!!(profile&&profile.chief);}
 const PAYEE={name:'ИП Чистяков Павел Геннадьевич',short:'ИП ЧИСТЯКОВ ПАВЕЛ ГЕННАДЬЕВИЧ',inn:'636706583745',ogrn:'325632700022782',acc:'40802810454740007649',accPretty:'40802 810 4 5474 0007649',bank:'ПОВОЛЖСКИЙ БАНК ПАО СБЕРБАНК',bic:'043601607',purpose:'Оплата комиссии такси'};
 function payCommCopy(){
  const t='Получатель: '+PAYEE.short+'\nИНН: '+PAYEE.inn+'\nСчёт: '+PAYEE.accPretty+'\nБанк: '+PAYEE.bank+'\nБИК: '+PAYEE.bic+'\nНазначение: '+PAYEE.purpose;
@@ -5493,6 +6001,12 @@ let GEO_TIMEOUT_MS=5000;
 let GEO_UA='TaxiRozhdestveno/156 (chistp007@mail.ru)';
 let geoLastReqAt=0, geoChain=Promise.resolve(), geoFailStreak=0, geoAlertSent=false;
 let zoneAutoSeqNew=0, zoneAutoSeqEdit=0, zoneAutoTimerNew=null, zoneAutoTimerEdit=null, zoneEditAutoVal='';
+/* v156-fix10 (AUD-15): токен актуальности поднимается НА КАЖДЫЙ ввод/смену флага/очистку (до дебаунса),
+   а pending-токен показывает, что актуальный авторасчёт ещё отложен/в полёте (сохранение блокируется). */
+let zoneAutoPendNew=0, zoneAutoPendEdit=0;
+const ZONE_AUTO_PENDING_HINT='⏳ Считаем цену по адресу…';
+function zoneAutoBusyNew(){return !zoneNewManual&&(zoneAutoTimerNew!=null||!!zoneAutoPendNew);}
+function zoneAutoBusyEdit(){return !zoneEditManual&&(zoneAutoTimerEdit!=null||!!zoneAutoPendEdit);}
 const ZONE_NO_HINT='нет зоны — введи цену вручную';
 function geoNormKey(s){return String(s==null?'':s).toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();}
 function geoCacheRead(){try{const raw=(typeof localStorage!=='undefined')?localStorage.getItem(GEO_CACHE_KEY):null;const o=raw?JSON.parse(raw):{};return (o&&typeof o==='object'&&!Array.isArray(o))?o:{};}catch(e){return {};}}
@@ -5561,10 +6075,26 @@ async function zoneSuggestPriceAsync(fromName,toName){
 }
 function zoneScheduleAutoNew(){
  if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}
+ zoneAutoPendNew=++zoneAutoSeqNew; /* v156-fix10 AUD-15: старый ответ (геокод/зона) становится неактуальным сразу */
+ if(!zoneNewManual){
+  try{
+   const p=$('oPrice');
+   if(p){const cur=String(p.value||'').trim();if(cur!==''&&cur===zoneNewAutoVal){p.value='';zoneNewAutoVal='';}}
+   zoneHintNew(ZONE_AUTO_PENDING_HINT);
+  }catch(e){}
+ }
  zoneAutoTimerNew=setTimeout(()=>{zoneAutoTimerNew=null;try{zoneAutoPriceNew();}catch(e){}},GEO_DEBOUNCE_MS);
 }
 function zoneScheduleAutoEdit(){
  if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}
+ zoneAutoPendEdit=++zoneAutoSeqEdit; /* v156-fix10 AUD-15 */
+ if(!zoneEditManual){
+  try{
+   const p=$('ePrice');
+   if(p){const cur=String(p.value||'').trim();if(cur!==''&&cur===zoneEditAutoVal){p.value='';zoneEditAutoVal='';}}
+   zoneHintEdit(ZONE_AUTO_PENDING_HINT);
+  }catch(e){}
+ }
  zoneAutoTimerEdit=setTimeout(()=>{zoneAutoTimerEdit=null;try{zoneAutoPriceEdit(false);}catch(e){}},GEO_DEBOUNCE_MS);
 }
 
@@ -5577,13 +6107,13 @@ function zoneHintEdit(msg){
 }
 async function zoneAutoPriceNew(){
  if(ROAD_TARIFF_ON){try{return roadAutoPriceNew();}catch(e){return {ok:false,reason:'error'};}}
+ const my=++zoneAutoSeqNew;zoneAutoPendNew=my;
  try{
   const f=$('oFrom'),t=$('oTo'),p=$('oPrice');
   if(!f||!t||!p)return {ok:false,reason:'no_form'};
   const from=String(f.value||'').trim(),to=String(t.value||'').trim();
   if(!from&&!to&&!String(p.value||'').trim()){zoneNewManual=false;zoneNewAutoVal='';}
   if(!from||!to){if(!zoneNewManual)zoneHintNew('');return {ok:false,reason:'empty'};}
-  const my=++zoneAutoSeqNew;
   const res=await zoneSuggestPriceAsync(from,to);
   if(my!==zoneAutoSeqNew)return res; /* адрес уже сменился — устаревший ответ не применяем */
   if(zoneNewManual)return res; /* ручная цена (fix5 P10) приоритетнее зоны/геокода */
@@ -5597,16 +6127,17 @@ async function zoneAutoPriceNew(){
   }
   return res;
  }catch(e){return {ok:false,reason:'error'};}
+ finally{if(my===zoneAutoSeqNew)zoneAutoPendNew=0;}
 }
 async function zoneAutoPriceEdit(reset){
  if(ROAD_TARIFF_ON){try{return roadAutoPriceEdit(reset);}catch(e){return {ok:false,reason:'error'};}}
+ if(reset){zoneEditManual=false;zoneEditAutoVal='';zoneAutoSeqEdit++;zoneAutoPendEdit=0;if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}zoneHintEdit('');return {ok:true,reset:true};}
+ const my=++zoneAutoSeqEdit;zoneAutoPendEdit=my;
  try{
-  if(reset){zoneEditManual=false;zoneEditAutoVal='';zoneAutoSeqEdit++;if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}zoneHintEdit('');return {ok:true,reset:true};}
   const f=$('eFrom'),t=$('eTo'),p=$('ePrice');
   if(!f||!t||!p)return {ok:false,reason:'no_form'};
   const from=String(f.value||'').trim(),to=String(t.value||'').trim();
   if(!from||!to){if(!zoneEditManual)zoneHintEdit('');return {ok:false,reason:'empty'};}
-  const my=++zoneAutoSeqEdit;
   const res=await zoneSuggestPriceAsync(from,to);
   if(my!==zoneAutoSeqEdit)return res;
   if(zoneEditManual)return res; /* ручная цена приоритетнее */
@@ -5620,10 +6151,14 @@ async function zoneAutoPriceEdit(reset){
   zoneHintEdit(ZONE_NO_HINT);
   return res;
  }catch(e){return {ok:false,reason:'error'};}
+ finally{if(my===zoneAutoSeqEdit)zoneAutoPendEdit=0;}
 }
 function zoneMarkNewManual(){zoneNewManual=true;if(typeof roadMarkNewManual==='function')roadMarkNewManual();} /* v156-fix5 (P10): делегат и для дорожного тарифа */
-function zoneMarkEditManual(){zoneEditManual=true;zoneHintEdit('');if(typeof roadMarkEditManual==='function')roadMarkEditManual();}
-function zoneResetNewForm(){zoneNewManual=false;zoneNewAutoVal='';zoneAutoSeqNew++;if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}}
+/* v156-fix10 AUD-15: ручной ввод отменяет отложенный/идущий авторасчёт (старый ответ не применится) */
+const _zoneMarkNewManual0=zoneMarkNewManual;
+zoneMarkNewManual=function(){_zoneMarkNewManual0();zoneAutoSeqNew++;zoneAutoPendNew=0;if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}};
+function zoneMarkEditManual(){zoneEditManual=true;zoneHintEdit('');zoneAutoSeqEdit++;zoneAutoPendEdit=0;if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}if(typeof roadMarkEditManual==='function')roadMarkEditManual();}
+function zoneResetNewForm(){zoneNewManual=false;zoneNewAutoVal='';zoneAutoSeqNew++;zoneAutoPendNew=0;if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}}
 function zoneResetNewFormIfEmpty(){
  try{
   const f=$('oFrom'),t=$('oTo'),p=$('oPrice');

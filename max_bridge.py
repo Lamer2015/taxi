@@ -54,7 +54,7 @@
 
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
-import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math
+import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math, copy as _copy
 from http.server import BaseHTTPRequestHandler, HTTPServer
 import urllib.request, urllib.parse, urllib.error
 import ssl as _ssl
@@ -709,7 +709,7 @@ def unassign_body_for(o):
     route = (str(a) + " → " + str(b)) if (a or b) else "—"
     return "С вас сняли заказ: " + route
 
-def send_driver_notice(target, text, typ, order_key, tokens=None):
+def _send_driver_notice_raw(target, text, typ, order_key, tokens=None):
     """v154-fix2 (T5): личное уведомление ТОЛЬКО водителю target (Firebase uid или id ручного водителя):
     MAX — во все привязанные к нему чаты (chats[chat]["uid"] == target, не muted); FCM push — по его токенам.
     Другим водителям о чужом назначении — ничего. -> (sent, failed).
@@ -755,12 +755,46 @@ def send_driver_notice(target, text, typ, order_key, tokens=None):
     log(f"Заказ {order_key}: уведомление водителю {t} ({typ}) — доставлено {sent} (MAX {max_sent}, push {push_sent})" + (f", ошибок {failed}" if failed else ""))
     return sent, failed
 
+
+def send_driver_notice(target, text, typ, order_key, tokens=None):
+    """v156-fix10: безопасная обёртка — неожиданная ошибка MAX/push не должна ронять цикл раздачи,
+    терять состояние/копии (оффер уже записан) или мешать сохранению queueState. -> (sent, failed)."""
+    try:
+        return _send_driver_notice_raw(target, text, typ, order_key, tokens=tokens)
+    except Exception as e:
+        log(f"уведомление {target} ({typ}) {order_key}: ошибка {e!r}")
+        return 0, 1
+
+
 # ---------------- v156: режим раздачи заказов (all | queue), очередь-карусель, обратка, гео-приоритет ----------------
 Q_MODE_DEFAULT = "all"
 Q_TIMEOUT_DEFAULT = 60
 Q_TIMEOUT_MIN = 5
 Q_TIMEOUT_MAX = 600
 Q_POS_MAX_AGE_MS = 15 * 60 * 1000   # позиция водителя из live-трека считается актуальной 15 минут
+# ---- v156-fix10 (AUD-09/10/23/24/25/26/31/32 + AUD-04 остаточный) ----
+try:
+    Q_ACTIVE_OFFERS_MAX = max(1, int(env("Q_ACTIVE_OFFERS_MAX", "10")))   # AUD-31: глобальный лимит одновременно раздаваемых заказов (all/queue), деф. 10
+except Exception:
+    Q_ACTIVE_OFFERS_MAX = 10
+Q_ALL_KIND = "all"                 # kind broadcast-предложения «всем сразу»
+Q_OFFER_KINDS = ("queue", "forced", "backhaul", "geo")   # queue-режим (не all)
+Q_WRITE_RETRY = 3                  # AUD-24/B-6: попыток записи копии/оффера/мастера
+Q_COPY_MAX_FUTURE_MS = 120000      # statusT/accT/wayT/onSiteT/track: не дальше cycle_now + 120 с
+Q_COPY_MAX_AGE_MS = 24 * 60 * 60 * 1000   # ... и не старше 24 ч (позиция трека — Q_POS_MAX_AGE_MS = 15 мин)
+Q_RECENT_CLOSE_MS = 24 * 60 * 60 * 1000   # wait-clamp: недавно закрытые (≤24 ч) без waitSrvAt — обрабатываем; исторические не трогаем
+Q_WAIT_FREE_MIN = 5                # fix5: подача бесплатно 5 минут
+Q_WAIT_RATE = 10                   # fix5: 10 ₽/минута
+Q_WAIT_SEG_MAX_MS = 24 * 60 * 60 * 1000   # AUD-04: клэмп длительности сегмента ожидания 0..24 ч
+Q_WAIT_ALERT_RATIO = 0.5           # тревога, если |srv-cli|/max(cli,1) > 0.5
+Q_WAIT_ALERT_PATH = "taxi_rozh/orders/_alerts/wait"   # ключи с '_' index игнорирует; master orders пишет бот
+# Поля заказа, которые копия обязана повторять из мастера (водитель их менять не может; прогресс/offer не трогаем).
+Q_COPY_SYNC_FIELDS = ("id", "phone", "from", "to", "addr", "ot", "dst", "price", "priceManual",
+                      "type", "created", "trackKey", "drvId")
+# Белый список полей копии (v8: известные поля копии + защищённые; служебные allExcluded/waitSrvAt в копию не пишем).
+Q_COPY_KEYS = ("id", "phone", "from", "to", "addr", "ot", "dst", "price", "priceManual", "type", "created",
+               "trackKey", "comment", "eta", "eta_min", "status", "statusT", "accT", "wayT", "onSite",
+               "onSiteT", "waits", "rejectedBy", "waitFee", "waitMin", "oTotal", "doneT", "onCloseT")
 # Список обратки по умолчанию (ключи точек — как в ROUTES_RAW/geo_points; сравнение нестрогое: префикс/слово/ё→е).
 # В RTDB: taxi_rozh/settings/backhaulPoints (массив) — Павел может добавлять/убирать без деплоя.
 # Кирпичная в список не входит и дополнительно игнорируется, даже если её туда добавить («туда не ездим»).
@@ -790,6 +824,670 @@ def _q_get(path):
 
 def _q_now_ms():
     return int(time.time() * 1000)
+
+
+# =====================================================================================================
+# v156-fix10: общие хелперы (AUD-24/B-6 проверяемые записи, AUD-25 свежий снимок/B-10 rejectedBy,
+# AUD-04 wait-clamp, AUD-09 all-копии, AUD-31 лимит, AUD-32 смены режима)
+# =====================================================================================================
+def _fb_retry(kind, path, obj, tries=None):
+    """Проверяемая запись с повторами (2–3 попытки). kind: 'put'|'patch'. -> bool."""
+    fn = fb_put if kind == "put" else fb_patch
+    n = max(1, int(tries or Q_WRITE_RETRY))
+    for i in range(n):
+        try:
+            if fn(path, obj):
+                return True
+        except Exception as e:
+            log(f"запись {kind} {path}: исключение {e!r}")
+        if i + 1 < n:
+            time.sleep(0.05)
+    log(f"запись {kind} {path}: не удалась за {n} попыт(ки/ок)")
+    return False
+
+
+def _put_retry(path, obj, tries=None):
+    return _fb_retry("put", path, obj, tries)
+
+
+def _patch_retry(path, obj, tries=None):
+    return _fb_retry("patch", path, obj, tries)
+
+
+def _order_write(order_key, patch):
+    """v156-fix10: запись полей master-заказа с учётом RTDB PATCH-merge.
+    Списки/карты (waits/rejectedBy/allExcluded) и offer заменяем через PUT подпути: PATCH бы слил старые
+    индексы/ключи (например, waits[2] или rejectedBy[u1] остались бы при сокращении). Скаляры — PATCH.
+    order_key — ключ или полный путь taxi_rozh/orders/<k>. -> bool (все записи успешны)."""
+    pth = str(order_key)
+    if not pth.startswith("taxi_rozh/orders/"):
+        pth = f"taxi_rozh/orders/{pth}"
+    p = dict(patch) if isinstance(patch, dict) else {}
+    # 1) списки/карты — только PUT подпути (PATCH бы слил старые индексы/ключи); при сбое — не двигаем остальное
+    for f in ("waits", "rejectedBy", "allExcluded"):
+        if f in p:
+            v = p.pop(f)
+            vv = v if v else None
+            if not _put_retry(f"{pth}/{f}", vv):
+                return False
+    # 2) offer: 6-ключевой queue-offer кладём в общий PATCH (атомарно с drvId/статусом);
+    #    broadcast-дескриптор (targets/excluded/...) — отдельным PUT (PATCH слил бы старые targets-индексы)
+    if "offer" in p:
+        v = p.pop("offer")
+        if isinstance(v, dict):
+            if set(v.keys()) <= {"uid", "at", "until", "forced", "kind", "timeout"} and "uid" in v and "kind" in v:
+                p["offer"] = v
+            else:
+                # None-поля (например, syncComment=None) в RTDB PUT не передаём (null = удаление поля)
+                vv = {kk: vv2 for kk, vv2 in v.items() if vv2 is not None}
+                if not _put_retry(f"{pth}/offer", vv):
+                    return False
+        elif v is None:
+            p["offer"] = None      # PATCH null удаляет узел offer
+        else:
+            return False
+    if p:
+        if not _patch_retry(pth, p):
+            return False
+    return True
+
+
+def _num_or_none(v):
+    """Число из JSON (int/float, не bool; numeric string допускаем для legacy). -> float|None."""
+    if v is None or isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        try:
+            f = float(v)
+        except Exception:
+            return None
+    elif isinstance(v, str):
+        s = v.strip()
+        if not s:
+            return None
+        try:
+            f = float(s)
+        except Exception:
+            return None
+    else:
+        return None
+    if not math.isfinite(f):
+        return None
+    return f
+
+
+def _int_or_none(v):
+    f = _num_or_none(v)
+    if f is None:
+        return None
+    try:
+        return int(f)
+    except Exception:
+        return None
+
+
+def _sane_client_ts(v, cycle_now, max_age_ms=Q_COPY_MAX_AGE_MS, max_future_ms=Q_COPY_MAX_FUTURE_MS):
+    """v156-fix10 (AUD-25/26): разумность клиентского timestamp (statusT/accT/wayT/onSiteT/track t).
+    Не число/0/отрицательное/в будущем дальше cycle_now+120с/старше max_age_ms -> None (игнорируем, не пишем)."""
+    t = _int_or_none(v)
+    if t is None or t <= 0:
+        return None
+    if t > int(cycle_now) + int(max_future_ms):
+        return None
+    if max_age_ms is not None and int(cycle_now) - t > int(max_age_ms):
+        return None
+    return t
+
+
+def _safe_eta(v):
+    """ETA как в index safeEta: null/''/мусор/вне 0..1440 -> None; иначе число."""
+    if v is None or v == "":
+        return None
+    n = _num_or_none(v)
+    if n is None or n < 0 or n > 1440:
+        return None
+    return int(n) if float(n).is_integer() else n
+
+
+def _offer_copy_6(uid, at, until, forced, kind, timeout):
+    """Ровно 6 ключей offer для копии водителя (v8 OFFER_KEYS: uid, at, until, forced, kind, timeout)."""
+    return {"uid": str(uid), "at": int(at), "until": int(until), "forced": bool(forced),
+            "kind": str(kind), "timeout": int(timeout)}
+
+
+def _deep(v):
+    try:
+        return _copy.deepcopy(v)
+    except Exception:
+        return v
+
+
+def _order_copy_from_master(master, uid, offer, status_override=None, fresh_new=False):
+    """Копия заказа для водителя uid: только известные поля копии (Q_COPY_KEYS), drvId=uid,
+    rejectedBy[uid] очищен (B-10), offer — переданный (6 ключей) или отсутствует (offer=None).
+    Служебные поля мастера (allExcluded/waitSrvAt/_alerts) в копию не попадают."""
+    m = master if isinstance(master, dict) else {}
+    cp = {}
+    for f in Q_COPY_KEYS:
+        if f in m:
+            cp[f] = _deep(m.get(f))
+    cp["drvId"] = str(uid)
+    if fresh_new:
+        # новый offer = чистая копия new: старый прогресс/ожидания/ETA из мастера не тащим
+        cp["status"] = "new"
+        for _f in ("accT", "wayT", "doneT", "onCloseT", "onSite", "onSiteT", "waits", "waitFee", "waitMin",
+                   "eta", "eta_min", "statusT"):
+            cp.pop(_f, None)
+    elif status_override is not None:
+        cp["status"] = str(status_override)
+    elif "status" not in cp:
+        cp["status"] = str(m.get("status") or "new")
+    rb = cp.get("rejectedBy")
+    if isinstance(rb, dict):
+        rb = {k: v for k, v in rb.items() if str(k) != str(uid)}
+        if rb:
+            cp["rejectedBy"] = rb
+        else:
+            cp.pop("rejectedBy", None)
+    if offer is not None:
+        cp["offer"] = _offer_copy_6(offer.get("uid"), offer.get("at"), offer.get("until"),
+                                    offer.get("forced"), offer.get("kind"), offer.get("timeout"))
+    else:
+        cp.pop("offer", None)
+    return cp
+
+
+def _drv_orders_of(drv_raw, uid):
+    """orders-узел водителя из снимка taxi_rozh/drv (или None)."""
+    if not isinstance(drv_raw, dict):
+        return None
+    ent = drv_raw.get(str(uid))
+    if not isinstance(ent, dict):
+        return None
+    oo = ent.get("orders")
+    return oo if isinstance(oo, dict) else None
+
+
+def _copy_from_drv_raw(drv_raw, uid, order_key):
+    oo = _drv_orders_of(drv_raw, uid)
+    if not isinstance(oo, dict):
+        return None
+    c = oo.get(str(order_key))
+    return c if isinstance(c, dict) else None
+
+
+def _rej_marker_from_drv_raw(drv_raw, uid, order_key):
+    """Маркер отказа drv/<uid>/rej/<k> из снимка drv (без часов: важно только наличие/значение)."""
+    if not isinstance(drv_raw, dict):
+        return None
+    ent = drv_raw.get(str(uid))
+    if not isinstance(ent, dict):
+        return None
+    rej = ent.get("rej")
+    if not isinstance(rej, dict):
+        return None
+    v = rej.get(str(order_key))
+    if v in (None, "", False, 0):
+        return None
+    return v
+
+
+def _rej_ts(raw, cycle_now):
+    """Timestamp отказа: числовое значение маркера/rejectedBy, иначе cycle_now (без сравнения с часами)."""
+    t = _int_or_none(raw)
+    return t if t is not None and t > 0 else int(cycle_now)
+
+
+def _read_order_fresh(order_key):
+    """Свежее чтение master-заказа (AUD-25). -> dict | None (удалён) | _UNSET (ошибка чтения)."""
+    try:
+        return fb_get(f"taxi_rozh/orders/{order_key}")
+    except FbError as e:
+        log(f"Заказ {order_key}: свежее чтение не удалось — действие отложено: {e}")
+        return _UNSET
+
+
+def _is_open_order(o):
+    return isinstance(o, dict) and str(o.get("status") or "") not in ("done", "dec")
+
+
+def _active_offer_count(orders, keys):
+    """AUD-31: число одновременно раздаваемых заказов = открытые master.offer:
+    queue/forced/backhaul/geo (props) + all-broadcast с непустыми targets. -> int"""
+    n = 0
+    for k in (keys or ()):
+        o = orders.get(k) if isinstance(orders, dict) else None
+        if not _is_open_order(o):
+            continue
+        off = o.get("offer")
+        if not isinstance(off, dict):
+            continue
+        if str(off.get("kind") or "") == Q_ALL_KIND:
+            tgt = off.get("targets")
+            if isinstance(tgt, list) and len([x for x in tgt if x]) > 0:
+                n += 1
+        elif off.get("uid"):
+            n += 1
+    return n
+
+
+def _cleanup_stale_copies(orders, drv_raw):
+    """v156-fix10 (AUD-24/25, B-6): чистка driver-копий по снимку drv.
+    Держим только: копию текущего/последнего назначения (uid==master.drvId) ИЛИ (при all-broadcast без drvId)
+    копии targets. Остальное (фантомы после переназначения/terminal/отказа/снятия) — удаляем.
+    -> список удалённых (uid, key)."""
+    removed = []
+    if not isinstance(drv_raw, dict):
+        return removed
+    for uid, ent in list(drv_raw.items()):
+        u = str(uid)
+        if u.startswith("_") or not isinstance(ent, dict):
+            continue
+        oo = ent.get("orders")
+        if not isinstance(oo, dict):
+            continue
+        for k in list(oo.keys()):
+            kk = str(k)
+            if kk.startswith("_"):
+                continue
+            cp = oo.get(k)
+            if cp is None:
+                continue
+            keep = False
+            o = orders.get(kk) if isinstance(orders, dict) else None
+            if isinstance(o, dict):
+                d = str(o.get("drvId") or "")
+                off = o.get("offer")
+                if d:
+                    keep = (u == d)   # текущее/последнее назначение (в т.ч. terminal — история водителя + wait-clamp)
+                elif isinstance(off, dict) and str(off.get("kind") or "") == Q_ALL_KIND:
+                    tgt = off.get("targets")
+                    keep = isinstance(tgt, list) and (u in [str(x) for x in tgt])
+            if keep:
+                continue
+            if _put_retry(f"taxi_rozh/drv/{u}/orders/{kk}", None):
+                removed.append((u, kk))
+    if removed:
+        log("копии: удалены устаревшие/фантомные: " + ", ".join(f"{u}/{k}" for u, k in removed[:20])
+            + (f" (+{len(removed) - 20})" if len(removed) > 20 else ""))
+    return removed
+
+
+# ---------------- AUD-04: серверный пересчёт ожиданий (wait-clamp) ----------------
+def _wait_segments(o):
+    """Сегменты ожидания: o.waits (список или числовой dict из REST) либо fallback fix5 waitEnsure
+    (onSiteT + wayT/doneT; для acc end=null). -> (list, fallback_used)"""
+    o = o if isinstance(o, dict) else {}
+    w = o.get("waits")
+    segs = None
+    if isinstance(w, (list, tuple)):
+        segs = list(w)
+    elif isinstance(w, dict):
+        try:
+            its = sorted(w.items(), key=lambda kv: int(float(kv[0])))
+            segs = [v for _, v in its]
+        except Exception:
+            segs = None
+    if segs is not None:
+        return segs, False
+    on = _num_or_none(o.get("onSiteT"))
+    if on is None or on <= 0:
+        return [], True
+    end = None
+    if str(o.get("status") or "") != "acc":
+        end = _num_or_none(o.get("wayT"))
+        if end is None:
+            end = _num_or_none(o.get("doneT"))
+    return [{"kind": "pickup", "start": on, "end": end}], True
+
+
+def wait_clamp_calc(o, close_ms=None, cycle_now=None):
+    """v156-fix10 (AUD-04, чистая функция): серверный пересчёт ожиданий по o.waits.
+    fix5: подача (pickup) — 5 мин бесплатно, далее 10 ₽/мин; остановка (stop) — с 1-й минуты; ceil оплачиваемых минут;
+    сумма сегментов. Клэмп: длительность каждого сегмента 0..24 ч; end null -> close_ms; end<start/мусор -> 0;
+    end позже close_ms подрезается до close_ms (ожидание после закрытия не оплачивается).
+    -> dict {fee, min, ms, segs, bad, clamped, fallback, close}."""
+    o = o if isinstance(o, dict) else {}
+    close = _num_or_none(close_ms)
+    if close is None or close <= 0:
+        close = _num_or_none(cycle_now)
+    if close is None or close <= 0:
+        close = _q_now_ms()
+    close = int(close)
+    raw_segs, fallback = _wait_segments(o)
+    total_ms = total_min = total_fee = 0
+    bad = clamped = segs_out = 0
+    for seg in raw_segs:
+        if not isinstance(seg, dict):
+            bad += 1
+            continue
+        kind = str(seg.get("kind") or "pickup").strip().lower()
+        if kind not in ("pickup", "stop"):
+            kind = "pickup"   # неизвестный вид — как подача (есть бесплатные 5 мин; безопаснее для клиента)
+        st = _num_or_none(seg.get("start"))
+        if st is None or st <= 0:
+            bad += 1
+            continue
+        en_raw = seg.get("end")
+        if en_raw is None:
+            en = close
+        else:
+            en = _num_or_none(en_raw)
+            if en is None:
+                bad += 1
+                en = st      # мусорный end -> нулевая длительность
+        if en > close:
+            en = close       # не оплачиваем ожидание после закрытия/в будущем
+            clamped += 1
+        dur = en - st
+        if dur < 0:
+            bad += 1
+            dur = 0
+        if dur > Q_WAIT_SEG_MAX_MS:
+            clamped += 1
+            dur = Q_WAIT_SEG_MAX_MS
+        dur = int(dur)
+        free_ms = Q_WAIT_FREE_MIN * 60000 if kind == "pickup" else 0
+        paid = max(0, dur - free_ms)
+        mn = (paid + 59999) // 60000 if paid > 0 else 0
+        total_ms += dur
+        total_min += mn
+        total_fee += mn * Q_WAIT_RATE
+        segs_out += 1
+    return {"fee": int(total_fee), "min": int(total_min), "ms": int(total_ms), "segs": segs_out,
+            "bad": int(bad), "clamped": int(clamped), "fallback": bool(fallback), "close": close}
+
+
+def _wait_close_time(o, st, cycle_now):
+    """Время закрытия для wait-clamp: doneT (done) / onCloseT (dec), если разумно; иначе cycle_now."""
+    f = "doneT" if st == "done" else "onCloseT"
+    # старый doneT у перехода open->done допустим (исторические без перехода отсеиваются в _wait_sweep до вызова)
+    t = _sane_client_ts(o.get(f), cycle_now, max_age_ms=None)
+    return int(t) if t is not None else int(cycle_now)
+
+
+def _wait_raise_alert(order_key, o, srv, cli_fee, cli_min, cycle_now):
+    """Тревога в taxi_rozh/orders/_alerts/wait/<orderKey> (ключи '_' index игнорирует). Не блокирует цикл."""
+    diff = int(srv["fee"]) - int(cli_fee)
+    ratio = abs(diff) / max(float(cli_fee), 1.0)
+    alert = {"order": str(order_key), "uid": str(o.get("drvId") or ""), "at": int(cycle_now),
+             "srvFee": int(srv["fee"]), "srvMin": int(srv["min"]), "cliFee": int(cli_fee), "cliMin": int(cli_min),
+             "diff": diff, "ratio": round(ratio, 4), "kind": "wait_mismatch"}
+    ok = _put_retry(f"{Q_WAIT_ALERT_PATH}/{order_key}", alert)
+    log(f"wait-alert {order_key}: server={srv['fee']}₽/{srv['min']}мин, client={cli_fee}₽/{cli_min}мин, "
+        f"diff={diff}₽ (ratio={ratio:.2f})" + ("" if ok else " — НЕ записана (повтор?)"))
+    return ok
+
+
+def _wait_apply_terminal(order_key, o, cycle_now, uid=None):
+    """v156-fix10 (AUD-04): пересчитать и зафиксировать waitFee/waitMin terminal-master (done/dec), идемпотентно.
+    Не доверяет waitFee/waitMin/waits-хвостам копии: считает wait_clamp_calc; пишет waitSrvAt (master, не в копию).
+    Сравнивает серверную сумму с клиентской (master.waitFee до перезаписи): >50% (или cli<=0, srv>0) -> тревога.
+    При наличии копии водителя обновляет и её waitFee/waitMin (privileged, без новых полей).
+    -> dict результата | None (не terminal/уже обработан/ошибка записи)."""
+    if not isinstance(o, dict):
+        return None
+    st = str(o.get("status") or "")
+    if st not in ("done", "dec"):
+        return None
+    if o.get("waitSrvAt"):
+        return None   # уже посчитано ранее — не пересчитываем/не алертим каждый цикл
+    close = _wait_close_time(o, st, cycle_now)
+    srv = wait_clamp_calc(o, close, cycle_now)
+    cli_fee_n = _num_or_none(o.get("waitFee"))
+    cli_fee = int(cli_fee_n) if (cli_fee_n is not None and cli_fee_n > 0) else 0
+    cli_min_n = _num_or_none(o.get("waitMin"))
+    cli_min = int(cli_min_n) if (cli_min_n is not None and cli_min_n > 0) else 0
+    patch = {"waitFee": int(srv["fee"]), "waitMin": int(srv["min"]), "waitSrvAt": int(cycle_now)}
+    if st == "done" and not o.get("doneT"):
+        patch["doneT"] = close
+    if st == "dec" and not o.get("onCloseT"):
+        patch["onCloseT"] = close
+    if not _order_write(f"taxi_rozh/orders/{order_key}", patch):
+        log(f"wait-clamp {order_key}: запись waitFee/waitMin не удалась — повтор на следующем цикле")
+        return None
+    o.update(patch)
+    alert = (cli_fee <= 0 and srv["fee"] > 0) or (abs(srv["fee"] - cli_fee) / max(float(cli_fee), 1.0) > Q_WAIT_ALERT_RATIO)
+    if alert:
+        _wait_raise_alert(order_key, o, srv, cli_fee, cli_min, cycle_now)
+    log(f"wait-clamp {order_key}: {st}; waits={srv['segs']}сегм"
+        + (" (fallback)" if srv["fallback"] else "") + (f", клэмпов {srv['clamped']}" if srv["clamped"] else "")
+        + (f", мусорных {srv['bad']}" if srv["bad"] else "")
+        + f" -> waitFee={srv['fee']}₽ waitMin={srv['min']} (client {cli_fee}₽/{cli_min})"
+        + (" [ALERT]" if alert else ""))
+    # копия водителя (если есть): обновляем waitFee/waitMin для консистентности; новых полей не добавляем
+    target = str(uid or o.get("drvId") or "")
+    if target:
+        cp = _q_get(f"taxi_rozh/drv/{target}/orders/{order_key}")
+        if isinstance(cp, dict):
+            if cp.get("waitFee") != int(srv["fee"]) or cp.get("waitMin") != int(srv["min"]):
+                if not _patch_retry(f"taxi_rozh/drv/{target}/orders/{order_key}",
+                                    {"waitFee": int(srv["fee"]), "waitMin": int(srv["min"])}):
+                    log(f"wait-clamp {order_key}: копия {target} не обновлена (waitFee/waitMin)")
+    return {"srv": srv, "cliFee": cli_fee, "cliMin": cli_min, "alert": bool(alert), "close": close, "patch": patch}
+
+
+def _wait_sweep(orders, keys, cycle_now, closed_keys=None):
+    """wait-clamp по terminal-master: (а) переход open->done/dec в этом цикле (closed_keys) — всегда;
+    (б) недавно закрытые (doneT/onCloseT в пределах Q_RECENT_CLOSE_MS) без waitSrvAt — один раз;
+    исторические (>24 ч) без перехода и без waitSrvAt не трогаем (AUD-04 + производительность).
+    -> список обработанных ключей."""
+    done = []
+    ck = set(str(x) for x in (closed_keys or ()))
+    for k in sorted(keys or ()):
+        o = orders.get(k)
+        if not isinstance(o, dict):
+            continue
+        st = str(o.get("status") or "")
+        if st not in ("done", "dec") or o.get("waitSrvAt"):
+            continue
+        kk = str(k)
+        if kk not in ck:
+            f = "doneT" if st == "done" else "onCloseT"
+            ct = _int_or_none(o.get(f))
+            if ct is None or ct <= 0:
+                continue
+            if ct > int(cycle_now) + Q_COPY_MAX_FUTURE_MS:
+                continue
+            if int(cycle_now) - ct > Q_RECENT_CLOSE_MS:
+                continue   # исторический терминал — не пересчитываем/не алертим
+        if _wait_apply_terminal(kk, o, cycle_now) is not None:
+            done.append(kk)
+    return done
+
+
+def _progress_patch_from_copy(master, copy, uid, cycle_now, include_drv=True):
+    """AUD-09/26: patch мастера из копии водителя: только разрешённый прогресс/waits/comment/eta.
+    doneT/onCloseT/statusT для terminal ставит мост (cycle_now); waitFee/waitMin/oTotal/offer не берём.
+    Нездоровые timestamps/eta игнорируются (лог в warn). -> (patch, warn, cst)"""
+    m = master if isinstance(master, dict) else {}
+    c = copy if isinstance(copy, dict) else {}
+    patch = {}
+    if include_drv and uid not in (None, ""):
+        patch["drvId"] = str(uid)
+    cst = str(c.get("status") or "").strip()
+    if cst in ("new", "acc", "way", "done", "dec"):
+        patch["status"] = cst
+    warn = []
+    for f in ("accT", "wayT", "onSiteT"):
+        if f in c:
+            v = _sane_client_ts(c.get(f), cycle_now)
+            if v is not None:
+                patch[f] = v
+            elif c.get(f) not in (None, ""):
+                warn.append(f)
+    if "statusT" in c:
+        v = _sane_client_ts(c.get("statusT"), cycle_now)
+        if v is not None:
+            patch["statusT"] = v
+        elif c.get("statusT") not in (None, ""):
+            warn.append("statusT")
+    if c.get("onSite") is True:
+        patch["onSite"] = True
+    for f in ("eta", "eta_min"):
+        if f in c:
+            v = _safe_eta(c.get(f))
+            if v is not None:
+                patch[f] = v
+            elif c.get(f) in (None, ""):
+                patch[f] = None   # «Без времени» / очистка
+            else:
+                warn.append(f)
+    if "waits" in c:
+        w = c.get("waits")
+        wl = None
+        if isinstance(w, (list, tuple)):
+            wl = list(w)
+        elif isinstance(w, dict):
+            try:
+                wl = [w[x] for x in sorted(w.keys(), key=lambda z: int(float(z)))]
+            except Exception:
+                wl = None
+            if wl is not None and not all(isinstance(x, dict) for x in wl):
+                wl = None
+        if wl is not None and len(wl) <= 100:
+            patch["waits"] = _deep(wl)
+        elif w is not None:
+            warn.append("waits")
+    if "comment" in c and isinstance(c.get("comment"), str):
+        patch["comment"] = c.get("comment")[:200]
+    if cst == "done":
+        patch["doneT"] = int(cycle_now)
+        patch["statusT"] = int(cycle_now)
+    elif cst == "dec":
+        patch["onCloseT"] = int(cycle_now)
+        patch["statusT"] = int(cycle_now)
+    return patch, warn, cst
+
+
+def _promote_assigned_terminal_copies(orders, keys, drv_raw, cycle_now):
+    """v156-fix10 (AUD-04/25): если у НАЗНАЧЕННОГО водителя (master.drvId) копия уже terminal (done/dec),
+    а master ещё открыт (диспетчер офлайн) — промоутируем закрытие в master (status, прогресс/waits,
+    doneT/onCloseT=cycle_now) и сразу применяем wait-clamp. Свежий master перечитывается; чужой drvId — abort.
+    -> список ключей."""
+    promoted = []
+    if not isinstance(drv_raw, dict):
+        return promoted
+    for k in sorted(keys or ()):
+        o = orders.get(k)
+        if not _is_open_order(o):
+            continue
+        uid = str(o.get("drvId") or "")
+        if not uid:
+            continue
+        cp = _copy_from_drv_raw(drv_raw, uid, k)
+        if not isinstance(cp, dict):
+            continue
+        cst = str(cp.get("status") or "")
+        if cst not in ("done", "dec"):
+            continue
+        fresh = _read_order_fresh(k)
+        if fresh is _UNSET:
+            continue
+        if isinstance(fresh, dict) and not _is_open_order(fresh):
+            orders[k] = fresh
+            continue
+        if not isinstance(fresh, dict):
+            continue
+        if str(fresh.get("drvId") or "") != uid:
+            continue
+        patch, warn, cst2 = _progress_patch_from_copy(fresh, cp, uid, cycle_now, include_drv=False)
+        if cst2 not in ("done", "dec"):
+            continue
+        patch["offer"] = None
+        if warn:
+            log(f"Заказ {k}: копия {uid} terminal — проигнорированы неразумные поля {sorted(set(warn))}")
+        if not _order_write(f"taxi_rozh/orders/{k}", patch):
+            log(f"Заказ {k}: terminal-копия {uid} не промоутирована (запись не удалась) — повтор на следующем цикле")
+            continue
+        o2 = dict(fresh)
+        o2.update(patch)
+        o2.pop("offer", None)
+        orders[k] = o2
+        promoted.append(k)
+        log(f"Заказ {k}: закрытие из копии водителя {uid} ({cst2}) промоутировано в master (doneT/onCloseT=now)")
+        _wait_apply_terminal(k, o2, cycle_now, uid)
+    return promoted
+
+
+def _clear_target_rejection(order_key, o, uid, drv_raw, cycle_now, mark_copy=True):
+    """v156-fix10 (B-10): при ручном назначении/новом назначении очистить у целевого водителя старые
+    rejectedBy[uid], allExcluded[uid] и rej-маркер (master+копия), чтобы старый отказ не сработал мгновенно."""
+    if not isinstance(o, dict) or uid in (None, ""):
+        return False
+    u = str(uid)
+    changed = False
+    rb = o.get("rejectedBy")
+    if isinstance(rb, dict) and u in rb:
+        rb2 = {k: v for k, v in rb.items() if str(k) != u}
+        if _order_write(f"taxi_rozh/orders/{order_key}", {"rejectedBy": rb2 if rb2 else None}):
+            o["rejectedBy"] = rb2
+            changed = True
+        else:
+            log(f"Заказ {order_key}: не удалось очистить старый rejectedBy[{u}] в master")
+    ae = o.get("allExcluded")
+    if isinstance(ae, dict) and u in ae:
+        ae2 = {k: v for k, v in ae.items() if str(k) != u}
+        if _order_write(f"taxi_rozh/orders/{order_key}", {"allExcluded": ae2 if ae2 else None}):
+            o["allExcluded"] = ae2
+            changed = True
+    if _put_retry(f"taxi_rozh/drv/{u}/rej/{order_key}", None):
+        changed = True
+    if mark_copy:
+        cp = _copy_from_drv_raw(drv_raw, u, order_key)
+        if isinstance(cp, dict):
+            rbc = cp.get("rejectedBy")
+            if isinstance(rbc, dict) and u in rbc:
+                if _put_retry(f"taxi_rozh/drv/{u}/orders/{order_key}/rejectedBy/{u}", None):
+                    changed = True
+    return changed
+
+
+def _ensure_manual_copy(order_key, o, uid, drv_raw, cycle_now, offer_none=True, clear_rej=True):
+    """v156-fix10 (AUD-09/23/24): ручное назначение (master.drvId=uid в обход offer) — у целевого водителя
+    копия остаётся/создаётся; offer из копии убирается; поля заказа синхронизируются; прогресс не трогаем.
+    -> bool (копия в порядке)."""
+    if not isinstance(o, dict) or uid in (None, ""):
+        return False
+    u = str(uid)
+    path = f"taxi_rozh/drv/{u}/orders/{order_key}"
+    cp = _copy_from_drv_raw(drv_raw, u, order_key)
+    if isinstance(cp, dict) and str(cp.get("drvId") or "") == u:
+        patch = {}
+        for f in Q_COPY_SYNC_FIELDS:
+            if f == "drvId":
+                continue
+            if f in o and cp.get(f) != o.get(f):
+                patch[f] = _deep(o.get(f))
+        if offer_none and cp.get("offer") is not None:
+            patch["offer"] = None
+        rb_fix = None
+        rbc = cp.get("rejectedBy")
+        if clear_rej and isinstance(rbc, dict) and u in rbc:
+            rb_fix = {k: v for k, v in rbc.items() if str(k) != u}
+        if not patch and rb_fix is None:
+            return True
+        ok = True
+        if patch and not _patch_retry(path, patch):
+            ok = False
+        if rb_fix is not None and not _put_retry(f"{path}/rejectedBy", rb_fix or None):
+            ok = False
+        if ok:
+            return True
+        log(f"Заказ {order_key}: копия ручного назначения {u} не обновлена (повтор на следующем цикле)")
+        return False
+    # копии нет/битая — создаём из master без offer
+    fresh = _read_order_fresh(order_key)
+    if fresh is _UNSET:
+        return False
+    src = fresh if isinstance(fresh, dict) else o
+    if not _is_open_order(src):
+        return False
+    cp_new = _order_copy_from_master(src, u, None, status_override=str(src.get("status") or "new"))
+    if not _put_retry(path, cp_new):
+        log(f"Заказ {order_key}: копия ручного назначения {u} не создана")
+        return False
+    return True
 
 
 def _q_norm(s):
@@ -1012,6 +1710,26 @@ def queue_settings(raw):
             "backhaulGroups": _q_bh_groups(s)}
 
 
+def read_dispatch_settings():
+    """v156-fix10 (AUD-10): строгое чтение режима раздачи.
+    FbError / узел отсутствует или пуст / dispatchMode отсутствует или не 'all'/'queue' -> (None, причина, raw):
+    цикл раздачи пропускается, очередь/предложения НЕ сбрасываются. Сбрасывать очередь можно только при
+    РЕАЛЬНО прочитанном dispatchMode='all'. -> (cfg|None, err|None, raw)"""
+    try:
+        raw = fb_get("taxi_rozh/settings")
+    except FbError as e:
+        log(f"Раздача: settings не прочитаны — цикл пропущен (очередь/предложения сохранены): {e}")
+        return None, "read", None
+    if not isinstance(raw, dict):
+        log("Раздача: settings отсутствуют/пусты — цикл пропущен (режим не определён; очередь/предложения сохранены)")
+        return None, "missing", raw
+    mr = str(raw.get("dispatchMode") or "").strip().lower()
+    if mr not in ("all", "queue"):
+        log(f"Раздача: dispatchMode не задан/неизвестен ({raw.get('dispatchMode')!r}) — цикл пропущен (очередь/предложения сохранены)")
+        return None, "mode", raw
+    return queue_settings(raw), None, raw
+
+
 # v156-fix2 (D2): диагностика раздачи в логах Render — раз в 60 с строка
 # «Раздача: dispatchMode=<all|queue|?> (settings читаются: ok|отклонено) …» (видно, читаются ли настройки и какой режим видит мост).
 _dispatch_log = {"t": None}
@@ -1028,16 +1746,19 @@ def log_dispatch_status(force=False):
     except FbError as e:
         log("Раздача: dispatchMode=? (settings читаются: отклонено) · " + str(e)[:160])
         return None
-    s = raw if isinstance(raw, dict) else {}
-    cfg = queue_settings(s)
+    # v156-fix10 (AUD-10): отсутствие узла/режима больше НЕ трактуется как all — цикл раздачи будет пропущен.
+    if not isinstance(raw, dict):
+        log("Раздача: dispatchMode=? (settings читаются: ok, узел отсутствует/пуст) — цикл раздачи пропускается")
+        return None
+    mr = str(raw.get("dispatchMode") or "").strip().lower()
+    if mr not in ("all", "queue"):
+        log(f"Раздача: dispatchMode=? (settings читаются: ok, в базе={raw.get('dispatchMode')!r} — неизвестно) — цикл раздачи пропускается")
+        return None
+    cfg = queue_settings(raw)
     cnt = _q_shift_counts()
     sh = (f"на линии {cnt[0]} из {cnt[1]}" if cnt is not None else "на линии ? из ?")
     extra = (f"{sh} · таймаут {cfg['timeout']} с · обратка {'вкл' if cfg['backhaulOn'] else 'выкл'}"
              f" · точек {len(cfg['backhaulPoints'])} · групп {len(cfg['backhaulGroups'])}")
-    if isinstance(raw, dict) and "dispatchMode" in raw:
-        mr = str(raw.get("dispatchMode") or "").strip().lower()
-        if mr not in ("all", "queue"):
-            extra += f" · dispatchMode в базе={raw.get('dispatchMode')!r} (неизвестно -> all)"
     log(f"Раздача: dispatchMode={cfg['mode']} (settings читаются: ok) · {extra}")
     return cfg
 
@@ -1069,12 +1790,13 @@ def qstate():
     return q
 
 
-def save_qstate():
-    """v156: queueState в Firebase taxi_users/<BOT_UID>/queueState (переживает рестарт) + локальный кэш."""
+def save_qstate(now_ms=None):
+    """v156: queueState в Firebase taxi_users/<BOT_UID>/queueState (переживает рестарт) + локальный кэш.
+    v156-fix10: updatedAt — из cycle_now (одна точка now на цикл), если передан."""
     q = ST.get("qst")
     if not isinstance(q, dict):
         return False
-    q["updatedAt"] = _q_now_ms()
+    q["updatedAt"] = int(now_ms) if now_ms is not None else _q_now_ms()
     uid_ = None
     try:
         uid_ = bot_uid()
@@ -1415,32 +2137,228 @@ def _q_broadcast_free(k, o, exclude_uid, push_tokens, tu, drv_by_uid, drv_by_max
     return sent + push_sent
 
 
-def _queue_reset_on_all(orders):
-    """v156: переключение в режим «Всем сразу» — снять активные предложения очереди (заказ остаётся за водителем
-    как ручное назначение; поле offer с заказов убираем)."""
+def _delete_copies_for_order(order_key, drv_raw, keep_uid=None, extra_uids=None):
+    """Удалить driver-копии заказа (по снимку drv + известным targets), кроме keep_uid. -> число удалённых."""
+    k = str(order_key)
+    keep = str(keep_uid or "")
+    uids = set()
+    if isinstance(drv_raw, dict):
+        for uid, ent in list(drv_raw.items()):
+            u = str(uid)
+            if u.startswith("_") or not isinstance(ent, dict):
+                continue
+            oo = ent.get("orders")
+            if isinstance(oo, dict) and k in oo:
+                uids.add(u)
+    for x in (extra_uids or []):
+        if x not in (None, ""):
+            uids.add(str(x))
+    uids.discard(keep)
+    n = 0
+    for u in sorted(uids):
+        if _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", None):
+            n += 1
+    return n
+
+
+def _infer_prev_mode(orders, keys, qst=None):
+    """Режим предыдущего цикла (если ST['lastMode'] отсутствует — по наличию all-offer/props). -> 'all'|'queue'|None"""
+    q = qst if isinstance(qst, dict) else (ST.get("qst") if isinstance(ST.get("qst"), dict) else {})
+    has_q = bool((q.get("proposals") or {}))
+    has_all = False
+    for k in (keys or ()):
+        o = orders.get(k) if isinstance(orders, dict) else None
+        if not isinstance(o, dict):
+            continue
+        off = o.get("offer")
+        if isinstance(off, dict):
+            if str(off.get("kind") or "") == Q_ALL_KIND:
+                has_all = True
+            elif off.get("uid"):
+                has_q = True
+    if has_all and not has_q:
+        return "all"
+    if has_q and not has_all:
+        return "queue"
+    if has_all and has_q:
+        return "queue" if has_q else "all"
+    return None
+
+
+def _cleanup_mode_offers(orders, keys, new_mode, cycle_now, drv_raw=None):
+    """v156-fix10 (AUD-32): снять предложения предыдущего режима при смене all<->queue (и зачистить остатки).
+    queue->all: queue-offer снимается; принятые копии промоутируются (drvId сохраняется), неотвеченные —
+    drvId=null (назначение было только от offer), копии удаляются; ручные назначения без offer не трогаем.
+    all->queue: broadcast-offer снимается; при drvId (ручное/принятое) назначение сохраняется, копия цели без offer;
+    иначе заказ свободен, копии удаляются. -> (снято_предложений, changed)"""
     qst = qstate()
     props = qst.get("proposals") or {}
-    if not props:
-        return
-    for k in list(props.keys()):
+    changed = False
+    removed = 0
+    handled = set()
+
+    def _drv_(o_):
+        d_ = o_.get("drvId") if isinstance(o_, dict) else None
+        return "" if d_ in (None, "") else str(d_)
+
+    for k in sorted(keys):
+        kk = str(k)
         o = orders.get(k)
-        if isinstance(o, dict) and isinstance(o.get("offer"), dict):
-            o2 = dict(o)
-            o2.pop("offer", None)
-            orders[k] = o2
-            fb_patch(f"taxi_rozh/orders/{k}", {"offer": None})
-    qst["proposals"] = {}
-    ST["qst"] = qst
-    log(f"Режим «Всем сразу»: предложений очереди снято: {len(props)}")
-    save_qstate()
+        if not isinstance(o, dict):
+            if k in props:
+                props.pop(k, None)
+                changed = True
+            continue
+        off = o.get("offer")
+        if not isinstance(off, dict):
+            if k in props:
+                props.pop(k, None)
+                changed = True
+            continue
+        kind = str(off.get("kind") or "")
+        incoming_all = (kind == Q_ALL_KIND)
+        if new_mode == "all":
+            if incoming_all:
+                continue
+        else:
+            if not incoming_all and k not in props:
+                continue
+        if kk in handled:
+            continue
+        handled.add(kk)
+        fresh = _read_order_fresh(k)
+        if fresh is _UNSET:
+            continue
+        if fresh is None:
+            if k in props:
+                props.pop(k, None)
+                changed = True
+            continue
+        if not isinstance(fresh, dict):
+            continue
+        o = fresh
+        orders[k] = o
+        off = o.get("offer") if isinstance(o.get("offer"), dict) else off
+        kind = str(off.get("kind") or "")
+        if not _is_open_order(o):
+            if isinstance(o.get("offer"), dict):
+                if not _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                    continue
+                o.pop("offer", None)
+            props.pop(k, None)
+            removed += 1
+            changed = True
+            continue
+        if new_mode == "all":
+            uid_ = str(off.get("uid") or _drv_(o) or "")
+            cp = _copy_from_drv_raw(drv_raw, uid_, k) if uid_ else None
+            cst = str(cp.get("status") or "") if isinstance(cp, dict) else ""
+            if uid_ and cst in ("acc", "way", "done", "dec"):
+                patch = {"offer": None}
+                pp, _warn, _cst = _progress_patch_from_copy(o, cp, uid_, cycle_now, include_drv=True)
+                patch.update(pp)
+                if not _order_write(f"taxi_rozh/orders/{k}", patch):
+                    continue
+                o.update(patch)
+                o.pop("offer", None)
+                props.pop(k, None)
+                changed = True
+                removed += 1
+                _asg = ST.get("asg")
+                if isinstance(_asg, dict):
+                    _asg[kk] = uid_
+                if cst in ("done", "dec"):
+                    _wait_apply_terminal(k, o, cycle_now, uid_)
+                _delete_copies_for_order(k, drv_raw, keep_uid=uid_)
+                log(f"Заказ {k}: queue->all — водитель {uid_} уже принял ({cst}); назначение сохранено, offer снят")
+                continue
+            if not _order_write(f"taxi_rozh/orders/{k}", {"drvId": None, "offer": None}):
+                continue
+            o["drvId"] = None
+            o.pop("offer", None)
+            props.pop(k, None)
+            changed = True
+            removed += 1
+            _delete_copies_for_order(k, drv_raw, keep_uid=None, extra_uids=[uid_] if uid_ else None)
+            _asg = ST.get("asg")
+            if isinstance(_asg, dict):
+                _asg[kk] = ""
+            log(f"Заказ {k}: queue->all — предложение очереди снято, заказ свободен")
+        else:
+            targets = off.get("targets") if isinstance(off.get("targets"), list) else []
+            d_ = _drv_(o)
+            if d_:
+                if not _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                    continue
+                o.pop("offer", None)
+                # B-10 очистку старого отказа делает queue-шаг 2 при событии назначения (asg сменился);
+                # здесь не чистим, чтобы не потерять СВЕЖИЙ отказ водителя от ручного назначения
+                _ensure_manual_copy(k, o, d_, drv_raw, cycle_now, offer_none=True, clear_rej=False)
+                _delete_copies_for_order(k, drv_raw, keep_uid=d_, extra_uids=targets)
+                removed += 1
+                changed = True
+                log(f"Заказ {k}: all->queue — broadcast снят; назначение {d_} сохранено, копия без offer")
+            else:
+                if not _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                    continue
+                o.pop("offer", None)
+                _delete_copies_for_order(k, drv_raw, keep_uid=None, extra_uids=targets)
+                removed += 1
+                changed = True
+                log(f"Заказ {k}: all->queue — broadcast снят, копии удалены, заказ свободен")
+            props.pop(k, None)
+    if changed:
+        ST["qst"] = qst
+        save_qstate(cycle_now)
+    return removed, changed
 
 
-def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
-    """v156 (Q1–Q8): цикл раздачи в режиме «По очереди» (вызывается из _poll_orders_locked под STATE_LOCK).
-    Очередь: карусель по активным водителям (taxi_users.status=='ok') в порядке taxi_rozh/drivers; таймаут/отказ ->
-    следующий; полный круг -> принудительно первому отказавшемуся (без кнопки «Отклонить»); обратка сильнее очереди;
-    гео-приоритет при done (ближайший неразданный заказ по live-треку, иначе обычная карусель)."""
-    now_ms = _q_now_ms()
+def _queue_reset_on_all(orders):
+    """Совместимость (v156-fix10): снять queue-предложения при переходе в all. Полная логика — _cleanup_mode_offers."""
+    props = (qstate().get("proposals") or {})
+    has_any = bool(props) or any(isinstance(o, dict) and isinstance(o.get("offer"), dict)
+                                 and str(o["offer"].get("kind") or "") != Q_ALL_KIND for o in (orders or {}).values())
+    if not has_any:
+        return
+    keys = [str(k) for k in (orders or {}).keys() if not str(k).startswith("_")]
+    _cleanup_mode_offers(orders, keys, "all", _q_now_ms())
+
+
+def _track_qstat(orders, keys):
+    """v156: снимок статусов прошлого цикла для событий done (гео-приоритет) и переходов open->done/dec (wait-clamp).
+    -> (done_events [(k, drv)], closed_keys set)"""
+    qstat = ST.get("qstat")
+    if not isinstance(qstat, dict):
+        qstat = {}
+    done_events = []
+    closed_keys = set()
+    new_stat = {}
+    for k in sorted(keys or ()):
+        o = orders.get(k) if isinstance(orders, dict) else None
+        if not isinstance(o, dict):
+            continue
+        st = str(o.get("status") or "")
+        d_ = o.get("drvId")
+        d_ = "" if d_ in (None, "") else str(d_)
+        prev = qstat.get(k) if isinstance(qstat.get(k), dict) else None
+        if prev and prev.get("s") in ("new", "acc", "way"):
+            if st == "done" and d_ and str(prev.get("d") or "") == d_:
+                done_events.append((k, d_))
+            if st in ("done", "dec"):
+                closed_keys.add(str(k))
+        if st not in ("done", "dec"):
+            new_stat[k] = {"s": st, "d": d_}
+    ST["qstat"] = new_stat
+    return done_events, closed_keys
+
+
+def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, done_events=None, closed_keys=None):
+    """v156 + fix10 (AUD-10/23/24/25/26/31/32): цикл раздачи в режиме «По очереди» (под STATE_LOCK).
+    fix10: одна точка now (cycle_now); props восстанавливаются из master order.offer (single source of truth);
+    отсутствующая копия восстанавливается; перед новым offer — свежее чтение master, проверка записей/ретраи;
+    выбывшие (offShift/paused/fired) снимаются ДО accept/reject/timeout; отказ — по маркеру/копии без часов;
+    новый offer очищает rejectedBy[target]/rej в копии/маркере; лимит Q_ACTIVE_OFFERS_MAX активных предложений."""
+    now_ms = int(cycle_now if cycle_now is not None else _q_now_ms())
     timeout = int(qcfg.get("timeout") or Q_TIMEOUT_DEFAULT)
     to_ms = timeout * 1000
     bh_on = bool(qcfg.get("backhaulOn", True))
@@ -1466,7 +2384,7 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
     def _status(o_):
         return str(o_.get("status") or "") if isinstance(o_, dict) else ""
 
-    # --- 1) taxi_users + drivers: состав очереди, фильтры paused/fired, push-токены ---
+    # --- 1) taxi_users + drivers + drv: состав очереди, фильтры paused/fired, push-токены ---
     try:
         tu = fb_get("taxi_users")
     except FbError as e:
@@ -1481,13 +2399,12 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         return
     if drivers_raw is None:
         drivers_raw = {}
-    # v156-fix5 (P1/P6): одно чтение taxi_rozh/drv на цикл; на линии = drv/<uid>/me/onShift === true
     try:
-        _drv_raw = fb_get("taxi_rozh/drv")
+        drv_raw = fb_get("taxi_rozh/drv")
     except FbError as e:
         log(f"очередь: drv не прочитан — цикл пропущен: {e}")
         return
-    _drv_src = _drv_raw if _q_drv_has_me(_drv_raw) else None
+    _drv_src = drv_raw if _q_drv_has_me(drv_raw) else None
     members_ok = _q_members(tu, drivers_raw, _drv_src, only_shift=False)
     members = _q_members(tu, drivers_raw, _drv_src)
     n_ok = len(members_ok)
@@ -1504,6 +2421,121 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
             return True
         return False
 
+    # --- 1b) чистка фантомных копий + промоушен terminal-копий назначенного водителя (AUD-04/24/25) ---
+    _cleanup_stale_copies(orders, drv_raw)
+    _promote_assigned_terminal_copies(orders, keys, drv_raw, now_ms)
+
+    # --- 1c) восстановление props из master order.offer (AUD-24: single source of truth — RTDB) ---
+    def _offer_from_copy_ok(cp_, uid_, off_):
+        if not isinstance(cp_, dict):
+            return False
+        if str(cp_.get("drvId") or "") != str(uid_):
+            return False
+        co = cp_.get("offer")
+        if not isinstance(co, dict):
+            return False
+        return (str(co.get("uid") or "") == str(uid_) and str(co.get("kind") or "") == str(off_.get("kind") or "")
+                and str(co.get("at")) == str(off_.get("at")) and str(co.get("until")) == str(off_.get("until")))
+
+    for k in sorted(props.keys()):
+        if k not in keys:
+            props.pop(k, None)
+            q_changed = True
+
+    for k in sorted(keys):
+        o = orders.get(k)
+        off = o.get("offer") if isinstance(o, dict) else None
+        if not _open(o):
+            if k in props:
+                props.pop(k, None)
+                q_changed = True
+            continue
+        d_ = _drv(o)
+        active_q = (isinstance(off, dict) and str(off.get("kind") or "") != Q_ALL_KIND
+                    and off.get("uid") not in (None, "") and d_ and str(off.get("uid")) == d_)
+        if not active_q:
+            if isinstance(off, dict):
+                # offer без валидного drvId/uid (ручное переназначение/сбой/чужой kind) — неактивен:
+                # снимаем (AUD-24 «offer=null у неактивных»), лишние копии удаляем, копию текущего назначения не трогаем
+                if _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                    o2 = dict(o)
+                    o2.pop("offer", None)
+                    orders[k] = o2
+                    _delete_copies_for_order(k, drv_raw, keep_uid=d_ or None,
+                                             extra_uids=[off.get("uid")] if off.get("uid") not in (None, "") else None)
+                    log(f"Заказ {k}: неактивный offer (kind={off.get('kind')!r}, uid={off.get('uid')!r}, drvId={d_ or '—'}) снят; копии-фантомы удалены")
+                else:
+                    log(f"Заказ {k}: не удалось снять неактивный offer — повтор на следующем цикле")
+            if k in props:
+                props.pop(k, None)
+                q_changed = True
+            continue
+        uid_ = str(off.get("uid"))
+        kind = str(off.get("kind") or "queue")
+        forced = bool(off.get("forced")) or kind == "forced"
+        if forced:
+            kind = "forced"
+        at = _sane_client_ts(off.get("at"), now_ms, max_age_ms=None) or now_ms
+        until = _int_or_none(off.get("until"))
+        exp = until if (until is not None and until > 0) else (at + to_ms)
+        if exp <= at:
+            exp = at + to_ms
+        toff = _int_or_none(off.get("timeout"))
+        if toff is None or toff <= 0:
+            toff = timeout
+        existing = props.get(k) if isinstance(props.get(k), dict) else None
+        # v156-fix10 (уточнение lead): rejected/rejectedAt восстанавливаем не только из props, но и из
+        # master.rejectedBy — иначе после рестарта без queueState очередь снова предложит уже отказавшимся
+        # и не дойдёт до forced. Порядок: сначала rejected из props (текущий круг), затем недостающие из
+        # rejectedBy по возрастанию timestamp (порядок отказов).
+        rej_existing = list((existing or {}).get("rejected") or [])
+        rej_at = dict((existing or {}).get("rejectedAt") or {})
+        rej_master = []
+        _rb = o.get("rejectedBy") if isinstance(o.get("rejectedBy"), dict) else {}
+        for _rk, _rv in _rb.items():
+            _rks = str(_rk)
+            if not _rks or _rks.startswith("_"):
+                continue
+            _rts = _int_or_none(_rv)
+            rej_master.append((_rts if _rts is not None else 0, _rks))
+            if _rts is not None and _rks not in rej_at:
+                rej_at[_rks] = _rts
+        rej_master.sort(key=lambda x: (x[0], x[1]))
+        rej_merged = rej_existing + [u for _ts, u in rej_master if u not in rej_existing]
+        new_prop = {"uid": uid_, "assignedAt": at, "expireAt": exp, "forced": bool(forced), "kind": kind,
+                    "rejected": rej_merged, "rejectedAt": rej_at, "round": 1, "timeout": int(toff)}
+        if (not existing
+                or any(str(existing.get(f)) != str(new_prop.get(f)) for f in ("uid", "assignedAt", "expireAt", "forced", "kind", "timeout"))
+                or list(existing.get("rejected") or []) != rej_merged
+                or dict(existing.get("rejectedAt") or {}) != rej_at):
+            props[k] = new_prop
+            q_changed = True
+        if k not in asg:
+            asg[k] = uid_
+            state_changed = True
+        cp = _copy_from_drv_raw(drv_raw, uid_, k)
+        if not _offer_from_copy_ok(cp, uid_, off):
+            fresh = _read_order_fresh(k)
+            if fresh is _UNSET:
+                continue
+            if not isinstance(fresh, dict) or not _is_open_order(fresh):
+                if isinstance(fresh, dict):
+                    orders[k] = fresh
+                continue
+            if _drv(fresh) != uid_ or not isinstance(fresh.get("offer"), dict) or str(fresh["offer"].get("uid") or "") != uid_:
+                log(f"очередь: заказ {k} изменился при восстановлении копии ({uid_}) — пропускаю")
+                continue
+            off6 = _offer_copy_6(uid_, at, exp, forced, kind, toff)
+            if isinstance(cp, dict) and str(cp.get("drvId") or "") == uid_:
+                if not _patch_retry(f"taxi_rozh/drv/{uid_}/orders/{k}", {"offer": off6}):
+                    log(f"очередь: заказ {k} — не удалось восстановить offer в копии {uid_}")
+            else:
+                cp_new = _order_copy_from_master(fresh, uid_, off6, status_override=str(fresh.get("status") or "new"),
+                                                 fresh_new=(str(fresh.get("status") or "") == "new"))
+                if not _put_retry(f"taxi_rozh/drv/{uid_}/orders/{k}", cp_new):
+                    log(f"очередь: заказ {k} — не удалось восстановить копию {uid_} по master.offer")
+        # предложение просрочено — обработается в шаге 5 (timeout) в этом же цикле
+
     # --- 2) asg: baseline известных заказов + внешние (ручные) назначения/снятия ---
     for k in sorted(keys):
         o = orders.get(k)
@@ -1519,21 +2551,32 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
             continue
         asg[k] = nd
         state_changed = True
+        had_offer = False
         if k in props:
             props.pop(k, None)
             q_changed = True
         if isinstance(o.get("offer"), dict):
-            o2 = dict(o)
-            o2.pop("offer", None)
-            orders[k] = o2
-            fb_patch(f"taxi_rozh/orders/{k}", {"offer": None})
+            had_offer = True
+            if _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                o2 = dict(o)
+                o2.pop("offer", None)
+                orders[k] = o2
+                o = o2
+            else:
+                log(f"Заказ {k}: ручное вмешательство — не удалось снять offer (повтор на следующем цикле)")
+        if nd:
+            # B-10: новое ручное назначение — чистим старый отказ целевого и обеспечиваем копию без offer
+            _clear_target_rejection(k, o, nd, drv_raw, now_ms)
+            _ensure_manual_copy(k, o, nd, drv_raw, now_ms, offer_none=True)
         if nd and not _paused(nd):
             send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
         if od and od != nd and not _paused(od):
             send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens)
+        if had_offer:
+            _delete_copies_for_order(k, drv_raw, keep_uid=nd or None)
         log(f"Заказ {k}: ручное назначение {od or '—'} -> {nd or '—'} (вне очереди)")
 
-    # --- 3) позиции водителей из live-трека (для гео-приоритета при done) ---
+    # --- 3) позиции водителей из live-трека (для гео-приоритета при done); AUD-25/26: t только разумный ---
     qpos = ST.get("qpos")
     if not isinstance(qpos, dict):
         qpos = {}
@@ -1552,10 +2595,14 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         if not isinstance(tr, dict) or tr.get("lat") is None or tr.get("lon") is None:
             continue
         try:
-            la, lo, tt = float(tr.get("lat")), float(tr.get("lon")), int(float(tr.get("t") or 0))
+            la, lo = float(tr.get("lat")), float(tr.get("lon"))
         except Exception:
             continue
         if not (-90.0 <= la <= 90.0 and -180.0 <= lo <= 180.0):
+            continue
+        tt = _sane_client_ts(tr.get("t"), now_ms, max_age_ms=Q_POS_MAX_AGE_MS)
+        if tt is None:
+            log(f"Заказ {k}: трек {tk} — t={tr.get('t')!r} вне разумного окна (15 мин/будущее) — игнорирую")
             continue
         old = qpos.get(d_)
         try:
@@ -1565,24 +2612,11 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         if tt >= old_t:
             qpos[d_] = [la, lo, tt]
 
-    # --- 4) снимок статусов: события done (кто завершил заказ) ---
-    qstat = ST.get("qstat")
-    if not isinstance(qstat, dict):
-        qstat = {}
-    done_events = []
-    new_stat = {}
-    for k in sorted(keys):
-        o = orders.get(k)
-        if not isinstance(o, dict):
-            continue
-        st = _status(o)
-        d_ = _drv(o)
-        prev = qstat.get(k) if isinstance(qstat.get(k), dict) else None
-        if st == "done" and prev and prev.get("s") in ("new", "acc", "way") and d_ and str(prev.get("d") or "") == d_:
-            done_events.append((k, d_))
-        if st not in ("done", "dec"):
-            new_stat[k] = {"s": st, "d": d_}
-    ST["qstat"] = new_stat
+    # --- 4) снимок статусов: события done (кто завершил заказ) и closed (wait-clamp) ---
+    if done_events is None:
+        done_events, closed_keys = _track_qstat(orders, keys)
+    if closed_keys is None:
+        closed_keys = set()
 
     geo_box = [None]
 
@@ -1605,27 +2639,61 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         return c if isinstance(c, dict) else None
 
     def _new_offer(order_key, o, drv_id, kind, rejected, rejected_at, forced, advance_ptr):
-        """Создать/заменить предложение заказа order_key водителю drv_id (RTDB + копия + уведомление)."""
+        """v156-fix10: создать/заменить предложение заказа queue-водителю. Свежее чтение master, копия ДО master patch,
+        проверка/ретраи записей, rollback копии при сбое master; отказ при terminal/чужом drvId; очистка
+        rejectedBy[target] в копии и rej-маркера. -> (sent, failed) | None (отменено/ошибка; состояние не двигаем)."""
         nonlocal q_changed, state_changed
-        now2 = _q_now_ms()
         uid_ = str(drv_id)
-        offer = {"uid": uid_, "at": now2, "until": now2 + to_ms, "forced": bool(forced), "kind": kind,
-                 "timeout": timeout}
-        prop = {"uid": uid_, "assignedAt": now2, "expireAt": now2 + to_ms, "forced": bool(forced), "kind": kind,
+        at = now_ms
+        until = at + to_ms
+        offer = _offer_copy_6(uid_, at, until, bool(forced), kind, timeout)
+        prop = {"uid": uid_, "assignedAt": at, "expireAt": until, "forced": bool(forced), "kind": kind,
                 "rejected": list(rejected or []), "rejectedAt": dict(rejected_at or {}), "round": 1,
                 "timeout": timeout}
-        prev_uid = _drv(orders.get(order_key))
-        if forced:
-            text, typ = forced_body_for(o), "order_forced"
-        else:
-            text, typ = offer_body_for(o, timeout, kind), "order_offered"
-        new_o = dict(o) if isinstance(o, dict) else {}
+        snap_drv = _drv(orders.get(order_key))
+        fresh = _read_order_fresh(order_key)
+        if fresh is _UNSET:
+            return None
+        if not isinstance(fresh, dict):
+            log(f"Заказ {order_key}: исчез перед предложением {uid_} — отменено")
+            return None
+        if not _open(fresh):
+            log(f"Заказ {order_key}: уже закрыт ({_status(fresh)}) перед предложением {uid_} — отменено")
+            orders[order_key] = fresh
+            return None
+        fdrv = _drv(fresh)
+        if fdrv == uid_ and snap_drv != uid_:
+            log(f"Заказ {order_key}: drvId уже назначен водителю {uid_} (ручное назначение) — offer не создаю")
+            orders[order_key] = fresh
+            return None
+        if fdrv not in ("", snap_drv):
+            log(f"Заказ {order_key}: drvId изменился ({snap_drv or '—'} -> {fdrv or '—'}) — предложение {uid_} отменено")
+            orders[order_key] = fresh
+            return None
+        if _status(fresh) != "new":
+            log(f"Заказ {order_key}: статус {_status(fresh)} не new — предложение {uid_} отменено")
+            orders[order_key] = fresh
+            return None
+        # очистка старого отказа целевого водителя (маркер + rejectedBy в новой копии)
+        if not _put_retry(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None):
+            log(f"Заказ {order_key}: не удалось очистить старый rej-маркер {uid_} — offer отложен")
+            return None
+        cp_new = _order_copy_from_master(fresh, uid_, offer, status_override="new", fresh_new=True)
+        cpath = f"taxi_rozh/drv/{uid_}/orders/{order_key}"
+        if not _put_retry(cpath, cp_new):
+            log(f"Заказ {order_key}: копия {uid_} не записана — предложение отменено (состояние не двигаем)")
+            return None
+        if not _order_write(f"taxi_rozh/orders/{order_key}", {"drvId": uid_, "offer": dict(offer)}):
+            if not _put_retry(cpath, None):
+                log(f"Заказ {order_key}: master.offer не записан и копия {uid_} не откатана (почистит cleanup)")
+            log(f"Заказ {order_key}: master.offer не записан — предложение {uid_} отменено (копия откатана)")
+            return None
+        if snap_drv and snap_drv != uid_:
+            if not _put_retry(f"taxi_rozh/drv/{snap_drv}/orders/{order_key}", None):
+                log(f"Заказ {order_key}: старая копия {snap_drv} не удалена (почистит cleanup)")
+        new_o = dict(fresh)
         new_o["drvId"] = uid_
         new_o["offer"] = dict(offer)
-        fb_patch(f"taxi_rozh/orders/{order_key}", {"drvId": uid_, "offer": dict(offer)})
-        fb_put(f"taxi_rozh/drv/{uid_}/orders/{order_key}", new_o)
-        if prev_uid and prev_uid != uid_:
-            fb_put(f"taxi_rozh/drv/{prev_uid}/orders/{order_key}", None)
         orders[order_key] = new_o
         props[order_key] = prop
         asg[str(order_key)] = uid_
@@ -1637,6 +2705,8 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
                 qst["lastIdx"] = members.index(uid_)
             except ValueError:
                 pass
+        text = forced_body_for(fresh) if forced else offer_body_for(fresh, timeout, kind)
+        typ = "order_forced" if forced else "order_offered"
         sent, failed = send_driver_notice(uid_, text, typ, order_key, tokens=push_tokens)
         log(f"Заказ {order_key}: предложен водителю {uid_} ({kind}{', принудительно' if forced else ''}); уведомлено каналов: {sent}"
             + (f", ошибок {failed}" if failed else ""))
@@ -1644,31 +2714,53 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
 
     def _next_offer_or_force(order_key, o, rejected, rejected_at):
         """Передать заказ следующему по кругу (кроме rejected); все отказались -> принудительно первому отказавшемуся.
-        Если назначить некого (очередь пуста / отказавшиеся выбыли) — предложение снимается, заказ снова свободен."""
-        nonlocal state_changed
+        Если назначить некого — предложение снимается (drvId/offer=null), копии удаляются, заказ свободен.
+        -> True (создано предложение) | False (заказ освобождён) | None (ошибка записи — состояние/старый prop не двигаем)."""
+        nonlocal state_changed, q_changed
         nd, _idx = _q_next_by_circle(qst, members, rejected)
         if nd:
-            _new_offer(order_key, o, nd, "queue", rejected, rejected_at, False, True)
-            return True
+            r = _new_offer(order_key, o, nd, "queue", rejected, rejected_at, False, True)
+            return True if r is not None else None
         forced_drv = None
         for r_ in rejected:
             if r_ in members:
                 forced_drv = r_
                 break
         if forced_drv:
-            _new_offer(order_key, o, forced_drv, "forced", rejected, rejected_at, True, False)
-            log(f"Заказ {order_key}: полный круг — назначен принудительно водителю {forced_drv}")
-            return True
-        props.pop(order_key, None)
+            r = _new_offer(order_key, o, forced_drv, "forced", rejected, rejected_at, True, False)
+            if r is not None:
+                log(f"Заказ {order_key}: полный круг — назначен принудительно водителю {forced_drv}")
+                return True
+            return None
         prev_uid = _drv(orders.get(order_key))
+        fresh = _read_order_fresh(order_key)
+        if fresh is _UNSET:
+            return None
+        if isinstance(fresh, dict) and not _is_open_order(fresh):
+            orders[order_key] = fresh
+            props.pop(order_key, None)
+            q_changed = True
+            return False
+        if isinstance(fresh, dict) and _drv(fresh) and _drv(fresh) != prev_uid and str(asg.get(str(order_key)) or "") != _drv(fresh):
+            # ручное назначение во время передачи — не снимаем
+            orders[order_key] = fresh
+            props.pop(order_key, None)
+            q_changed = True
+            return False
+        if not _order_write(f"taxi_rozh/orders/{order_key}", {"drvId": None, "offer": None}):
+            log(f"Заказ {order_key}: не удалось освободить заказ (drvId/offer) — повтор на следующем цикле")
+            return None
         if prev_uid:
-            fb_put(f"taxi_rozh/drv/{prev_uid}/orders/{order_key}", None)
-        o3 = dict(o) if isinstance(o, dict) else {}
+            if not _put_retry(f"taxi_rozh/drv/{prev_uid}/orders/{order_key}", None):
+                log(f"Заказ {order_key}: копия {prev_uid} не удалена при освобождении (почистит cleanup)")
+        _delete_copies_for_order(order_key, drv_raw, keep_uid=None)
+        o3 = dict(fresh) if isinstance(fresh, dict) else (dict(o) if isinstance(o, dict) else {})
         o3["drvId"] = None
         o3.pop("offer", None)
         orders[order_key] = o3
-        fb_patch(f"taxi_rozh/orders/{order_key}", {"drvId": None, "offer": None})
+        props.pop(order_key, None)
         asg[str(order_key)] = ""
+        q_changed = True
         state_changed = True
         if not members:
             log(f"Раздача: на линии никого — заказ {order_key} ждёт (всего ok: {n_ok})")
@@ -1676,7 +2768,14 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
             log(f"Заказ {order_key}: назначить некого (очередь пуста/все отказавшиеся не на линии) — предложение снято, заказ снова свободен")
         return False
 
-    # --- 5) активные предложения: принятие / ручное вмешательство / отказ / таймаут ---
+    def _transfer_cleanup(order_key, old_uid, res):
+        """После успешной передачи/освобождения — удалить маркер и копию прежнего водителя."""
+        if res is None or old_uid in (None, ""):
+            return
+        _put_retry(f"taxi_rozh/drv/{old_uid}/rej/{order_key}", None)
+        _put_retry(f"taxi_rozh/drv/{old_uid}/orders/{order_key}", None)
+
+    # --- 5) активные предложения: доступность водителя -> принятие -> ручное вмешательство -> отказ -> таймаут ---
     for order_key in list(props.keys()):
         prop = props.get(order_key)
         if not isinstance(prop, dict):
@@ -1690,79 +2789,114 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
             q_changed = True
             continue
         prop_forced = bool(prop.get("forced"))
+        # 5a) AUD-23: водитель выбыл (offShift/paused/fired/удалён) — снять ДО accept/reject/timeout
+        if uid_ not in members or _paused(uid_):
+            rejected = list(prop.get("rejected") or [])
+            rejected_at = dict(prop.get("rejectedAt") or {})
+            log(f"Заказ {order_key}: водитель {uid_} выбыл (offShift/paused/fired/удалён) — предложение снято, передаю дальше")
+            res = _next_offer_or_force(order_key, o, rejected, rejected_at)
+            _transfer_cleanup(order_key, uid_, res)
+            continue
         st = _status(o)
-        # 5a) принятие: статус заказа acc/way (или копия у водителя acc/way/done со statusT >= assignedAt)
+        # 5b) принятие: master acc/way ИЛИ копия водителя acc/way/done/dec (БЕЗ сравнения statusT с assignedAt)
         accepted = st in ("acc", "way")
-        _cp = _copy_of(order_key, uid_) if st == "new" else None   # v156-fix2: копия водителя (принятие и отказ, если маркер rej запрещён правилами)
-        if not accepted and isinstance(_cp, dict):
-            c = _cp
-            if str(c.get("status") or "") in ("acc", "way", "done"):
-                try:
-                    stt = int(float(c.get("statusT") or 0))
-                except Exception:
-                    stt = 0
-                if stt >= int(float(prop.get("assignedAt") or 0)):
-                    accepted = True
+        _cp = _copy_of(order_key, uid_) if st in ("new", "acc", "way") else None
+        cst = str(_cp.get("status") or "") if isinstance(_cp, dict) else ""
+        if not accepted and cst in ("acc", "way", "done", "dec"):
+            accepted = True
         if accepted:
+            fresh = _read_order_fresh(order_key)
+            if fresh is _UNSET:
+                continue
+            if not isinstance(fresh, dict):
+                props.pop(order_key, None)
+                q_changed = True
+                continue
+            if not _is_open_order(fresh):
+                orders[order_key] = fresh
+                props.pop(order_key, None)
+                q_changed = True
+                continue
+            if _drv(fresh) != uid_:
+                orders[order_key] = fresh
+                props.pop(order_key, None)
+                q_changed = True
+                continue
+            patch = {"offer": None}
+            if isinstance(_cp, dict) and cst in ("acc", "way", "done", "dec"):
+                pp, warn, _c2 = _progress_patch_from_copy(fresh, _cp, uid_, now_ms, include_drv=True)
+                patch.update(pp)
+                if warn:
+                    log(f"Заказ {order_key}: принятие {uid_} — проигнорированы неразумные поля копии {sorted(set(warn))}")
+            if not _order_write(f"taxi_rozh/orders/{order_key}", patch):
+                log(f"Заказ {order_key}: принятие {uid_} не записано в master — повтор на следующем цикле")
+                continue
+            o2 = dict(fresh)
+            o2.update(patch)
+            o2.pop("offer", None)
+            orders[order_key] = o2
             props.pop(order_key, None)
             q_changed = True
-            if isinstance(o.get("offer"), dict):
-                o2 = dict(o)
-                o2.pop("offer", None)
-                orders[order_key] = o2
-                fb_patch(f"taxi_rozh/orders/{order_key}", {"offer": None})
             asg[str(order_key)] = uid_
-            log(f"Заказ {order_key}: водитель {uid_} принял — предложение снято")
+            state_changed = True
+            if cst in ("done", "dec"):
+                log(f"Заказ {order_key}: водитель {uid_} принял, копия terminal ({cst}) — закрытие промоутировано, wait-clamp")
+                _wait_apply_terminal(order_key, o2, now_ms, uid_)
+            else:
+                log(f"Заказ {order_key}: водитель {uid_} принял — предложение снято" + (f" (из копии: {cst})" if cst else ""))
             continue
-        # 5b) ручное переназначение (drvId изменился не нами) — уже обработано в шаге 2
+        # 5c) ручное переназначение (drvId изменился не нами) — уже обработано в шаге 2
         if _drv(o) != uid_:
+            if isinstance(o.get("offer"), dict):
+                if _order_write(f"taxi_rozh/orders/{order_key}", {"offer": None}):
+                    o2 = dict(o)
+                    o2.pop("offer", None)
+                    orders[order_key] = o2
+                    _delete_copies_for_order(order_key, drv_raw, keep_uid=_drv(o) or None, extra_uids=[uid_])
+                    log(f"Заказ {order_key}: drvId изменён вне очереди ({uid_} -> {_drv(o) or '—'}) — offer снят, лишние копии удалены")
             props.pop(order_key, None)
             q_changed = True
             continue
-        # 5c) отказ водителя (маркер drv/<uid>/rej/<k> или rejectedBy[uid] >= assignedAt)
-        rej_ts = _rej_marker(order_key, uid_)
-        if not rej_ts:
-            rb = o.get("rejectedBy")
-            if isinstance(rb, dict):
-                try:
-                    t_rb = int(float(rb.get(uid_) or 0))
-                    if t_rb >= int(float(prop.get("assignedAt") or 0)):
-                        rej_ts = t_rb
-                except Exception:
-                    pass
+        # 5d) отказ водителя: маркер drv/<uid>/rej/<k> ИЛИ rejectedBy[uid] в копии — без сравнения с часами
+        rej_ts = 0
+        marker = _rej_marker(order_key, uid_)
+        if marker:
+            rej_ts = _rej_ts(marker, now_ms)
         if not rej_ts and isinstance(_cp, dict):
-            # v156-fix2: отказ мог не дойти маркером (правила запрещают запись drv/<uid>/rej) — смотрим копию водителя
             rbc = _cp.get("rejectedBy")
-            if isinstance(rbc, dict):
-                try:
-                    t_c = int(float(rbc.get(uid_) or 0))
-                    if t_c >= int(float(prop.get("assignedAt") or 0)):
-                        rej_ts = t_c
-                except Exception:
-                    pass
+            if isinstance(rbc, dict) and uid_ in rbc:
+                rej_ts = _rej_ts(rbc.get(uid_), now_ms)
         if rej_ts:
             if prop_forced:
-                # принудительное назначение отклонить нельзя — маркер игнорируем и чистим
-                fb_put(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None)
+                # принудительное назначение отклонить нельзя — маркер/копию игнорируем и чистим
+                _put_retry(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None)
+                if isinstance(_cp, dict) and isinstance(_cp.get("rejectedBy"), dict) and uid_ in _cp["rejectedBy"]:
+                    _put_retry(f"taxi_rozh/drv/{uid_}/orders/{order_key}/rejectedBy/{uid_}", None)
                 continue
             rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
             rb[uid_] = rej_ts
+            if not _order_write(f"taxi_rozh/orders/{order_key}", {"rejectedBy": rb}):
+                log(f"Заказ {order_key}: отказ {uid_} не записан в master — повтор на следующем цикле")
+                continue
             o2 = dict(o)
             o2["rejectedBy"] = rb
             orders[order_key] = o2
-            fb_patch(f"taxi_rozh/orders/{order_key}", {"rejectedBy": rb})
-            fb_put(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None)
             rejected = list(prop.get("rejected") or [])
             if uid_ not in rejected:
                 rejected.append(uid_)
             rejected_at = dict(prop.get("rejectedAt") or {})
             rejected_at[uid_] = rej_ts
-            props.pop(order_key, None)
+            # prop оставляем (обновлённым) до успешной передачи; при сбое — повторим отказ на след. цикле
+            props[order_key] = dict(prop)
+            props[order_key]["rejected"] = rejected
+            props[order_key]["rejectedAt"] = rejected_at
             q_changed = True
             log(f"Заказ {order_key}: водитель {uid_} отклонил — передаю дальше")
-            _next_offer_or_force(order_key, orders.get(order_key) or o2, rejected, rejected_at)
+            res = _next_offer_or_force(order_key, o2, rejected, rejected_at)
+            if res is not None:
+                _transfer_cleanup(order_key, uid_, res)
             continue
-        # 5d) таймаут (у принудительного предложения таймаута нет)
+        # 5e) таймаут (у принудительного предложения таймаута нет)
         if prop_forced:
             continue
         try:
@@ -1775,13 +2909,17 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
                 rejected.append(uid_)
             rejected_at = dict(prop.get("rejectedAt") or {})
             rejected_at[uid_] = now_ms
-            props.pop(order_key, None)
+            props[order_key] = dict(prop)
+            props[order_key]["rejected"] = rejected
+            props[order_key]["rejectedAt"] = rejected_at
             q_changed = True
             log(f"Заказ {order_key}: водитель {uid_} не ответил за {timeout} с — передаю дальше")
-            _next_offer_or_force(order_key, orders.get(order_key) or o, rejected, rejected_at)
+            res = _next_offer_or_force(order_key, o, rejected, rejected_at)
+            if res is not None:
+                _transfer_cleanup(order_key, uid_, res)
             continue
 
-    # 5e) отказ от ручного назначения (заказ с drvId, но без предложения очереди)
+    # 5f) отказ от ручного назначения (заказ с drvId, но без предложения очереди; назначение уже известно в asg)
     for k in sorted(keys):
         if k in props:
             continue
@@ -1791,25 +2929,30 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         d_ = _drv(o)
         if not d_:
             continue
-        rej_ts = _rej_marker(k, d_)
+        if k not in asg or str(asg.get(k) or "") != d_:
+            continue   # новое/сменившееся назначение обрабатывается после очистки старого отказа
+        rej_ts = 0
+        marker = _rej_marker(k, d_)
+        if marker:
+            rej_ts = _rej_ts(marker, now_ms)
         if not rej_ts:
-            # v156-fix2: отказ по копии водителя (rejectedBy), если маркер rej не записался из-за правил
             c5 = _copy_of(k, d_)
             rbc5 = c5.get("rejectedBy") if isinstance(c5, dict) else None
-            if isinstance(rbc5, dict):
-                try:
-                    rej_ts = int(float(rbc5.get(d_) or 0))
-                except Exception:
-                    rej_ts = 0
+            if isinstance(rbc5, dict) and d_ in rbc5:
+                rej_ts = _rej_ts(rbc5.get(d_), now_ms)
         if not rej_ts:
             continue
         rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
         rb[d_] = rej_ts
+        if not _order_write(f"taxi_rozh/orders/{k}", {"rejectedBy": rb}):
+            continue
         o2 = dict(o)
         o2["rejectedBy"] = rb
         orders[k] = o2
-        fb_patch(f"taxi_rozh/orders/{k}", {"rejectedBy": rb})
-        fb_put(f"taxi_rozh/drv/{d_}/rej/{k}", None)
+        asg[k] = ""
+        state_changed = True
+        _put_retry(f"taxi_rozh/drv/{d_}/rej/{k}", None)
+        _put_retry(f"taxi_rozh/drv/{d_}/orders/{k}", None)
         log(f"Заказ {k}: водитель {d_} отклонил ручное назначение — запускаю очередь")
         _next_offer_or_force(k, o2, [d_], {d_: rej_ts})
 
@@ -1831,6 +2974,9 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
     # --- 6) гео-приоритет: водитель завершил заказ (done) -> ближайший неразданный заказ ему вне очереди ---
     for done_k, done_drv in done_events:
         if done_drv not in members or _paused(done_drv):
+            continue
+        if _active_offer_count(orders, keys) >= Q_ACTIVE_OFFERS_MAX:
+            log(f"Раздача: лимит активных предложений ({Q_ACTIVE_OFFERS_MAX}) — гео-приоритет {done_k} отложен")
             continue
         und = _undistributed()
         if not und:
@@ -1859,90 +3005,106 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
             continue
         dist, k2, o2 = best
         log(f"Заказ {k2}: гео-приоритет — водитель {done_drv} завершил {done_k}, ближайший неразданный заказ ({int(dist)} м)")
-        _new_offer(k2, orders.get(k2) or o2, done_drv, "geo", [], {}, False, True)
+        r = _new_offer(k2, orders.get(k2) or o2, done_drv, "geo", [], {}, False, True)
+        if r is not None and k2 not in seen:
+            seen.add(k2)
+            state_changed = True
 
-    # --- 7) новые заказы (created > wm, ещё не в seen) ---
-    wm_blocked = False
+    # --- 7) новые заказы (open не отбрасываем по created<=wm; закрытые — по wm; без created — см. _poll_orders_locked) ---
     for k, created in new_keys:
         o = orders.get(k)
         if not _open(o):
             seen.add(k)
-            if not wm_blocked:
-                wm = max(wm, created)
-                ST["wm"] = wm
+            if created is not None:
+                wm = max(wm, min(int(created), now_ms))
             state_changed = True
             continue
         if k in props:
-            # уже предложен (гео-приоритетом в этом же цикле)
             seen.add(k)
-            if not wm_blocked:
-                wm = max(wm, created)
-                ST["wm"] = wm
+            if created is not None:
+                wm = max(wm, min(int(created), now_ms))
             state_changed = True
             continue
         d_ = _drv(o)
         if d_:
-            # ручное назначение при создании (как v154-fix2 T5): личное уведомление только назначенному
+            # ручное назначение при создании: чистим старый отказ, обеспечиваем копию, уведомляем только назначенного
+            _clear_target_rejection(k, o, d_, drv_raw, now_ms)
+            _ensure_manual_copy(k, o, d_, drv_raw, now_ms, offer_none=True)
             if _paused(d_):
                 log(f"Заказ {k}: назначен водителю {d_}, но он снят с линии/отстранён — уведомление не шлём")
                 seen.add(k)
                 asg[str(k)] = d_
-                if not wm_blocked:
-                    wm = max(wm, created)
-                    ST["wm"] = wm
+                if created is not None:
+                    wm = max(wm, min(int(created), now_ms))
                 state_changed = True
                 continue
             sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
             if sent1 > 0 or failed1 == 0:
                 seen.add(k)
                 asg[str(k)] = d_
-                if not wm_blocked:
-                    wm = max(wm, created)
-                    ST["wm"] = wm
+                if created is not None:
+                    wm = max(wm, min(int(created), now_ms))
                 state_changed = True
             else:
                 log(f"Заказ {k}: уведомление о назначении не доставлено (временная ошибка) — повтор на следующем цикле")
-                wm_blocked = True
             continue
         offered = False
-        if bh_on:
-            bh_drv = _q_find_backhaul(o, orders, keys, members, bh_pts, _geo(), bh_groups)
-            if bh_drv:
-                _new_offer(k, o, bh_drv, "backhaul", [], {}, False, False)
-                offered = True
-        if not offered and members:
-            nd, _ix = _q_next_by_circle(qst, members, [])
-            if nd:
-                _new_offer(k, o, nd, "queue", [], {}, False, True)
-                offered = True
+        limit_hit = False
+        if members and _active_offer_count(orders, keys) >= Q_ACTIVE_OFFERS_MAX:
+            limit_hit = True
+        if not limit_hit:
+            if bh_on:
+                bh_drv = _q_find_backhaul(o, orders, keys, members, bh_pts, _geo(), bh_groups)
+                if bh_drv:
+                    r = _new_offer(k, o, bh_drv, "backhaul", [], {}, False, False)
+                    offered = r is not None
+            if not offered and members:
+                nd, _ix = _q_next_by_circle(qst, members, [])
+                if nd:
+                    r = _new_offer(k, o, nd, "queue", [], {}, False, True)
+                    offered = r is not None
         if not offered:
-            log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {n_ok})")
+            if limit_hit:
+                log(f"Раздача: лимит активных предложений ({Q_ACTIVE_OFFERS_MAX}) — заказ {k} ждёт свободного слота")
+                continue   # не помечаем seen/wm — не теряем
+            if not members:
+                log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {n_ok})")
+            else:
+                # AUD-24: есть водители, но offer не создан (сбой записи/terminal/чужой drvId) — seen/wm не двигаем,
+                # повторим на следующем цикле (иначе ручное назначение/свежий заказ потерялись бы)
+                continue
         seen.add(k)
-        if not wm_blocked:
-            wm = max(wm, created)
-            ST["wm"] = wm
+        if created is not None:
+            wm = max(wm, min(int(created), now_ms))
         state_changed = True
 
-    # --- 8) неразданные заказы (new, без водителя, без предложения) -> карусель ---
+    # --- 8) неразданные заказы (new, без водителя, без предложения) -> карусель (с лимитом AUD-31) ---
     und = _undistributed()
     if und:
         if members:
             for c2, k2, o2 in und:
+                if _active_offer_count(orders, keys) >= Q_ACTIVE_OFFERS_MAX:
+                    log(f"Раздача: лимит активных предложений ({Q_ACTIVE_OFFERS_MAX}) — заказ {k2} и следующие ждут свободного слота")
+                    break
                 nd, _ix = _q_next_by_circle(qst, members, [])
                 if not nd:
                     break
-                _new_offer(k2, orders.get(k2) or o2, nd, "queue", [], {}, False, True)
+                r = _new_offer(k2, orders.get(k2) or o2, nd, "queue", [], {}, False, True)
+                if r is None:
+                    continue
                 if k2 not in seen:
                     seen.add(k2)
                     if c2 > wm:
-                        wm = c2
-                        ST["wm"] = wm
+                        wm = min(c2, now_ms)
                     state_changed = True
         else:
             for _c2, _k2, _o2 in und:
                 log(f"Раздача: на линии никого — заказ {_k2} ждёт (всего ok: {n_ok})")
 
-    # --- 9) финализация: asg только по открытым заказам; сохраняем состояние ---
+    # --- 9) wait-clamp по terminal-master (переход open->done/dec + недавние ≤24ч; идемпотентно waitSrvAt) ---
+    _wait_sweep(orders, keys, now_ms, closed_keys)
+
+    # --- 10) финализация: asg только по открытым заказам; сохраняем состояние ---
     fin = {}
     for k in keys:
         o = orders.get(k)
@@ -1957,7 +3119,7 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg):
         save_state(ST)
     if q_changed:
         ST["qst"] = qst
-        save_qstate()
+        save_qstate(now_ms)
 
 
 # ---------------- Заказы ----------------
@@ -1995,7 +3157,11 @@ def poll_orders():
     with STATE_LOCK:
         _poll_orders_locked()
 
+
 def _poll_orders_locked():
+    """v156 + fix10: один цикл раздачи. Одна точка now (cycle_now) на весь цикл; строгий settings (AUD-10);
+    смена режима all<->queue (AUD-32); qstat-переходы для гео/wait-clamp; wm не скрывает open-заказы (AUD-25/26)."""
+    cycle_now = _q_now_ms()
     try:
         orders = fb_get("taxi_rozh/orders")
     except FbError as e:
@@ -2012,7 +3178,9 @@ def _poll_orders_locked():
         for k in keys:
             c = _created(orders.get(k))
             if c is not None and c > wm:
-                wm = c
+                if c > cycle_now + Q_COPY_MAX_FUTURE_MS:
+                    log(f"Первый прогон: created {k}={c} в будущем (cycle_now={cycle_now}) — wm ограничен cycle_now")
+                wm = max(wm, min(c, cycle_now))
         ST["seen"] = sorted(keys)[-SEEN_LIMIT:]
         ST["wm"] = wm
         ST["bootstrapped"] = True
@@ -2023,320 +3191,892 @@ def _poll_orders_locked():
         wm = int(ST.get("wm") or 0)
     except Exception:
         wm = 0
+    # ---- new_keys: AUD-25/26 — незавершённые open-заказы НЕ отбрасываем по created<=wm;
+    #      закрытые (done/dec) — по wm, как раньше; без created — консервативно пропускаем (seen). ----
     new_keys = []
     skip_no_created = []
     for k in sorted(keys - seen):
-        c = _created(orders.get(k))
+        o = orders.get(k)
+        c = _created(o)
         if c is None:
-            log(f"Заказ {k}: нет created — пропускаю (консервативно)")
+            if _is_open_order(o):
+                log(f"Заказ {k}: нет created — в new_keys не беру (open подхватят free/undistributed без wm), помечаю seen")
+            else:
+                log(f"Заказ {k}: нет created — пропускаю (консервативно)")
             skip_no_created.append(k)
             continue
-        if c <= wm:
-            continue
-        new_keys.append((k, c))
+        if c > cycle_now + Q_COPY_MAX_FUTURE_MS:
+            log(f"Заказ {k}: created={c} в будущем (cycle_now={cycle_now}) — wm ограничу cycle_now, заказ не теряю")
+        if _is_open_order(o):
+            new_keys.append((k, c))     # even if c <= wm: часы диспетчера/моста не должны скрывать open-заказ
+        elif c > wm:
+            new_keys.append((k, c))
+    # ---- строгий режим раздачи (AUD-10): ошибка/пусто/невалидный dispatchMode -> цикл пропущен, ничего не сбрасываем ----
+    _qcfg, _qerr, _qraw = read_dispatch_settings()
+    if _qcfg is None:
+        return
+    mode = _qcfg["mode"]
     if skip_no_created:
         seen.update(skip_no_created)
         ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
         save_state(ST)
-    # ---- v156: режим раздачи taxi_rozh/settings (all — как раньше; queue — очередь-карусель) ----
-    _qcfg = queue_settings(_q_get("taxi_rozh/settings"))
-    if _qcfg["mode"] == "queue":
-        _queue_poll_locked(orders, keys, seen, wm, new_keys, _qcfg)
+    # ---- AUD-32: смена режима all<->queue / остатки предложений другого режима ----
+    qst_view = ST.get("qst") if isinstance(ST.get("qst"), dict) else {}
+    props_view = qst_view.get("proposals") if isinstance(qst_view.get("proposals"), dict) else {}
+    last_mode = ST.get("lastMode")
+    if last_mode not in ("all", "queue"):
+        last_mode = None
+    prev_guess = last_mode or _infer_prev_mode(orders, keys, qst_view)
+    need_cleanup = bool(last_mode and last_mode != mode)
+    if not need_cleanup:
+        if mode == "all":
+            if props_view:
+                need_cleanup = True
+            else:
+                for k in keys:
+                    o = orders.get(k)
+                    off = o.get("offer") if isinstance(o, dict) else None
+                    if _is_open_order(o) and isinstance(off, dict) and str(off.get("kind") or "") != Q_ALL_KIND:
+                        need_cleanup = True
+                        break
+        else:
+            for k in keys:
+                o = orders.get(k)
+                off = o.get("offer") if isinstance(o, dict) else None
+                if _is_open_order(o) and isinstance(off, dict) and str(off.get("kind") or "") == Q_ALL_KIND:
+                    need_cleanup = True
+                    break
+    if need_cleanup:
+        drv_mode = None
+        try:
+            drv_mode = fb_get("taxi_rozh/drv")
+        except FbError as e:
+            log(f"смена режима: drv не прочитан (копии почистятся в цикле режима): {e}")
+        removed, _mchanged = _cleanup_mode_offers(orders, keys, mode, cycle_now, drv_raw=drv_mode)
+        if prev_guess and prev_guess != mode:
+            log(f"режим сменился {prev_guess}→{mode}, снято {removed} предложений")
+        elif removed:
+            log(f"режим {mode}: снято остатков предложений другого режима: {removed}")
+    ST["lastMode"] = mode
+    # ---- qstat: события done (гео) и переходы open->done/dec (wait-clamp) ----
+    done_events, closed_keys = _track_qstat(orders, keys)
+    if mode == "queue":
+        _queue_poll_locked(orders, keys, seen, wm, new_keys, _qcfg, cycle_now=cycle_now,
+                           done_events=done_events, closed_keys=closed_keys)
         return
-    if isinstance(ST.get("qst"), dict) and (ST.get("qst") or {}).get("proposals"):
-        _queue_reset_on_all(orders)
-    # ---- v154-fix2 (T5): карта назначений asg[order]=drvId (персистится в maxState) ----
+    _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=done_events, closed_keys=closed_keys)
+
+
+def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=None, closed_keys=None):
+    """v156-fix10 (AUD-09/23/24/25/26/31/32 + B-6/B-7/B-10/B-15): режим «Всем сразу» через копии/offer.
+    Для open new без drvId: каждому ok+onShift водителю — копия заказа с 6-ключевым offer kind='all' (until=0, timeout=0)
+    + broadcast-дескриптор в master.offer {kind:'all', at, until:0, forced:false, timeout:0, targets:[...], excluded:[...]}.
+    Первый принявший (копия acc/way/done; порядок — разумный accT/statusT, при равенстве — targets) становится
+    победителем: master.drvId/status/прогресс/waits (doneT/onCloseT=cycle_now), master.offer=null, копии проигравших
+    удаляются, offer в копии победителя остаётся (v8: водитель не может сменить offer в копии). Отказ — excluded +
+    rejectedBy, копия удаляется. Ручное назначение снимает broadcast; ручные назначения без offer сохраняются.
+    Лимит Q_ACTIVE_OFFERS_MAX активных предложений (all/queue) — сверх лимита заказ ждёт без seen/wm. WAIT-CLAMP на
+    terminal master и terminal-копиях назначенного водителя; чистка фантомных копий. Легаси-рассылка MAX/push
+    сохранена для случая, когда целей-приложений нет (drivers/drv не прочитаны/нет uid) — старые all-тесты."""
+    now_ms = int(cycle_now)
+    # ---------------- 0) чтения/кэши ----------------
+    tu_box = {"v": None, "ok": False, "tried": False}
+
+    def _load_tu(why=""):
+        if tu_box["tried"]:
+            return tu_box["v"] if tu_box["ok"] else None
+        tu_box["tried"] = True
+        try:
+            tu_box["v"] = fb_get("taxi_users")
+            tu_box["ok"] = True
+        except FbError as e:
+            log(f"рассылка: taxi_users не прочитан (статусы водителей не проверены): {e}")
+            tu_box["v"] = None
+            tu_box["ok"] = False
+        return tu_box["v"] if tu_box["ok"] else None
+
+    try:
+        drivers_raw = fb_get("taxi_rozh/drivers")
+    except FbError as e:
+        log(f"рассылка: drivers не прочитан (цели all не определены / статусы ручных водителей не проверены): {e}")
+        drivers_raw = None
+    try:
+        drv_raw = fb_get("taxi_rozh/drv")
+    except FbError as e:
+        log(f"рассылка: drv не прочитан (onShift/копии не проверены): {e}")
+        drv_raw = None
+    cand_uids = [str(d.get("uid")) for d in _q_drivers_list(drivers_raw) if isinstance(d, dict) and d.get("uid")]
+    if cand_uids:
+        _load_tu("members")
+    drv_src = drv_raw if _q_drv_has_me(drv_raw) else None
+    tu0 = tu_box["v"] if tu_box["ok"] else None
+    members = _q_members(tu0, drivers_raw, drv_src)
+    members_ok = _q_members(tu0, drivers_raw, drv_src, only_shift=False)
+    n_ok = len(members_ok)
+    drv_all_ok = bool(drv_src is not None)
+    tu = tu0
+    drv_by_uid, drv_by_max = drv_status_skip(tu0) if tu_box["ok"] else ({}, {})
+    drv_paused = _drv_paused_map(drivers_raw) if drivers_raw is not None else None
+    if fcm_enabled():
+        _load_tu("push")
+        tu0 = tu = tu_box["v"] if tu_box["ok"] else None
+        drv_by_uid, drv_by_max = drv_status_skip(tu0) if tu_box["ok"] else ({}, {})
+        push_tokens = collect_push_tokens(tu0)
+        if new_keys and not push_tokens:
+            push_no_subs_notice()   # v153-fix1 (F2.1) / fix10: новые заказы есть, а push-подписок нет — строка в лог (троттлинг час)
+    else:
+        push_tokens = []
+
+    def _paused(t_):
+        if not t_:
+            return True
+        if drv_by_uid.get(str(t_)) in DRV_SKIP_STATUS:
+            return True
+        if isinstance(drv_paused, dict) and drv_paused.get(str(t_)):
+            return True
+        return False
+
     asg = ST.get("asg")
     if not isinstance(asg, dict):
         asg = {}
-    def _o_drv(o):
-        d = o.get("drvId") if isinstance(o, dict) else None
-        return "" if d in (None, "") else str(d)
-    def _o_open(o):
-        return isinstance(o, dict) and str(o.get("status") or "") not in ("done", "dec")
-    for k in keys:   # baseline для уже известных (seen) открытых заказов после обновления кода — без уведомлений
+    ST["asg"] = asg
+    asg_before = dict(asg)
+    state_changed = False
+    delivered = 0
+
+    def _drv(o_):
+        d_ = o_.get("drvId") if isinstance(o_, dict) else None
+        return "" if d_ in (None, "") else str(d_)
+
+    # ---------------- 0b) чистка фантомов + terminal-копии назначенного водителя (AUD-04/24/25) ----------------
+    _cleanup_stale_copies(orders, drv_raw)
+    _promote_assigned_terminal_copies(orders, keys, drv_raw, now_ms)
+
+    # ---------------- 1) asg baseline/events (без уведомлений для baseline) ----------------
+    for k in keys:
         o = orders.get(k)
-        if k not in asg and k in seen and _o_open(o):
-            asg[k] = _o_drv(o)
-    asg_events = []   # (k, old_drv, new_drv): переназначения у известных открытых заказов
+        # baseline только для назначенных (drvId): free-заказы без asg могли быть просто «увидены» bootstrap'ом/рестартом —
+        # их НЕ рассылаем повторно (bootstrap/seen дедуп), пока мост сам не предложит/освободит заказ (asg[k]='')
+        if k not in asg and k in seen and _is_open_order(o) and _drv(o):
+            asg[k] = _drv(o)
+    asg_events = []
     for k in sorted(keys):
-        if not _o_open(orders.get(k)):
+        o = orders.get(k)
+        if not _is_open_order(o):
             continue
         if k in asg:
-            nd = _o_drv(orders.get(k))
+            nd = _drv(o)
             od = str(asg.get(k) or "")
             if od != nd:
                 asg_events.append((k, od, nd))
-    # v156 (all): открытые заказы «new» с водителем — кандидаты на отказ (маркер drv/<uid>/rej/<order>)
-    _rej_orders = []
-    for k in sorted(keys):
-        o = orders.get(k)
-        if _o_open(o) and str(o.get("status") or "") == "new" and _o_drv(o):
-            _rej_orders.append((k, _o_drv(o)))
-    _rej_handled = set()
-    _need = bool(new_keys) or bool(asg_events) or bool(_rej_orders)
-    # v156-fix5 (P7): одно чтение taxi_rozh/drv на цикл — onShift для all-режима (drv_all_ok=False -> fail-open, как раньше)
-    drv_all = None
-    drv_all_ok = False
-    if _need:
-        try:
-            drv_all = fb_get("taxi_rozh/drv")
-            drv_all_ok = _q_drv_has_me(drv_all)
-        except FbError as e:
-            log(f"рассылка: drv не прочитан (onShift не проверен): {e}")
-            drv_all = None
-    push_tokens = []
-    tu_cache = [None, False]   # [taxi_users, загружено ли] — один fb_get("taxi_users") на цикл (D5 + push-токены + T5)
-    if _need and fcm_enabled():
-        try:
-            tu_cache = [fb_get("taxi_users"), True]
-        except FbError as e:
-            log(f"push: taxi_users не прочитан: {e}")
-            tu_cache = [None, True]
-        push_tokens = collect_push_tokens(tu_cache[0])
-        if not push_tokens and new_keys:
-            push_no_subs_notice()   # v153-fix1 (F2.1): в логах видно, что push не отправляется — подписок нет
-    drv_by_uid, drv_by_max = {}, {}
-    drv_paused = None
-    _tu = None
-    if _need:
-        _chats_now = ST.get("chats") or {}
-        _active_chats = {u: c for u, c in _chats_now.items() if not (isinstance(c, dict) and c.get("muted"))}
-        _linked = [str(c.get("uid")) for c in _active_chats.values() if isinstance(c, dict) and c.get("uid")]
-        if not tu_cache[1] and (_active_chats or _linked or drv_all_ok):
-            try:
-                tu_cache = [fb_get("taxi_users"), True]
-            except FbError as e:
-                log(f"рассылка: taxi_users не прочитан (статусы водителей не проверены): {e}")
-                tu_cache = [None, True]
-        _tu = tu_cache[0] if tu_cache[1] else None
-        if tu_cache[1]:
-            drv_by_uid, drv_by_max = drv_status_skip(_tu)
-        # v154-fix1 (T1): для привязанных MAX-чатов, чья цель не найдена в taxi_users (ручные/удалённые),
-        # читаем taxi_rozh/drivers (paused ручных); ошибка чтения -> fail-open (шлём)
-        if _linked and any((not isinstance(_tu, dict)) or (x not in _tu) for x in _linked):
-            try:
-                drv_paused = _drv_paused_map(fb_get("taxi_rozh/drivers"))
-            except FbError as e:
-                log(f"рассылка: drivers не прочитан (статусы ручных водителей не проверены): {e}")
-                drv_paused = None
-    def _target_paused(t):
-        # v154-fix2 (T5): paused/fired target -> не уведомлять; ошибка чтения -> fail-open (уведомляем)
-        if not t:
-            return True
-        if drv_by_uid.get(str(t)) in DRV_SKIP_STATUS:
-            return True
-        if isinstance(drv_paused, dict) and drv_paused.get(str(t)):
-            return True
-        return False
-    delivered = 0
-    # ---- v156 (all): отказ водителя от ручного назначения -> снять назначение и разослать всем активным, кроме него ----
-    if _rej_orders:
-        _drv_all = drv_all if isinstance(drv_all, dict) else _q_get("taxi_rozh/drv")
-        if isinstance(_drv_all, dict):
-            for k, d_ in _rej_orders:
-                ent = _drv_all.get(d_)
-                rej = ent.get("rej") if isinstance(ent, dict) else None
-                raw_ts = rej.get(k) if isinstance(rej, dict) else None
-                if raw_ts in (None, "", False, 0):
-                    # v156-fix2: отказ по копии заказа водителя (rejectedBy), если маркер rej не записался (правила)
-                    co_ = ent.get("orders") if isinstance(ent, dict) else None
-                    ck_ = co_.get(k) if isinstance(co_, dict) else None
-                    rbc_ = ck_.get("rejectedBy") if isinstance(ck_, dict) else None
-                    raw_ts = rbc_.get(d_) if isinstance(rbc_, dict) else None
-                if raw_ts in (None, "", False, 0):
-                    continue
-                o = orders.get(k)
-                if not _o_open(o) or _o_drv(o) != d_:
-                    continue
-                try:
-                    ts = int(float(raw_ts))
-                except Exception:
-                    ts = int(time.time() * 1000)
-                rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
-                rb[d_] = ts
-                o2 = dict(o)
-                o2["rejectedBy"] = rb
-                o2["drvId"] = None
-                o2.pop("offer", None)
-                orders[k] = o2
-                fb_patch(f"taxi_rozh/orders/{k}", {"rejectedBy": rb, "drvId": None, "offer": None})
-                fb_put(f"taxi_rozh/drv/{d_}/rej/{k}", None)
-                fb_put(f"taxi_rozh/drv/{d_}/orders/{k}", None)
-                asg[k] = ""
-                _rej_handled.add(k)
-                log(f"Заказ {k}: водитель {d_} отклонил назначение (режим «всем сразу») — заказ снова свободен")
-                try:
-                    delivered += _q_broadcast_free(k, o2, d_, push_tokens, _tu, drv_by_uid, drv_by_max, drv_paused, drv_all=drv_all)
-                except Exception as e:
-                    log(f"Заказ {k}: ошибка повторной рассылки после отказа: {e!r}")
-    wm_blocked = False  # после первого провала в цикле wm не двигаем: недоставленный заказ не должен «сгореть»
-    for k, created in new_keys:
-        if k in _rej_handled:
-            seen.add(k)
-            ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-            if not wm_blocked:
-                ST["wm"] = max(wm, created)
-                wm = ST["wm"]
-            save_state(ST)
-            continue
-        o = orders.get(k)
-        _drv = _o_drv(o)
-        if _drv:
-            # v154-fix2 (T5): заказ создан уже с водителем -> уведомляем ТОЛЬКО назначенного (MAX по привязке + FCM), не рассылаем всем
-            if _target_paused(_drv):
-                log(f"Заказ {k}: назначен водителю {_drv}, но он снят с линии/отстранён — уведомление не шлём")
-                seen.add(k)
-                ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-                if not wm_blocked:
-                    ST["wm"] = max(wm, created)
-                    wm = ST["wm"]
-                asg[k] = _drv
-                save_state(ST)
+    # новое ручное назначение (asg сменился) — чистим старый отказ цели и обеспечиваем копию без offer (B-10)
+    for k, od, nd in asg_events:
+        if nd:
+            o = orders.get(k)
+            if _is_open_order(o):
+                _clear_target_rejection(k, o, nd, drv_raw, now_ms)
+                _ensure_manual_copy(k, o, nd, drv_raw, now_ms, offer_none=True)
+
+    # ---------------- 2) уведомления MAX/push только успешно записанным targets ----------------
+    def _notify_all_targets(k, o, target_uids):
+        """all: MAX/push только целям, которым копия записана (без unbound-чатов). -> (max_sent, push_sent)"""
+        tset = set(str(x) for x in target_uids)
+        if not tset:
+            return 0, 0
+        chats_all = ST.get("chats") or {}
+        active = {u: c for u, c in chats_all.items() if isinstance(c, dict) and not c.get("muted")}
+        if active:
+            _load_tu("notify")
+        tu2 = tu_box["v"] if tu_box["ok"] else None
+        by_uid, by_max = drv_status_skip(tu2) if tu_box["ok"] else ({}, {})
+        keep = {}
+        for ck, c in active.items():
+            uid_c = str(c.get("uid") or "")
+            if uid_c not in tset:
                 continue
-            sent1, failed1 = send_driver_notice(_drv, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
-            if sent1 > 0 or failed1 == 0:
-                delivered += sent1
-                seen.add(k)
-                ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-                if not wm_blocked:
-                    ST["wm"] = max(wm, created)
-                    wm = ST["wm"]
-                asg[k] = _drv
-                save_state(ST)
-            else:
-                log(f"Заказ {k}: уведомление о назначении не доставлено (временная ошибка) — повтор на следующем цикле")
-                wm_blocked = True
-            continue
+            if drv_chat_skipped(ck, by_uid, by_max):
+                continue
+            sk, _why = max_link_skip(chats_all, ck, tu2, drv_paused)
+            if sk:
+                continue
+            if not _q_chat_onshift(chats_all, ck, drv_src):
+                continue
+            keep[ck] = c
         text = fmt_order(k, o)
-        _chats_all_src = ST.get("chats") or {}
-        chats = {u: c for u, c in _chats_all_src.items()
-                 if not (isinstance(c, dict) and c.get("muted"))}
-        # v156-fix5 (P7): «всем сразу» — предложение только ok-водителям на линии (onShift=true)
-        _noshift = bool(drv_all_ok and _q_onshift_ok_count(_tu, drv_all) == 0)
-        if _noshift:
-            chats = {}
-        elif chats:
-            _n_all = len(chats)
-            _kept = {}
-            _n_link = 0
-            _n_shift = 0
-            for _u, _c in chats.items():
-                if drv_chat_skipped(_u, drv_by_uid, drv_by_max):
-                    continue
-                _sk, _why = max_link_skip(_chats_all_src, _u, _tu, drv_paused)   # v154-fix1 (T1)
-                if _sk:
-                    _n_link += 1
-                    continue
-                if not _q_chat_onshift(_chats_all_src, _u, drv_all):
-                    _n_shift += 1
-                    continue
-                _kept[_u] = _c
-            if len(_kept) < _n_all:
-                log(f"Заказ {k}: снятые с линии/отстранённые пропущены: {_n_all - len(_kept)}" + (f" (по привязке MAX: {_n_link})" if _n_link else "") + (f" (не на смене: {_n_shift})" if _n_shift else ""))
-            chats = _kept
-        _ptok = _q_filter_push_tokens(push_tokens, drv_all)
-        if not chats:
-            push_sent = 0
-            if _ptok:
-                try:
-                    push_sent = send_order_pushes(k, o, _ptok)[0]
-                except Exception as e:
-                    log(f"push {k}: ошибка: {e!r}")
-            if push_sent > 0:
-                delivered += push_sent
-                seen.add(k)
-                ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-                if not wm_blocked:
-                    ST["wm"] = max(wm, created)
-                    wm = ST["wm"]
-                save_state(ST)
-            elif _ptok and any(t[3] not in (ST.get("fcmDead") or {}) for t in _ptok):
-                # живые push-токены есть, но отправка не удалась (временная ошибка) — повторим на след. цикле
-                log(f"Заказ {k}: push не доставлен (временная ошибка) — повтор на следующем цикле")
-                wm_blocked = True
-            elif _noshift:
-                if not wm_blocked:
-                    log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {_q_ok_user_count(_tu)})")
-                wm_blocked = True
-            else:
-                log("Новый заказ, но подписчиков пока нет — пропускаю")
-                seen.add(k)
-                ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-                ST["wm"] = max(wm, created)
-                wm = ST["wm"]
-                save_state(ST)
-            continue
-        sent = 0
-        for uid in chats:
+        ms = 0
+        for ck in keep:
             ok_sent = False
             for attempt in range(SEND_RETRY):
-                r = max_send(uid, text)
+                try:
+                    r = max_send(ck, text)
+                except Exception as e:
+                    log(f"MAX {ck}: ошибка отправки: {e!r}")
+                    r = None
                 if isinstance(r, dict):
                     ok_sent = True
                     break
                 if attempt + 1 < SEND_RETRY:
                     time.sleep(SEND_PAUSE)
             if ok_sent:
-                sent += 1
-            time.sleep(SEND_PAUSE)  # лимит MAX: 2 сообщения/сек в диалог
-        delivered += sent
-        log(f"Заказ {k}: разослан {sent}/{len(chats)} водителям")
-        push_sent = 0
-        if _ptok:
+                ms += 1
+            time.sleep(SEND_PAUSE)
+        ps = 0
+        ptok = [t for t in (push_tokens or []) if str(t[0]) in tset]
+        ptok = _q_filter_push_tokens(ptok, drv_src)
+        if ptok:
             try:
-                push_sent = send_order_pushes(k, o, _ptok)[0]
+                ps = send_order_pushes(k, o, ptok)[0]
             except Exception as e:
                 log(f"push {k}: ошибка: {e!r}")
-        delivered += push_sent
+        log(f"Заказ {k}: all-рассылка MAX {ms}/{len(keep)}" + (f", push {ps}" if ptok else "")
+            + f" (только targets: {','.join(sorted(tset))}; чатов без привязки/не в targets не уведомляем)")
+        return ms, ps
+
+    def _legacy_broadcast(k, o, exclude_uid=None):
+        """Легаси all-рассылка (когда нет целей-приложений: drivers/drv не прочитаны или нет uid).
+        MAX/push по подписчикам с прежними фильтрами; возвращает (sent, push_sent, nkeep, noshift, ptok)."""
+        nonlocal delivered
+        chats_all_src = ST.get("chats") or {}
+        active = {u: c for u, c in chats_all_src.items() if not (isinstance(c, dict) and c.get("muted"))}
+        linked = [str(c.get("uid")) for c in active.values() if isinstance(c, dict) and c.get("uid")]
+        if active or linked or drv_all_ok or fcm_enabled():
+            _load_tu("broadcast")
+        tu2 = tu_box["v"] if tu_box["ok"] else None
+        by_uid, by_max = drv_status_skip(tu2) if tu_box["ok"] else ({}, {})
+        noshift = bool(drv_all_ok and tu_box["ok"] and _q_onshift_ok_count(tu2, drv_raw) == 0)
+        keep = {}
+        n_link = n_shift = 0
+        for u_, c_ in active.items():
+            if exclude_uid is not None and (str(u_) == str(exclude_uid) or str((c_ or {}).get("uid") or "") == str(exclude_uid)):
+                continue
+            if drv_chat_skipped(u_, by_uid, by_max):
+                continue
+            sk, _why = max_link_skip(chats_all_src, u_, tu2, drv_paused)
+            if sk:
+                n_link += 1
+                continue
+            if not _q_chat_onshift(chats_all_src, u_, drv_raw):
+                n_shift += 1
+                continue
+            keep[u_] = c_
+        if exclude_uid is None and len(keep) < len(active):
+            log(f"Заказ {k}: снятые с линии/отстранённые пропущены: {len(active) - len(keep)}"
+                + (f" (по привязке MAX: {n_link})" if n_link else "")
+                + (f" (не на смене: {n_shift})" if n_shift else ""))
+        if noshift:
+            keep = {}
+        text = fmt_order(k, o)
+        ms = 0
+        for uid in keep:
+            ok_sent = False
+            for attempt in range(SEND_RETRY):
+                try:
+                    r = max_send(uid, text)
+                except Exception as e:
+                    log(f"MAX {uid}: ошибка отправки: {e!r}")
+                    r = None
+                if isinstance(r, dict):
+                    ok_sent = True
+                    break
+                if attempt + 1 < SEND_RETRY:
+                    time.sleep(SEND_PAUSE)
+            if ok_sent:
+                ms += 1
+            time.sleep(SEND_PAUSE)
+        ps = 0
+        ptok = _q_filter_push_tokens(push_tokens or [], drv_src)
+        if exclude_uid is not None:
+            ptok = [t for t in ptok if str(t[0]) != str(exclude_uid)]
+            keep = {u: c for u, c in keep.items() if str(u) != str(exclude_uid)}
+        if ptok and not noshift:
+            try:
+                ps = send_order_pushes(k, o, ptok)[0]
+            except Exception as e:
+                log(f"push {k}: ошибка: {e!r}")
+        delivered += ms + ps
+        if exclude_uid is None:
+            log(f"Заказ {k}: разослан {ms}/{len(keep)} водителям")
+        else:
+            log(f"Заказ {k}: после отказа {exclude_uid} разослан заново: MAX {ms}/{len(keep)}, push {ps}")
+        return ms, ps, len(keep), noshift, ptok
+
+    # ---------------- 3) активные broadcast-заказы: принятие/отказ/выбывшие/сверка/новые onShift ----------------
+    broadcast_keys = []
+    for k in sorted(keys):
+        o = orders.get(k)
+        off = o.get("offer") if isinstance(o, dict) else None
+        if _is_open_order(o) and isinstance(off, dict) and str(off.get("kind") or "") == Q_ALL_KIND:
+            broadcast_keys.append(k)
+    for k in broadcast_keys:
+        o = orders.get(k)
+        off0 = o.get("offer") if isinstance(o, dict) else None
+        if not (isinstance(off0, dict) and str(off0.get("kind") or "") == Q_ALL_KIND):
+            continue
+        if k not in asg:
+            # активный broadcast — заказ ведёт мост: фиксируем asg[k]='', чтобы после «все отказались»/рестарта
+            # free-заказ не потерялся (free pass рассылает только заказы с asg)
+            asg[k] = ""
+            state_changed = True
+        fresh = _read_order_fresh(k)
+        if fresh is _UNSET:
+            continue
+        if fresh is None:
+            _delete_copies_for_order(k, drv_raw, keep_uid=None, extra_uids=off0.get("targets"))
+            orders.pop(k, None)
+            log(f"Заказ {k}: удалён из master — broadcast снят, копии удалены")
+            continue
+        if not isinstance(fresh, dict):
+            continue
+        orders[k] = fresh
+        off = fresh.get("offer") if isinstance(fresh.get("offer"), dict) else off0
+        if _drv(fresh):
+            # ручное назначение во время broadcast (master.drvId задан в обход offer)
+            target = _drv(fresh)
+            targets = [str(x) for x in (off.get("targets") or []) if x not in (None, "")]
+            if not _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                continue
+            f2 = dict(fresh)
+            f2.pop("offer", None)
+            orders[k] = f2
+            _clear_target_rejection(k, f2, target, drv_raw, now_ms)
+            _ensure_manual_copy(k, f2, target, drv_raw, now_ms, offer_none=True)
+            _delete_copies_for_order(k, drv_raw, keep_uid=target, extra_uids=targets)
+            log(f"Заказ {k}: ручное назначение {target} во время broadcast — broadcast снят, лишние копии удалены, offer убран")
+            continue
+        if not _is_open_order(fresh):
+            if isinstance(fresh.get("offer"), dict):
+                if _order_write(f"taxi_rozh/orders/{k}", {"offer": None}):
+                    fresh.pop("offer", None)
+                    orders[k] = fresh
+            _delete_copies_for_order(k, drv_raw, keep_uid=None, extra_uids=off.get("targets"))
+            log(f"Заказ {k}: закрыт ({str(fresh.get('status') or '')}) — broadcast снят, копии удалены")
+            continue
+        if not (isinstance(fresh.get("offer"), dict) and str(fresh["offer"].get("kind") or "") == Q_ALL_KIND):
+            # offer снят кем-то ещё — broadcast не активен
+            _delete_copies_for_order(k, drv_raw, keep_uid=None, extra_uids=off.get("targets"))
+            log(f"Заказ {k}: broadcast-offer исчез — копии удалены, заказ свободен")
+            continue
+        off = fresh["offer"]
+        targets = [str(x) for x in (off.get("targets") or []) if x not in (None, "")]
+        targets = list(dict.fromkeys(targets))
+        excl_map = fresh.get("allExcluded") if isinstance(fresh.get("allExcluded"), dict) else {}
+        excluded = set(str(x) for x in excl_map.keys())
+        for x in (off.get("excluded") or []):
+            excluded.add(str(x))
+        # --- 3a) принятие: ищем копии acc/way/done среди targets; победитель детерминированно ---
+        cands = []
+        for idx, u in enumerate(targets):
+            cp = _copy_from_drv_raw(drv_raw, u, k)
+            if not isinstance(cp, dict):
+                continue
+            cst = str(cp.get("status") or "")
+            if cst in ("acc", "way", "done"):
+                ts_list = []
+                for f in ("accT", "statusT"):
+                    tv = _sane_client_ts(cp.get(f), now_ms)
+                    if tv is not None:
+                        ts_list.append(tv)
+                t_est = min(ts_list) if ts_list else None
+                cands.append((t_est is None, t_est or 0, idx, u, cst, cp))
+        if cands:
+            cands.sort(key=lambda x: (x[0], x[1], x[2]))
+            _inv, _te, _idx, winner, cst_w, cp_w = cands[0]
+            if _drv(fresh) or not _is_open_order(fresh) or not (isinstance(fresh.get("offer"), dict) and str(fresh["offer"].get("kind") or "") == Q_ALL_KIND):
+                continue   # master изменился, пока читали копии — решим на следующем цикле
+            patch = {"drvId": winner, "offer": None}
+            pp, warn, _cst = _progress_patch_from_copy(fresh, cp_w, winner, now_ms, include_drv=True)
+            patch.update(pp)
+            if warn:
+                log(f"Заказ {k}: принятие {winner} — проигнорированы неразумные поля копии {sorted(set(warn))}")
+            if not _order_write(f"taxi_rozh/orders/{k}", patch):
+                log(f"Заказ {k}: принятие {winner} не записано в master — повтор на следующем цикле")
+                continue
+            o2 = dict(fresh)
+            o2.update(patch)
+            o2.pop("offer", None)
+            orders[k] = o2
+            asg[str(k)] = winner
+            state_changed = True
+            n_del = _delete_copies_for_order(k, drv_raw, keep_uid=winner, extra_uids=targets)
+            extra = ""
+            if len(cands) > 1:
+                extra = "; гонка принятий: " + ", ".join(f"{x[3]}({x[4]})" for x in cands) + f" -> победитель {winner}"
+            log(f"all: заказ {k} принял {winner} ({cst_w}); master.drvId={winner}, offer=null, снято {n_del} копий" + extra)
+            if cst_w in ("done", "dec"):
+                _wait_apply_terminal(k, o2, now_ms, winner)
+            continue
+        # --- 3b) отказы (маркер/копия rejectedBy/копия dec) — без сравнения с часами ---
+        rej_new = []
+        for u in targets:
+            if u in excluded:
+                continue
+            marker = _rej_marker_from_drv_raw(drv_raw, u, k)
+            cp = _copy_from_drv_raw(drv_raw, u, k)
+            raw_rej = None
+            if marker is not None:
+                raw_rej = marker
+            elif isinstance(cp, dict) and isinstance(cp.get("rejectedBy"), dict) and u in cp["rejectedBy"]:
+                raw_rej = cp["rejectedBy"][u]
+            elif isinstance(cp, dict) and str(cp.get("status") or "") == "dec":
+                raw_rej = now_ms   # dec в broadcast-копии без назначения = отказ
+            if raw_rej is None:
+                continue
+            rej_new.append((u, _rej_ts(raw_rej, now_ms)))
+        if rej_new:
+            rb = dict(fresh.get("rejectedBy") or {}) if isinstance(fresh.get("rejectedBy"), dict) else {}
+            for u, ts in rej_new:
+                rb[u] = ts
+                excl_map[u] = ts
+            excluded = set(str(x) for x in excl_map.keys())
+            new_targets = [u for u in targets if u not in excluded]
+            desc2 = dict(off)
+            desc2["targets"] = new_targets
+            desc2["excluded"] = sorted(excluded)
+            patch = {"rejectedBy": rb, "allExcluded": excl_map if excl_map else None,
+                     "offer": desc2 if new_targets else None}
+            if not _order_write(f"taxi_rozh/orders/{k}", patch):
+                log(f"Заказ {k}: отказ(ы) {[u for u, _ in rej_new]} не записаны в master — повтор на следующем цикле")
+                continue
+            f2 = dict(fresh)
+            f2["rejectedBy"] = rb
+            f2["allExcluded"] = excl_map
+            if new_targets:
+                f2["offer"] = desc2
+            else:
+                f2.pop("offer", None)
+            orders[k] = f2
+            fresh = f2
+            off = desc2 if new_targets else None
+            for u, ts in rej_new:
+                _put_retry(f"taxi_rozh/drv/{u}/rej/{k}", None)
+                _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", None)
+            log(f"all: заказ {k} — отказ(ы): {', '.join(u for u, _ in rej_new)}; исключены; targets осталось {len(new_targets)}")
+            targets = new_targets
+            if not new_targets:
+                log(f"all: заказ {k} — все отказались/выбыли; offer снят, заказ свободен (drvId=null)")
+                if k in asg and str(asg.get(k) or "") != "":
+                    asg[k] = ""
+                    state_changed = True
+                continue
+        # --- 3c) выбывшие (offShift/paused/fired) и новые onShift-водители ---
+        keep_targets = []
+        dropped = []
+        for u in targets:
+            if u in members and not _paused(u):
+                keep_targets.append(u)
+            else:
+                dropped.append(u)
+        if dropped:
+            for u in dropped:
+                _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", None)
+            log(f"all: заказ {k} — выбыли/не на линии: {', '.join(dropped)}; копии сняты")
+        add_targets = [u for u in members if u not in keep_targets and u not in excluded]
+        # --- 3d) сверка копий существующих targets по свежему master (PATCH только полей заказа) ---
+        bat = _sane_client_ts(off.get("at"), now_ms, max_age_ms=None) or now_ms
+        synced_ok = set()
+        for u in keep_targets:
+            cp = _copy_from_drv_raw(drv_raw, u, k)
+            if not isinstance(cp, dict) or str(cp.get("drvId") or "") != u:
+                # восстановить отсутствующую/битую копию по master (без уведомления)
+                cpn = _order_copy_from_master(fresh, u, _offer_copy_6(u, bat, 0, False, Q_ALL_KIND, 0), status_override="new", fresh_new=True)
+                if _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", cpn):
+                    synced_ok.add(u)
+                else:
+                    log(f"all: заказ {k} — копия {u} не восстановлена (повтор на следующем цикле)")
+                continue
+            patch = {}
+            for f in Q_COPY_SYNC_FIELDS:
+                if f == "drvId":
+                    continue
+                if f in fresh and cp.get(f) != fresh.get(f):
+                    patch[f] = _deep(fresh.get(f))
+            co = cp.get("offer")
+            need_offer = not (isinstance(co, dict) and str(co.get("uid") or "") == u
+                              and str(co.get("kind") or "") == Q_ALL_KIND)
+            if need_offer:
+                patch["offer"] = _offer_copy_6(u, bat, 0, False, Q_ALL_KIND, 0)
+            if patch:
+                if _patch_retry(f"taxi_rozh/drv/{u}/orders/{k}", patch):
+                    synced_ok.add(u)
+                else:
+                    log(f"all: заказ {k} — сверка копии {u} не удалась (повтор на следующем цикле)")
+            else:
+                synced_ok.add(u)
+        # --- 3e) комментарий: синхронизируем только если master.comment реально изменился с прошлой синхронизации ---
+        mcomment = fresh.get("comment") if isinstance(fresh.get("comment"), str) and fresh.get("comment") != "" else None
+        desc_new = dict(off)
+        desc_new["kind"] = Q_ALL_KIND
+        desc_new["at"] = bat
+        desc_new["until"] = 0
+        desc_new["forced"] = False
+        desc_new["timeout"] = 0
+        desc_new["excluded"] = sorted(excluded)
+        # v156-fix10 (уточнение lead): синхронизируем и ОЧИСТКУ comment: prev_sync != mcomment, включая None/''.
+        # Первая фиксация (descriptor без syncComment): запоминаем текущий master.comment (даже None), не патчим копии.
+        prev_sync = off.get("syncComment", None)
+        if prev_sync == "":
+            prev_sync = None
+        desc_new["syncComment"] = prev_sync
+        if prev_sync != mcomment:
+            comment_patch = {"comment": mcomment}   # mcomment None -> удалить comment в копии (не оставлять старый)
+            all_ok = True
+            for u in list(synced_ok):
+                cpc = _copy_from_drv_raw(drv_raw, u, k)
+                if cpc is None:
+                    continue   # восстановленная/новая копия уже с актуальным comment
+                cur = cpc.get("comment")
+                cur_n = cur if isinstance(cur, str) and cur != "" else None
+                # копии с «водительским» своим comment (не равным прежнему syncComment) НЕ затираем
+                if cur_n is not None and cur_n != prev_sync:
+                    continue
+                if not _patch_retry(f"taxi_rozh/drv/{u}/orders/{k}", comment_patch):
+                    synced_ok.discard(u)
+                    all_ok = False
+                    log(f"all: заказ {k} — comment не обновлён в копии {u}")
+            desc_new["syncComment"] = mcomment if all_ok else prev_sync
+        elif prev_sync is not None:
+            desc_new["syncComment"] = prev_sync
+        # --- 3f) новые onShift-водители: копия + offer (at=broadcast at), уведомляем только их ---
+        added = []
+        added_notify = []
+        for u in add_targets:
+            cpn = _order_copy_from_master(fresh, u, _offer_copy_6(u, bat, 0, False, Q_ALL_KIND, 0), status_override="new", fresh_new=True)
+            if _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", cpn):
+                added.append(u)
+                added_notify.append(u)
+            else:
+                log(f"all: заказ {k} — копия новому водителю {u} не записана (не добавляю в targets, повтор на след. цикле)")
+        # восстановленные копии (synced_ok) — targets остаются; added — добавляются
+        final_targets = list(keep_targets) + list(added)
+        desc_new["targets"] = final_targets
+        if not final_targets:
+            # все выбыли/отказались — offer снимаем, заказ свободен; allExcluded сохраняем для новых onShift
+            patch = {"offer": None}
+            if excl_map:
+                patch["allExcluded"] = excl_map
+            if not _order_write(f"taxi_rozh/orders/{k}", patch):
+                continue
+            f2 = dict(fresh)
+            f2.pop("offer", None)
+            orders[k] = f2
+            log(f"all: заказ {k} — целей не осталось (выбыли/отказались); offer снят, заказ свободен (drvId=null)")
+            if k in asg and str(asg.get(k) or "") != "":
+                asg[k] = ""
+                state_changed = True
+            continue
+        desc_changed = (final_targets != targets) or (sorted(excluded) != sorted(set(str(x) for x in (off.get("excluded") or []))))
+        # syncComment: если изменился — desc_changed; также если added non-empty
+        if desc_new.get("syncComment") != off.get("syncComment"):
+            desc_changed = True
+        master_patch = {}
+        if desc_changed or added:
+            master_patch["offer"] = desc_new
+        if excl_map and fresh.get("allExcluded") != excl_map:
+            master_patch["allExcluded"] = excl_map
+        if master_patch:
+            if not _order_write(f"taxi_rozh/orders/{k}", master_patch):
+                # откат только что созданных копий новых targets (чтобы не оставить фантомы)
+                for u in added:
+                    _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", None)
+                log(f"all: заказ {k} — обновление broadcast-дескриптора не удалось; новые targets откатаны")
+                continue
+            f2 = dict(fresh)
+            if "offer" in master_patch:
+                f2["offer"] = desc_new
+            if "allExcluded" in master_patch:
+                f2["allExcluded"] = excl_map
+            orders[k] = f2
+            if added:
+                log(f"all: заказ {k} — в активный broadcast добавлены onShift-водители: {', '.join(added)} (targets={len(final_targets)})")
+        if added_notify:
+            try:
+                ms, ps = _notify_all_targets(k, orders.get(k) or fresh, added_notify)
+                delivered += ms + ps
+            except Exception as e:
+                log(f"all: заказ {k} — ошибка уведомлений новым targets (копии/offer сохранены): {e!r}")
+        # сброс локального счётчика принятия: если никто не принял — ничего не двигаем
+
+    # ---------------- 4) отказ от ручного назначения в all (заказ с drvId, без broadcast) ----------------
+    manual_rejected = []
+    for k in sorted(keys):
+        o = orders.get(k)
+        if not _is_open_order(o):
+            continue
+        if str(o.get("status") or "") != "new":
+            continue
+        d_ = _drv(o)
+        if not d_:
+            continue
+        if isinstance(o.get("offer"), dict):
+            continue   # активный broadcast обработан выше
+        if k not in asg or str(asg.get(k) or "") != d_:
+            continue   # новое/сменившееся назначение обрабатывается после очистки старого отказа
+        marker = _rej_marker_from_drv_raw(drv_raw, d_, k)
+        cp = _copy_from_drv_raw(drv_raw, d_, k)
+        raw_rej = None
+        if marker is not None:
+            raw_rej = marker
+        elif isinstance(cp, dict) and isinstance(cp.get("rejectedBy"), dict) and d_ in cp["rejectedBy"]:
+            raw_rej = cp["rejectedBy"][d_]
+        if raw_rej is None:
+            continue
+        fresh = _read_order_fresh(k)
+        if fresh is _UNSET:
+            continue
+        if not isinstance(fresh, dict) or not _is_open_order(fresh):
+            if isinstance(fresh, dict):
+                orders[k] = fresh
+            continue
+        if _drv(fresh) != d_:
+            orders[k] = fresh
+            continue
+        ts = _rej_ts(raw_rej, now_ms)
+        rb = dict(fresh.get("rejectedBy") or {}) if isinstance(fresh.get("rejectedBy"), dict) else {}
+        rb[d_] = ts
+        ae = dict(fresh.get("allExcluded") or {}) if isinstance(fresh.get("allExcluded"), dict) else {}
+        ae[d_] = ts
+        if not _order_write(f"taxi_rozh/orders/{k}", {"rejectedBy": rb, "allExcluded": ae, "drvId": None, "offer": None}):
+            log(f"Заказ {k}: отказ ручного назначения {d_} не записан — повтор на следующем цикле")
+            continue
+        _put_retry(f"taxi_rozh/drv/{d_}/rej/{k}", None)
+        _put_retry(f"taxi_rozh/drv/{d_}/orders/{k}", None)
+        o2 = dict(fresh)
+        o2["rejectedBy"] = rb
+        o2["allExcluded"] = ae
+        o2["drvId"] = None
+        o2.pop("offer", None)
+        orders[k] = o2
+        asg[k] = ""
+        state_changed = True
+        manual_rejected.append((k, d_))
+        log(f"Заказ {k}: водитель {d_} отклонил ручное назначение (all) — назначение снято, заказ свободен; исключён из all-раздачи")
+        if not members:
+            # легаси-путь (нет целей-приложений): рассылаем подписчикам, кроме отказавшегося
+            try:
+                _legacy_broadcast(k, o2, exclude_uid=d_)
+            except Exception as e:
+                log(f"Заказ {k}: ошибка повторной рассылки после отказа: {e!r}")
+
+    # ---------------- 5) helper: запуск нового all-broadcast (new-заказ или свободный seen-заказ) ----------------
+    def _all_start_broadcast(k, o, excluded_map, is_new=True):
+        """Создать all-broadcast: копии всем ok+onShift (кроме excluded), затем master.offer-дескриптор.
+        Копии пишутся ДО master patch; при сбое любой копии/патча — rollback и состояние не двигаем.
+        Лимит Q_ACTIVE_OFFERS_MAX. -> True (создан) | 'exists' (уже активен) | None (не создан/ждёт)"""
+        nonlocal state_changed, delivered
+        fresh = _read_order_fresh(k)
+        if fresh is _UNSET:
+            return None
+        if not isinstance(fresh, dict) or not _is_open_order(fresh):
+            if isinstance(fresh, dict):
+                orders[k] = fresh
+            return None
+        if _drv(fresh):
+            orders[k] = fresh
+            return None
+        if isinstance(fresh.get("offer"), dict):
+            orders[k] = fresh
+            return "exists"
+        if str(fresh.get("status") or "") != "new":
+            orders[k] = fresh
+            return None
+        if _active_offer_count(orders, keys) >= Q_ACTIVE_OFFERS_MAX:
+            log(f"Раздача: лимит активных предложений ({Q_ACTIVE_OFFERS_MAX}) — заказ {k} ждёт свободного слота")
+            return None
+        excl = {str(x): (_int_or_none(excluded_map.get(x)) or now_ms) for x in (excluded_map or {})} \
+            if isinstance(excluded_map, dict) else {}
+        desired = [u for u in members if u not in excl]
+        if not desired:
+            if is_new or not excl:
+                log(f"all: заказ {k} — нет доступных onShift-водителей (все исключены/не на линии); ждёт")
+            return None
+        offer_c = {"uid": "", "at": now_ms, "until": 0, "forced": False, "kind": Q_ALL_KIND, "timeout": 0}
+        desc = {"kind": Q_ALL_KIND, "at": now_ms, "until": 0, "forced": False, "timeout": 0,
+                "targets": list(desired), "excluded": sorted(excl.keys())}
+        mcomment = fresh.get("comment") if isinstance(fresh.get("comment"), str) and fresh.get("comment") != "" else None
+        desc["syncComment"] = mcomment   # всегда фиксируем (даже None), чтобы отличать «не менялся» от «очищен»
+        created = []
+        for u in desired:
+            offer6 = _offer_copy_6(u, now_ms, 0, False, Q_ALL_KIND, 0)
+            cpn = _order_copy_from_master(fresh, u, offer6, status_override="new", fresh_new=True)
+            if not _put_retry(f"taxi_rozh/drv/{u}/orders/{k}", cpn):
+                for uu in created:
+                    _put_retry(f"taxi_rozh/drv/{uu}/orders/{k}", None)
+                log(f"all: заказ {k} — копия {u} не записана; broadcast отменён (копии откатаны), повтор на следующем цикле")
+                return None
+            created.append(u)
+        patch = {"offer": desc}
+        if excl:
+            patch["allExcluded"] = excl
+        if not _order_write(f"taxi_rozh/orders/{k}", patch):
+            for uu in created:
+                _put_retry(f"taxi_rozh/drv/{uu}/orders/{k}", None)
+            log(f"all: заказ {k} — master.offer не записан; broadcast отменён (копии откатаны)")
+            return None
+        f2 = dict(fresh)
+        f2["offer"] = desc
+        if excl:
+            f2["allExcluded"] = excl
+        orders[k] = f2
+        if str(asg.get(k) or "") != "" or k not in asg:
+            asg[str(k)] = ""
+            state_changed = True
+        log(f"all: предложено {len(desired)} водителям (заказ {k}): {', '.join(desired)}; без таймаута карусели (offer kind=all, until=0, timeout=0)")
+        try:
+            ms, ps = _notify_all_targets(k, f2, desired)
+            delivered += ms + ps
+        except Exception as e:
+            log(f"all: заказ {k} — ошибка уведомлений MAX/push (копии/offer сохранены): {e!r}")
+        return True
+
+    # ---------------- 6) новые заказы ----------------
+    new_keys_set = set(str(k) for k, _c in (new_keys or []))
+    wm_blocked = False
+
+    def _legacy_new_order(k, o, created):
+        """Легаси-ветка нового заказа (нет целей-приложений): старые правила seen/wm/повторов."""
+        nonlocal state_changed, wm_blocked, wm
+        sent, push_sent, nkeep, noshift, ptok = _legacy_broadcast(k, o)
         if sent + push_sent > 0:
             seen.add(k)
-            ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
-            if not wm_blocked:
-                ST["wm"] = max(wm, created)
-                wm = ST["wm"]
-            save_state(ST)
+            if not wm_blocked and created is not None:
+                wm = max(wm, min(int(created), now_ms))
+            state_changed = True
+        elif noshift:
+            log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {_q_ok_user_count(tu0)})")
+            wm_blocked = True
+        elif ptok and any(t[3] not in (ST.get("fcmDead") or {}) for t in ptok):
+            log(f"Заказ {k}: push не доставлен (временная ошибка) — повтор на следующем цикле")
+            wm_blocked = True
+        elif nkeep == 0:
+            log("Новый заказ, но подписчиков пока нет — пропускаю")
+            seen.add(k)
+            if not wm_blocked and created is not None:
+                wm = max(wm, min(int(created), now_ms))
+            state_changed = True
         else:
             wm_blocked = True
-        # если sent+push_sent==0 — заказ НЕ помечаем: попробуем на следующем цикле
-    for k, _c in new_keys:   # новые заказы, обработанные рассылкой/пропуском -> в карту назначений (drvId пуст)
+
+    for k, created in (new_keys or []):
+        o = orders.get(k)
+        if not _is_open_order(o):
+            if members:
+                seen.add(k)
+                if not wm_blocked and created is not None:
+                    wm = max(wm, min(int(created), now_ms))
+                state_changed = True
+            else:
+                _legacy_new_order(k, o, created)   # как раньше: new_keys рассылались и для закрытых (тесты wm/seen)
+            continue
+        d_ = _drv(o)
+        if d_:
+            _clear_target_rejection(k, o, d_, drv_raw, now_ms)
+            _ensure_manual_copy(k, o, d_, drv_raw, now_ms, offer_none=True)
+            if _paused(d_):
+                log(f"Заказ {k}: назначен водителю {d_}, но он снят с линии/отстранён — уведомление не шлём")
+                seen.add(k)
+                asg[k] = d_
+                if not wm_blocked and created is not None:
+                    wm = max(wm, min(int(created), now_ms))
+                state_changed = True
+                continue
+            sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+            if sent1 > 0 or failed1 == 0:
+                delivered += sent1
+                seen.add(k)
+                asg[k] = d_
+                if not wm_blocked and created is not None:
+                    wm = max(wm, min(int(created), now_ms))
+                state_changed = True
+            else:
+                log(f"Заказ {k}: уведомление о назначении не доставлено (временная ошибка) — повтор на следующем цикле")
+                wm_blocked = True
+            continue
+        if members:
+            r = _all_start_broadcast(k, o, o.get("allExcluded") if isinstance(o.get("allExcluded"), dict) else {}, is_new=True)
+            if r is True or r == "exists":
+                seen.add(k)
+                if not wm_blocked and created is not None:
+                    wm = max(wm, min(int(created), now_ms))
+                state_changed = True
+            # иначе — не помечаем seen/wm (лимит/сбой/нет водителей) — повторим на следующем цикле
+            continue
+        _legacy_new_order(k, o, created)
+
+    # новые заказы, обработанные рассылкой/пропуском -> в карту назначений (drvId пуст), как раньше
+    for k, _c in (new_keys or []):
         if k in seen and k not in asg:
-            asg[k] = _o_drv(orders.get(k))
-    # ---- v154-fix2 (T5): переназначения у существующих открытых заказов ----
+            asg[str(k)] = _drv(orders.get(k))
+            state_changed = True
+
+    # ---------------- 7) уведомления о переназначениях/назначениях/снятиях (asg_events) ----------------
     for k, od, nd in asg_events:
         o = orders.get(k)
-        if not _o_open(o):
+        if not _is_open_order(o):
             continue
         committed = True
         if nd:
-            if _target_paused(nd):
+            if _paused(nd):
                 log(f"Заказ {k}: переназначен водителю {nd}, но он снят с линии/отстранён — уведомление не шлём")
             else:
                 sent1, failed1 = send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+                delivered += sent1
                 if sent1 == 0 and failed1 > 0:
                     committed = False
         if od and od != nd:
-            if _target_paused(od):
-                pass   # прежнему снятому/отстранённому «с вас сняли заказ» не шлём
+            if _paused(od):
+                pass
             else:
                 sent2, failed2 = send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens)
+                delivered += sent2
                 if sent2 == 0 and failed2 > 0:
                     committed = False
         if committed:
-            asg[k] = nd
-            save_state(ST)
+            if str(asg.get(k) or "") != str(nd or ""):
+                asg[k] = nd
+                state_changed = True
         else:
             log(f"Заказ {k}: уведомление о переназначении не доставлено (временная ошибка) — повтор на следующем цикле")
-    # ---- карта назначений: только открытые известные заказы (закрытые забываем) ----
+
+    # ---------------- 8) свободные seen-заказы (new, без drvId, без offer) — активный broadcast/повтор после всех отказов ----------------
+    if members:
+        for k in sorted(keys):
+            if str(k) in new_keys_set:
+                continue
+            o = orders.get(k)
+            if not _is_open_order(o) or str(o.get("status") or "") != "new":
+                continue
+            if _drv(o) or isinstance(o.get("offer"), dict):
+                continue
+            # только заказы, которые мост уже ведёт (asg[k] есть: был broadcast/очередь/ручное назначение/освобождение).
+            # «увиденные» bootstrap'ом/рестартом free-заказы без asg не рассылаем (дедуп старых заказов).
+            if k not in asg:
+                continue
+            ae = o.get("allExcluded") if isinstance(o.get("allExcluded"), dict) else {}
+            r = _all_start_broadcast(k, o, ae, is_new=False)
+            if r is True:
+                state_changed = True
+            if r == "exists":
+                state_changed = True
+
+    # ---------------- 9) wait-clamp terminal-master (переход + недавние) ----------------
+    _wait_sweep(orders, keys, now_ms, closed_keys)
+
+    # ---------------- 10) финализация asg/seen/wm ----------------
     fin = {}
     for k in keys:
-        if _o_open(orders.get(k)) and k in asg:
-            fin[k] = str(asg.get(k) or "")
-    if fin != (ST.get("asg") or {}):
+        o = orders.get(k)
+        if _is_open_order(o) and k in asg:
+            fin[str(k)] = str(asg.get(k) or "")
+    if fin != asg_before:
         ST["asg"] = fin
+        state_changed = True
+    if state_changed:
+        ST["seen"] = sorted(seen)[-SEEN_LIMIT:]
+        ST["wm"] = int(wm or 0)
         save_state(ST)
     if delivered:
         log(f"За цикл доставлено заказов: {delivered}")
+
 
 # ---------------- Updates (Старт/стоп от водителей) ----------------
 _seen_mids = []  # дедуп message_created в рамках процесса
