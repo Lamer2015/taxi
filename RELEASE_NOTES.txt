@@ -1,7 +1,7 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) + v156-fix10 (all-раздача через копии/offer, устойчивость очереди/моста, гонки eSave/eDrv, серверный wait-clamp, AUD-15/16/17/18/25/26) + v156-fix11 (устойчивость/безопасность P1: FCM-гигиена выхода, увольнение вместо удаления, MAX fail-closed/привязки, TLS/webhook, ETag/кэш/ретенция, lease, FCM-ретраи, слушатели ≤8, A1-7, confirm отмены, сериализация) — 31.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) + v156-fix10 (all-раздача через копии/offer, устойчивость очереди/моста, гонки eSave/eDrv, серверный wait-clamp, AUD-15/16/17/18/25/26) + v156-fix11 (устойчивость/безопасность P1: FCM-гигиена выхода, увольнение вместо удаления, MAX fail-closed/привязки, TLS/webhook, ETag/кэш/ретенция, lease, FCM-ретраи, слушатели ≤8, A1-7, confirm отмены, сериализация) + v156-fix11a (TLS/certifi хотфикс моста: CA-бандл SSL_CERT_FILE → certifi → системный, отказ без unverified) + v156-fix11a2 (TLS-проба CA-бандлов MAX: системный → certifi → SSL_CERT_FILE + MAX_TLS_EXTRA_CA, TLS-диагностика цепочки, деградация MAX без exit) — 31.12.2026
 ====================================================
 
-СОСТАВ ПАРТИИ fix11 (файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
+СОСТАВ ПАРТИИ fix11 (базовая партия; актуальный хотфикс fix11a2 — только max_bridge.py, см. ДОПОЛНЕНИЕ v156-fix11a2 в конце файла; файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
   Для GitHub (main) одной партией: index.html + max_bridge.py + этот RELEASE_NOTES.txt.
   Render перезапустится сам после коммита max_bridge.py (проверить healthz и новые строки лога «Чтение: …» / «Раздача: …»).
   Правила v8 уже опубликованы и в fix11 НЕ менялись; в партию не входят.
@@ -969,8 +969,8 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1859 OK / 0 FAIL; с учётом v156-fix1..v156-fix11):
-  Python (660): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 38 (+6 fix11: fail-closed MAX/привязки/перепривязка/инструкция), bridge_test6 33, bridge_test7 172 (+3 fix10; ранее 169), bridge_test8 140 (fix10), bridge_test9 94 (НОВЫЙ fix11: MAX/TLS/webhook/ETag/кэш/ретенция/lease/FCM-ретраи/бюджет/транзакционность).
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1882 OK / 0 FAIL; с учётом v156-fix1..v156-fix11a2):
+  Python (683): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 38 (+6 fix11: fail-closed MAX/привязки/перепривязка/инструкция), bridge_test6 33, bridge_test7 172 (+3 fix10; ранее 169), bridge_test8 140 (fix10), bridge_test9 94 (НОВЫЙ fix11: MAX/TLS/webhook/ETag/кэш/ретенция/lease/FCM-ретраи/бюджет/транзакционность), bridge_test10 23 (НОВЫЙ fix11a2: пробный выбор CA, MAX_TLS_EXTRA_CA, TLS-диагностика цепочки, деградация MAX без exit).
   Node (1199): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
     test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 91 (+5 fix11: увольнение FCM-выход A1-7), test_v154_fix1 38,
     test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод), test_v156_fix7 44 (fix7: глазик пароля; статический счётчик полей обновлён под fix8), test_v156_fix8 68 (fix8: смена пароля в Настройках, спиннер/тост/очистка на authScr), test_v156_fix9 46 (fix9: P0-аудит, правила v8, XSS, safe-read; D5 в test_v154_features ожидает цену числом), test_v156_fix10 107 (НОВЫЙ fix10: AUD-13/15/16/17/18/25/26, all-режим, whitelist копий, mergeDrv), test_v156_fix11 250 (НОВЫЙ fix11: AUD-20/21/33/35/36, A1-7, confirm, сериализация, слушатели ≤8).
@@ -1079,6 +1079,16 @@
     не менялись. QA-зонды (не в run_tests): qa_rules_facts 100 фактов/0 неожиданных, qa_listeners 26, qa_xss 34, qa_admin 140, qa_bridge 238.
     py_compile 10/10, node --check OK, JSON 4/4; защищённые блоки 7/7 байт-в-байт с fix10; правила v8 и sw/config/track/manifest/roads/ver не менялись.
     diff index fix10->fix11: hunks=163 +941 -312; bridge fix10->fix11: hunks=119 +1217 -233 (см. ДОПОЛНЕНИЕ v156-fix11).
+
+  v156-fix11a: новый bridge_test10.py (18 OK) — TLS/certifi хотфикс моста; 30 файлов, 1877 OK / 0 FAIL (Python 678, Node 1199).
+    Старые 29 файлов 1859 OK без изменений ожиданий (bridge_test9 94, test_v156_fix11 250 и т.д.); bridge_test10 использует
+    собственные SSL/urlopen-моки и не трогает окружение других тестов. py_compile OK (все .py в Temp); защищённые блоки index 7/7 (index не менялся);
+    правила v8/sw/config/track/manifest/roads/ver не менялись. diff max_bridge fix11→fix11a: hunks=8 +148 −6.
+
+  v156-fix11a2: bridge_test10.py переписан под пробную модель (23 OK); 30 файлов, 1882 OK / 0 FAIL (Python 683, Node 1199).
+    Старые 29 файлов 1859 OK без изменений (bridge_test9 94, test_v156_fix11 250 и т.д.); bridge_test10 использует собственные
+    моки socket/ssl/urlopen/certifi. py_compile OK (все .py); защищённые блоки index 7/7 (index не менялся); правила v8/sw/config/
+    track/manifest/roads/ver не менялись. diff max_bridge fix11→fix11a2: hunks=18 +543 −15.
 
 ЧТО НЕ СДЕЛАНО / ОГРАНИЧЕНИЯ / ЧТО ИЗМЕНИЛОСЬ В ПОВЕДЕНИИ
   • Авто-назначение в приложении диспетчера (v154-fix2 T2) убрано: заказ без водителя всегда создаётся с drvId=null, раздачей
@@ -1245,4 +1255,162 @@
   (1 запрос, в Network видно nominatim.openstreetmap.org/search?format=jsonv2...), координата попадает в зону 11 -> 250 ₽ и
   подсказка «Зона 11: 250 ₽»; повторный ввод того же адреса — без запроса (localStorage taxi_geocache_v1); адрес вне зон -> поле
   цены ПУСТОЕ и «нет зоны — введи цену вручную»; ручная цена не затирается; пара справочника (напр. 800 ₽) больше не подставляется.
+  ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.
+
+ДОПОЛНЕНИЕ v156-fix11a: TLS/certifi хотфикс моста (31.12.2026):
+  СИТУАЦИЯ: прод main = fix11 (коммит 4a90798aa933fd552aea13580cc8fe639a1c8322): index.html 474636 / 6f25f7ee…,
+  max_bridge.py 286709 / afa3bd61…, RELEASE_NOTES.txt 216916 / cb45ac84…; Pages отдаёт fix11. Render-деплой fix11 падал на старте
+  (17:28 и 18:13 по Самаре): build успешен, но «ОШИБКА: токен MAX не принят. Проверь MAX_TOKEN», перед этим
+  «MAX /me: TLS-сертификат не проверен (URLError: <urlopen error [SSL: CERTIFICATE_VERIFY_FAILED] certificate verify failed:
+  unable to get local issuer certificate (_ssl.c:1085)>) — запрос отклонён, повтор с отключённой проверкой запрещён» → Exited with status 1.
+  Render держит старый инстанс fix10 (коммит 89b57bf), сервис работает. Окружение: Python 3.14.10, build command
+  «pip install --upgrade pip && pip install certifi»; certifi 2026.11.20 установлен, но системный CA-бандл неполный. Откат к
+  unverified ЗАПРЕЩЁН (AUD-29); исправлено правильно — проверка TLS включена, CA-бандл берётся у certifi/SSL_CERT_FILE.
+  ИЗМЕНЁН ТОЛЬКО max_bridge.py (и этот RELEASE_NOTES.txt); index.html в партию fix11a НЕ входит и не менялся (остаётся fix11).
+  ver.json, fb_rules_v8.json, sw.js, config.json, track.html, manifest.json, roads.json, ROUTES_RAW, APP_V=156, MAX-подписка/webhook URL,
+  FCM/VAPID, секреты/env Render, retention/lease/кэш/остальной fix11 — не трогались.
+  01. Новый top-level helper _max_ssl_ctx(): строит и кэширует ssl-контекст для исходящих HTTPS-вызовов к MAX. Приоритет CA-бандла:
+      (a) env SSL_CERT_FILE, если задан и файл существует; (b) certifi.where(), если import certifi успешен и файл существует;
+      (c) иначе системный ssl.create_default_context(). При первой инициализации — ровно одна строка лога:
+      «TLS: CA-бандл = certifi (<путь>)» / «TLS: CA-бандл = SSL_CERT_FILE (<путь>)» / «TLS: CA-бандл = системный (certifi не найден)».
+      Если SSL_CERT_FILE задан, но файла нет — предупреждение в лог и фоллбэк на certifi/системный. Контекст строится один раз под
+      _MAX_TLS_LOCK (потокобезопасно для ThreadingHTTPServer); _max_ssl_reset() — только для тестов. В main() _max_ssl_ctx() вызывается
+      до max_me(), поэтому строка «TLS: CA-бандл = …» появляется в логе старта до проверки токена.
+  02. Все вызовы MAX (max_call: /me, /messages, /updates) используют кэшированный _max_ssl_ctx(). Firebase/RTDB и FCM не менялись:
+      их вызовы по-прежнему на _SSL_CTX/своих контекстах (не смешивались с MAX). _SSL_CTX и все не-MAX вызовы оставлены как в fix11.
+  03. Семантика отказов AUD-29 СОХРАНЕНА: CERTIFICATE_VERIFY_FAILED → точный текст ошибки в лог (без токена/заголовков), None,
+      БЕЗ повтора с отключённой проверкой; _create_unverified_context отсутствует полностью (счётчик 0). Единственное смягчение:
+      если провал произошёл на СИСТЕМНОМ бандле (не на certifi), а certifi-контекст доступен — допускается РОВНО ОДНА повторная
+      попытка с certifi-контекстом (обе с проверкой TLS; в логе «TLS: системный бандл отклонён, повтор с certifi»). Если провал на
+      certifi-бандле — отказ окончательный, ретраев нет. Если certifi недоступен и провал на системном — в лог добавляется подсказка
+      «TLS: certifi недоступен — проверь Build Command: pip install certifi». Сетевые ошибки/таймауты — прежний 1 повтор
+      (MAX_CALL_ATTEMPTS=2, пауза MAX_NET_PAUSE=1 с); /updates не ретраится; HTTP 5xx/429 в max_call не ретраятся (как в fix11).
+  04. Тесты: новый bridge_test10.py — 18 OK (T1 certifi доступен; T2 certifi отсутствует; T3 приоритет SSL_CERT_FILE; T4 отсутствующий
+      SSL_CERT_FILE → warning + фоллбэк; T4b/T4c; T5 системный+certifi → 1 повтор с certifi, успех; T6 провал на certifi → 1 вызов,
+      отказ, точный текст без секрета; T7 сетевой повтор; T8 кэш/один объект/один лог; T9 нет unverified, MAX на _max_ssl_ctx,
+      Firebase/FCM на _SSL_CTX; T10 повтор на certifi тоже падает → 2 вызова, отказ; T11 без certifi → подсказка Build Command;
+      T12 /updates без ретрая; T13 потокобезопасность; T14 startup-строка в main; T15/T16 пустой env и системный cafile=None).
+      Полный прогон: 30 файлов, 1877 OK / 0 FAIL (Python 678, Node 1199); старые 29 файлов 1859 OK без изменений ожиданий.
+      Прогон из Temp — дважды; syntax_check: py_compile OK (все .py в Temp — 24 файла), node --check/JSON OK.
+  05. Паспорт: max_bridge.py 295534 Б, sha256 5cd3974234d471db1112b42dafeafc1e01fcb20a5fc00eaa61eca2690b11f1b6, LF 5609, CR 0,
+      без BOM, с финальным \n, 5610 строк. RELEASE_NOTES.txt — паспорт в REPORT_FIX11A.md. index.html не менялся: 474636 /
+      6f25f7ee…; diff max_bridge fix11→fix11a: hunks=8 +148 −6. Счётчики: _max_ssl_ctx 6, certifi 69, SSL_CERT_FILE 7,
+      _create_unverified_context 0, unverified_context 0.
+  06. ЗАЛИВКА fix11a: GitHub (main) — max_bridge.py + RELEASE_NOTES.txt (index.html НЕ менялся и в партию не входит; он остаётся fix11).
+      Render перезапустится сам после коммита max_bridge.py. Ожидаемые строки лога: «TLS: CA-бандл = certifi (<путь>)» (если certifi
+      импортируется) или «TLS: CA-бандл = SSL_CERT_FILE (<путь>)» / «TLS: CA-бандл = системный (certifi не найден)»; затем
+      «Бот: …» и «Раздача: …»; healthz/webhook живые; PERMISSION_DENIED нет. Если снова CERTIFICATE_VERIFY_FAILED: смотреть строку
+      «TLS: CA-бандл = …»; если выбран системный при установленном certifi — проверить, что runtime видит certifi (подсказка в логе
+      «проверь Build Command: pip install certifi»), либо задать env SSL_CERT_FILE с путём к CA-файлу; если certifi выбран и снова
+      отказ — вопрос Павлу по CA/цепочке MAX (CA/пиннинг/прокси), НЕ откатывать unverified.
+  07. Вопросы/риски: (а) на Render certifi установлен build-командой, но нужно подтвердить по строке лога, что runtime его видит;
+      если нет — либо build/runtime окружение, либо SSL_CERT_FILE; (б) если цепочка MAX не входит и в certifi 2026.11.20 — потребуется
+      решение Павла (CA/пиннинг/прокси), код останется с проверкой TLS; (в) fallback «системный→certifi» — защитная ветка: в штатном
+      приоритете при доступном certifi выбирается certifi, а при недоступном/сломанном certifi certifi-контекста нет, поэтому в обычной
+      инициализации ветка не срабатывает; T5/T10 в bridge_test10 проверяют её принудительной подменой _max_ssl_ctx (системный контекст
+      при доступном certifi). Безопасность не снижается (обе попытки с TLS); если нужен рабочий «второй шанс» из env/системного —
+      можно всегда строить certifi-контекст и разрешить env→certifi (вопрос/возможная правка, в fix11a не делалось); (г) Firebase/RTDB
+      и FCM не переводились на _max_ssl_ctx — они работают как в fix11 (их _SSL_CTX не менялся); (д) остальные P2/атомарность/архив
+      и т.д. — без изменений, см. fix11/QA.
+  ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.
+
+ДОПОЛНЕНИЕ v156-fix11a2: TLS-проба CA-бандлов MAX + MAX_TLS_EXTRA_CA + TLS-диагностика + деградация (31.12.2026):
+  СИТУАЦИЯ: fix11a НЕ залит (main = fix11, коммит 4a90798aa933fd552aea13580cc8fe639a1c8322: index 474636 / 6f25f7ee…,
+  max_bridge 286709 / afa3bd61…, notes 216916 / cb45ac84…). Причина: fix11a выбирал certifi СТАТИЧЕСКИ, без пробы; на Render
+  certifi установлен, но, по данным Алисы, НЕ содержит нужный issuer для MAX (ошибка «unable to get local issuer certificate»
+  возникла при certifi-контексте fix11). В песочнице Алисы (за прокси Яндекса) certifi 2026.11.20 не проходит botapi.max.ru, а
+  системный бандл проходит. Публичная база: MAX использует HARICA DV TLS RSA/ECC (корни HARICA 2021 в certifi есть), также
+  TrustAsia/SSL.com/GlobalSign; вероятная причина при «unable to get local issuer certificate» — сервер не отдаёт промежуточный
+  сертификат (Python не умеет AIA-fetch; браузеры умеют). Лечится MAX_TLS_EXTRA_CA, но нужна реальная цепочка с Render → добавлена
+  диагностика. Изменён только max_bridge.py (+ этот RELEASE_NOTES.txt, bridge_test10.py, отчёт); index.html/ver.json/правила/
+  sw/config/track/manifest/roads/ROUTES_RAW/APP_V/MAX-подписка/webhook URL/FCM/VAPID/секреты — не трогались.
+  01. C1 — ПРОБНЫЙ выбор CA-бандла (вместо статического приоритета). Кандидаты в порядке проб: (1) системный
+      ssl.create_default_context() (без cafile); (2) certifi.where(), если import certifi успешен и файл есть; (3) env
+      SSL_CERT_FILE, если задан и файл есть. Если задан MAX_TLS_EXTRA_CA (файл есть) — он добавляется через load_verify_locations
+      к КАЖДОМУ базовому кандидату (не самостоятельный бандл; выбор логируется как «бандл +extra CA»). Проба — чистый TCP+TLS
+      handshake на (MAX_API_HOST, 443) с server_hostname=MAX_API_HOST, БЕЗ отправки HTTP-данных: connect → wrap_socket → при
+      успехе немедленно close. MAX_API_HOST берётся из MAX_API_BASE/конфига (сейчас platform-api2.max.ru). Ловится только TLS-
+      ошибка (CERTIFICATE_VERIFY_FAILED и пр.); сетевые ошибки (timeout/refused) провалом проверки НЕ считаются и бандлы НЕ
+      перебирают: тогда обычный выбор env SSL_CERT_FILE → certifi → системный, state=unprobed, лог «TLS: проба недоступна (сеть:
+      …) — выбор без пробы: …». Первый кандидат с успешным handshake — рабочий; лог «TLS: выбран бандл = системный|certifi|
+      SSL_CERT_FILE|…+extra CA (проверен пробой на <host>)», плюс при отклонённых предыдущих — «TLS: <…> отклонён, выбран <…>».
+      Выбор и контекст кэшируются (потокобезопасно, _MAX_TLS_LOCK); проба выполняется ОДИН раз на старте (в main до
+      _max_startup_connect/max_me). При повторной пробе в деградации (раз в Q_MAX_RETRY_SEC) выбирается заново.
+  02. C2 — диагностика цепочки при полном TLS-провале. Если ВСЕ кандидаты дали TLS-ошибку — выполняется ОДНА _tls_diag_chain(host):
+      TCP-connect, SSLSocket с verify_mode=CERT_NONE и check_hostname=False ИСКЛЮЧИТЕЛЬНО для чтения публичной цепочки сервера
+      (get_unverified_chain(), если доступно; иначе getpeercert(binary_form=True) — листовой; Python 3.14 get_unverified_chain
+      возвращает список DER-bytes). НИКАКИХ HTTP-запросов/данных приложения; только публичные сертификаты; сокет закрывается.
+      Лог: первая строка «TLS DIAG: цепочка сервера N сертификатов», затем по каждому «TLS DIAG #i: subject=…; issuer=…;
+      notAfter=…» (через ssl._ssl._test_decode_cert; при недоступности — «(decode: …)»); затем подсказка «TLS: проверка не прошла
+      ни с одним бандлом; если в цепочке есть промежуточный, от которого нет корня в бандлах — скачай PEM и задай env
+      MAX_TLS_EXTRA_CA=<путь>». CERT_NONE используется ТОЛЬКО внутри _tls_diag_chain; для API-вызовов — запрещён (AUD-29 сохранён).
+  03. C3 — env MAX_TLS_EXTRA_CA (новый, необязательный, дефолт пусто): путь к PEM с дополнительными сертификатами (промежуточный/
+      корневой для MAX). Если задан и файл существует — load_verify_locations(extra_path) добавляется к каждому базовому кандидату;
+      выбор логируется с «+extra CA». Файл отсутствует → предупреждение «MAX_TLS_EXTRA_CA=… не найден — проба без extra CA» и проба
+      без него. Файл есть, но не читается/не PEM → предупреждение «… не читается (…) — проба без extra CA» и проба без него.
+  04. C4 — деградация MAX без exit. Проверено: в fix11a при провале TLS/сети main делал 1 вызов max_me() и затем sys.exit(1) —
+      цикл НЕ оставался живым. В fix11a2: TLS-провал/сетевая ошибка MAX → деградация: MAX off, main НЕ выходит, продолжают работать
+      healthz, webhook-сервер, poll_orders (очередь/копии/выдача/offer/lease/ретенция/wait-clamp), FCM push. Exit 1 — ТОЛЬКО при
+      HTTP 401 (неверный токен: на старте и при восстановлении) и ошибке Firebase на старте (load_state_fb 6 попыток). Поток:
+      _max_ssl_ctx() (проба) → если state degraded: _max_startup_connect() возвращает (None, False) БЕЗ вызова max_me и БЕЗ exit,
+      MAX_RUNTIME.down=True, лог «MAX: недоступен (…)»; иначе max_me() один раз: успех → «Бот: …»; 401 → exit 1; иное (сеть/HTTP
+      не 401) → down=True, лог «MAX: недоступен (…)» и «MAX: деградация — работаю без MAX…; повторная проверка каждые
+      Q_MAX_RETRY_SEC с». Q_MAX_RETRY_SEC — новый env, дефолт 300 (мин. 1). В цикле при down раз в Q_MAX_RETRY_SEC вызывается
+      max_recovery_tick(): если TLS state не ok — повторная проба _max_tls_refresh() (может подхватить появившийся extra CA/сеть),
+      затем max_me(); успех → down=False, лог «MAX: восстановлен» + «Бот: …»; 401 → exit 1; иначе лог «MAX: недоступен (…)» с
+      троттлингом 60 с. Пока down: max_call для всех путей кроме /me сразу возвращает None (MAX off; max_send/max_updates не ходят в
+      сеть), входящие webhook игнорируются с троттлинг-логом «webhook: MAX недоступен — входящий апдейт проигнорирован» (счётчик
+      ignored_max_down), poll_updates не вызывается; заказы НЕ помечаются доставленными в MAX (счётчики MAX=0; push/копии в
+      приложении работают как обычно; в legacy-ветке при 0 доставок заказ не помечается seen/wm и повторяется; в target-режиме
+      seen означает распространение в приложении/по push, а не доставку в MAX). При деградации FCM/healthz/очередь работают.
+      Число вызовов max_me при провале: fix11a — 1 на старте + exit 1; fix11a2 — 0 на старте при TLS-провале всех бандлов
+      (сразу деградация) и 1 при TLS-ok/сетевой ошибке max_me, далее по 1 на каждую попытку раз в Q_MAX_RETRY_SEC.
+  05. Прочее из fix11a сохранено: _create_unverified_context отсутствует (0), unverified-контекст не используется; безопасный
+      fallback в max_call (если выбран системный бандл, а certifi-кандидат есть — 1 повтор с certifi, обе с проверкой TLS; провал на
+      certifi/env — окончательный); сетевые ошибки max_call — 1 повтор (MAX_NET_PAUSE=1 с), /updates без ретраев, HTTP 5xx/429 в
+      max_call не ретраятся. Firebase/RTDB и FCM не менялись (их _SSL_CTX/вызовы как в fix11). retention/lease/ETag/кэш/FCM-ретраи/
+      MAX fail-closed/webhook/транзакционность — как в fix11. Старые 29 тестов не менялись.
+  06. Тесты: bridge_test10.py переписан под пробную модель — 23 OK (T1'–T18', включая все прежние смыслы): T1' системный проходит
+      → выбран системный (лог «проверен пробой»); T2' системный fail, certifi проходит → 2 пробы, «системный отклонён, выбран
+      certifi»; T3' env SSL_CERT_FILE выбран после system+certifi fail; T4' env-файл отсутствует → warning/пропуск; T5' все fail →
+      degraded, diag с N/subject/issuer/notAfter + подсказка MAX_TLS_EXTRA_CA, startup без max_me/exit, MAX off; T6' MAX_TLS_EXTRA_CA
+      существующий → пробы с extra, выбран certifi+extra (лог «+extra CA»); T7' extra отсутствует → warning/проба без extra; T8'
+      сетевые ошибки пробы → 1 connect, обычный выбор env→certifi→системный, state unprobed; T9' нет unverified, CERT_NONE только в
+      diag; T10' diag: CERT_NONE/check_hostname=False, 2 сертификата, subject/issuer/notAfter, urlopen не вызывался; T11' кэш (1
+      проба, один объект, один лог); T12' 12 потоков → один контекст/одна проба; T13' 401 → fatal/exit, TLS/сеть → деградация без
+      exit (main: sys.exit только 401 старт/восстановление и Firebase); T14' после Q_MAX_RETRY_SEC max_me/MAX on/«MAX: восстановлен»;
+      T15' в деградации max_send→None без сети, /me разрешён; T16' нечитаемый extra → warning/без extra; T17'/T18' частные случаи.
+      Полный прогон: 30 файлов, 1882 OK / 0 FAIL (Python 683, Node 1199); старые 29 файлов 1859 OK без изменений. Прогон из Temp —
+      дважды (после доставки). syntax_check: py_compile OK (все .py), node --check/JSON OK.
+  07. Паспорт: max_bridge.py 312424 Б, sha256 ad4f0f9ea9c5775c958e03f10bca64afd703360720d6d30be0ae271c17f14568, LF 5995, CR 0,
+      без BOM, с финальным \n, 5996 строк; bridge_test10.py 23705 Б, sha256 1a0bb939437a1c23cc74d0efaf62c9b52dcf282117161e5537620c194f2f1867;
+      RELEASE_NOTES.txt — паспорт в REPORT_FIX11A2.md; index.html не менялся (474636 / 6f25f7ee…). diff max_bridge fix11→fix11a2:
+      hunks=18 +543 −15; top-level def 198 (было 174; +24). Счётчики: _max_ssl_ctx 7, _tls_diag_chain 3, MAX_TLS_EXTRA_CA 10,
+      SSL_CERT_FILE 9, certifi 56, _create_unverified_context 0, unverified_context 0, _max_tls_probe 2, probe 18,
+      MAX_RUNTIME 39, Q_MAX_RETRY_SEC 9, CERT_NONE 3 (1 код + комментарии).
+  08. ЗАЛИВКА fix11a2: GitHub (main) — max_bridge.py + RELEASE_NOTES.txt (+ bridge_test10.py/отчёт — для проверки, не деплой).
+      fix11a НЕ заливался; index.html НЕ менялся и в партию не входит (остаётся fix11). Render перезапустится сам после коммита
+      max_bridge.py. Ожидаемые строки лога: «TLS: выбран бандл = <…> (проверен пробой на platform-api2.max.ru)» ИЛИ при полном
+      провале «TLS DIAG: цепочка сервера N сертификатов» + список subject/issuer/notAfter + подсказка MAX_TLS_EXTRA_CA и
+      «MAX: деградация — работаю без MAX…» (сервис при этом жив: healthz/webhook/FCM/очередь работают); «Бот: …»/«Раздача: …».
+      healthz/webhook проверить; PERMISSION_DENIED нет. Если деградация из-за цепочки: получить PEM промежуточного/корневого
+      сертификата, положить файл на Render и задать env MAX_TLS_EXTRA_CA=<путь> (после рестарта проба подхватит extra CA и выберет
+      рабочий бандл); если certifi/системный/SSL_CERT_FILE проходят — выберется первый прошедший. Не откатывать unverified.
+  09. ВОПРОСЫ/РИСКИ: (а) как доставить PEM для MAX_TLS_EXTRA_CA на Render (env — это путь к файлу; файл должен существовать в
+      окружении инстанса — например, положить в репозиторий/каталог проекта или иной доступный путь; уточнить у Алисы/Павла способ);
+      (б) проба идёт на MAX_API_HOST, взятый из MAX_API_BASE/конфига (platform-api2.max.ru); если на Render MAX_API_BASE иной —
+      host автоматически другой; (в) сетевые ошибки пробы не перебирают бандлы (по промту): выбирается обычный env→certifi→системный;
+      если после этого TLS-проверка max_me упадёт — деградация и повтор раз в Q_MAX_RETRY_SEC (при следующей пробе); (г) при полном
+      TLS-провале MAX off, но healthz/webhook/FCM/очередь/копии/заказы живы; webhook-апдейты в это время игнорируются (лог,
+      ignored_max_down), после восстановления обрабатываются снова; (д) exit 1 остаётся только для 401 (старт/восстановление) и
+      ошибки Firebase на старте; (е) диагностика CERT_NONE — только публичная цепочка, без HTTP/данных, строго в _tls_diag_chain;
+      (ж) Python 3.14 get_unverified_chain возвращает DER-bytes; наш _tls_cert_to_der поддерживает bytes и объекты с public_bytes;
+      subject/issuer/notAfter декодируются через ssl._ssl._test_decode_cert (если в 3.14 недоступен — в логе «(decode: …)», N и
+      DER-факт остаются); (з) MAX_TLS_EXTRA_CA/SSL_CERT_FILE — необязательные env; Q_MAX_RETRY_SEC=300; (и) если MAX недоступен,
+      заказы не помечаются доставленными в MAX (счётчики MAX=0), но в target-режиме копии/offer/push работают, а seen — это
+      распространение в приложении; в legacy-ветке при 0 доставок заказ ждёт следующего цикла; (к) остальные ограничения fix11
+      (ретенция 14 дней/архив, lease без fencing, rate-limit 30/мин, push UI, атомарность) — без изменений, см. REPORT_FIX11.md.
+      Доп. наблюдение QA: SSL_CERT_FILE учитывается и системным кандидатом (OpenSSL set_default_verify_paths), поэтому при рабочем
+      env-файле проба может выбрать «системный» (TLS при этом проверен), а отдельный env-кандидат — страховка для окружений, где
+      системный контекст env не читает. Лог «выбран бандл = системный» в этом случае не означает, что SSL_CERT_FILE не использован.
   ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.

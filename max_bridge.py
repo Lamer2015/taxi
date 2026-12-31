@@ -49,8 +49,12 @@ v156-fix11 (устойчивость/безопасность, AUD-27..30/34/44/
     только такого водителя (ручные m…, chief/disp/pending/fired/paused — отказ); один чат = один uid, дубли uid
     снимаются; /start без кода и «начать»/«привет»/help — инструкция «Отправь /start с кодом из приложения»
     (троттлинг 60 с). Непривязанные чаты заказов не получают.
-  * TLS: небезопасный повтор при CERTIFICATE_VERIFY_FAILED удалён; ошибка сертификата -> лог + отказ, без повтора;
-    max_call повторяет только сетевые ошибки/таймауты (1 повтор, проверка сертификата сохраняется).
+  * TLS (v156-fix11a): небезопасный повтор при CERTIFICATE_VERIFY_FAILED запрещён; для MAX используется кэшированный
+    контекст _max_ssl_ctx() с CA-бандлом: SSL_CERT_FILE (если файл есть) -> certifi.where() -> системный.
+    При старте в лог пишется выбранный бандл и путь; ошибка сертификата -> точный текст в лог + отказ, без повтора
+    с отключённой проверкой. Если провал на системном бандле, а certifi доступен — одна попытка с certifi-контекстом
+    (обе с проверкой TLS). Firebase/RTDB и FCM не менялись (свой _SSL_CTX/свои вызовы). max_call повторяет только
+    сетевые ошибки/таймауты (1 повтор, проверка сертификата сохраняется).
   * Webhook/health: ThreadingHTTPServer + socket timeout 10 с; секрет проверяется ДО тела (только заголовки
     X-Max-Bot-Api-Secret/X-Webhook-Secret и query ?secret=/?webhook_secret=; body-secret не принимается);
     тело <= 512 КБ; rate-limit <=30 POST/мин с IP (TCP peer, X-Forwarded-For не доверяем) -> 429; /healthz и /
@@ -114,6 +118,13 @@ BOT_EMAIL = env("FB_BOT_EMAIL", CFG["firebase"]["botEmail"])
 BOT_PASS = env("FB_BOT_PASSWORD", CFG["firebase"]["botPassword"])
 MAX_TOKEN = env("MAX_TOKEN", CFG["max"]["token"])
 API_BASE = env("MAX_API_BASE", CFG["max"].get("apiBase", "https://platform-api2.max.ru")).rstrip("/")
+MAX_API_HOST = (urllib.parse.urlparse(API_BASE).hostname or "platform-api2.max.ru")
+TLS_PROBE_PORT = 443
+TLS_PROBE_TIMEOUT = 8.0
+try:
+    Q_MAX_RETRY_SEC = max(1, int(env("Q_MAX_RETRY_SEC", "300")))   # v156-fix11a2: повтор проверки MAX в деградации
+except Exception:
+    Q_MAX_RETRY_SEC = 300
 PORT = int(os.environ.get("PORT", "10000"))
 ORDERS_SEC = int(env("ORDERS_SEC", CFG.get("poll", {}).get("ordersSec", 8)))
 UPD_TIMEOUT = int(CFG.get("poll", {}).get("updatesTimeoutSec", 8))
@@ -598,11 +609,413 @@ def _is_cert_verify_error(exc):
             return True
     return "CERTIFICATE_VERIFY_FAILED" in repr(exc)
 
+# ---------------- v156-fix11a2 (C1/C2/C3): пробный выбор CA-бандла для MAX + диагностика цепочки ----------------
+# Проверка TLS для MAX всегда включена; небезопасный контекст отсутствует (AUD-29).
+# Кандидаты (в порядке проб): системный -> certifi -> SSL_CERT_FILE; к каждому добавляется MAX_TLS_EXTRA_CA (если задан).
+# Проба — чистый TCP+TLS handshake на (MAX_API_HOST, 443) БЕЗ HTTP-данных. Сетевые ошибки (timeout/refused) не
+# считаются провалом проверки и не перебирают бандлы: используется обычный выбор env SSL_CERT_FILE -> certifi -> системный.
+# Если все кандидаты дали TLS-ошибку — деградация (MAX off, цикл жив), один раз выполняется _tls_diag_chain() (CERT_NONE
+# ТОЛЬКО для чтения публичной цепочки, без HTTP) и подсказка про MAX_TLS_EXTRA_CA.
+_MAX_TLS_LOCK = threading.Lock()
+_MAX_TLS_KEYS = ("built", "state", "bundle", "label", "ctx", "extra", "probed", "reason", "candidates",
+                 "extra_path", "extra_used", "env_path", "certifi_path", "certifi_available", "probes", "diag")
+_MAX_TLS = {}
+
+
+def _max_tls_blank():
+    return {"built": False, "state": "unknown", "bundle": None, "label": None, "ctx": None, "extra": False,
+            "probed": False, "reason": "", "candidates": [], "extra_path": None, "extra_used": False,
+            "env_path": None, "certifi_path": None, "certifi_available": False, "probes": 0, "diag": []}
+
+
+def _max_ssl_reset():
+    """Сброс кэша/состояния TLS MAX (для тестов и повторной пробы; в штатном цикле не вызывается)."""
+    with _MAX_TLS_LOCK:
+        _MAX_TLS.clear()
+        _MAX_TLS.update(_max_tls_blank())
+
+
+def _fmt_x509_name(name):
+    try:
+        out = []
+        for rdn in (name or ()):
+            for pair in rdn:
+                if isinstance(pair, (tuple, list)) and len(pair) == 2:
+                    out.append(f"{pair[0]}={pair[1]}")
+        return ", ".join(out)
+    except Exception:
+        return ""
+
+
+def _tls_cert_to_der(item):
+    if isinstance(item, (bytes, bytearray)):
+        return bytes(item)
+    if isinstance(item, str):
+        try:
+            return _ssl.PEM_cert_to_DER_cert(item) if "BEGIN CERTIFICATE" in item else item.encode("latin1")
+        except Exception:
+            return None
+    fn = getattr(item, "public_bytes", None)
+    if callable(fn):
+        args_list = []
+        enc_der = getattr(_ssl, "ENCODING_DER", None)
+        if enc_der is not None:
+            args_list.append((enc_der,))
+        args_list.append(())
+        for args in args_list:
+            try:
+                b = fn(*args)
+                if isinstance(b, str):
+                    b = b.encode("ascii", "ignore")
+                if isinstance(b, (bytes, bytearray)):
+                    b = bytes(b)
+                    if b.startswith(b"-----BEGIN"):
+                        b = _ssl.PEM_cert_to_DER_cert(b.decode("ascii", "ignore"))
+                    return b
+            except Exception:
+                continue
+    return None
+
+
+def _tls_cert_info(der):
+    """Публичные поля сертификата (subject/issuer/notAfter) из DER; никаких секретов/HTTP."""
+    try:
+        pem = _ssl.DER_cert_to_PEM_cert(der)
+        import tempfile
+        fd, path = tempfile.mkstemp(prefix="taxi_tls_", suffix=".pem")
+        try:
+            try:
+                os.write(fd, pem.encode("ascii"))
+            finally:
+                try:
+                    os.close(fd)
+                except Exception:
+                    pass
+            dec = getattr(getattr(_ssl, "_ssl", None), "_test_decode_cert", None)
+            if dec is None:
+                raise RuntimeError("_test_decode_cert недоступен")
+            d = dec(path)
+        finally:
+            try:
+                os.unlink(path)
+            except Exception:
+                pass
+        return {"subject": _fmt_x509_name(d.get("subject")), "issuer": _fmt_x509_name(d.get("issuer")),
+                "notAfter": str(d.get("notAfter") or "")}
+    except Exception as e:
+        return {"subject": "(decode: %s)" % type(e).__name__, "issuer": "(decode: %s)" % type(e).__name__, "notAfter": ""}
+
+
+def _tls_diag_chain(host=None, port=None, timeout=None):
+    """C2: ОДНА диагностика цепочки при полном TLS-провале. Только публичные сертификаты; БЕЗ HTTP-запросов.
+    SSLSocket с verify_mode=CERT_NONE используется ИСКЛЮЧИТЕЛЬНО здесь и только для getpeercert/get_unverified_chain;
+    никакие данные приложения не отправляются/не читаются. -> список dict subject/issuer/notAfter."""
+    host = host or MAX_API_HOST
+    port = TLS_PROBE_PORT if port is None else port
+    timeout = TLS_PROBE_TIMEOUT if timeout is None else timeout
+    sock = None
+    ss = None
+    infos = []
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+        ctx = _ssl.SSLContext(_ssl.PROTOCOL_TLS_CLIENT)
+        ctx.check_hostname = False
+        ctx.verify_mode = _ssl.CERT_NONE
+        ss = ctx.wrap_socket(sock, server_hostname=host)
+        raw = []
+        try:
+            if hasattr(ss, "get_unverified_chain"):
+                ch = ss.get_unverified_chain()
+                if ch:
+                    raw = list(ch)
+        except Exception:
+            raw = []
+        if not raw:
+            try:
+                der = ss.getpeercert(binary_form=True)
+                if der:
+                    raw = [der]
+            except Exception:
+                raw = []
+        for item in raw:
+            der = _tls_cert_to_der(item)
+            if der:
+                infos.append(_tls_cert_info(der))
+            else:
+                infos.append({"subject": "(не DER)", "issuer": "(не DER)", "notAfter": ""})
+        log(f"TLS DIAG: цепочка сервера {len(infos)} сертификатов")
+        for i, info in enumerate(infos, 1):
+            log(f"TLS DIAG #{i}: subject={info.get('subject', '')}; issuer={info.get('issuer', '')}; "
+                f"notAfter={info.get('notAfter', '')}")
+        return infos
+    except Exception as e:
+        log(f"TLS DIAG: не удалось получить цепочку сервера ({type(e).__name__}: {e})")
+        return []
+    finally:
+        try:
+            if ss is not None:
+                ss.close()
+            elif sock is not None:
+                sock.close()
+        except Exception:
+            pass
+
+
+def _max_tls_probe(ctx, host=None, port=None, timeout=None):
+    """C1: чистый TCP+TLS handshake (без HTTP). -> ('ok'|'verify'|'tls'|'net', detail)."""
+    host = host or MAX_API_HOST
+    port = TLS_PROBE_PORT if port is None else port
+    timeout = TLS_PROBE_TIMEOUT if timeout is None else timeout
+    if ctx is None:
+        return "tls", "нет ssl-контекста"
+    sock = None
+    ss = None
+    try:
+        sock = socket.create_connection((host, port), timeout=timeout)
+    except Exception as e:
+        return "net", f"{type(e).__name__}: {e}"
+    try:
+        ss = ctx.wrap_socket(sock, server_hostname=host)
+        return "ok", ""
+    except Exception as e:
+        if _is_cert_verify_error(e):
+            return "verify", f"{type(e).__name__}: {e}"
+        if isinstance(e, _ssl.SSLError):
+            return "tls", f"{type(e).__name__}: {e}"
+        return "net", f"{type(e).__name__}: {e}"
+    finally:
+        try:
+            if ss is not None:
+                ss.close()
+            elif sock is not None:
+                sock.close()
+        except Exception:
+            pass
+
+
+def _max_ssl_make_candidates():
+    """Построить кандидатов system -> certifi -> env SSL_CERT_FILE; MAX_TLS_EXTRA_CA добавляется к каждому."""
+    extra_raw = str(os.environ.get("MAX_TLS_EXTRA_CA", "") or "").strip()
+    extra_path = None
+    if extra_raw:
+        if os.path.isfile(extra_raw):
+            extra_path = extra_raw
+        else:
+            log(f"TLS: MAX_TLS_EXTRA_CA={extra_raw} не найден — проба без extra CA")
+    extra_state = {"path": extra_path, "used": False}
+    cands = []
+
+    def _add(kind, label, cafile, ctx):
+        if ctx is None:
+            return
+        used = False
+        if extra_state["path"]:
+            try:
+                ctx.load_verify_locations(cafile=extra_state["path"])
+                used = True
+                extra_state["used"] = True
+            except Exception as e:
+                log(f"TLS: MAX_TLS_EXTRA_CA={extra_state['path']} не читается ({type(e).__name__}: {e}) — проба без extra CA")
+                extra_state["path"] = None
+        disp = label + (" +extra CA" if used else "")
+        cands.append({"kind": kind, "label": disp, "ctx": ctx, "cafile": cafile, "extra": used, "probe": None})
+
+    try:
+        _add("system", "системный", None, _ssl.create_default_context())
+    except Exception as e:
+        log(f"TLS: системный CA-бандл недоступен ({type(e).__name__}: {e})")
+    certifi_path = None
+    try:
+        import certifi as _ci
+        certifi_path = str(_ci.where())
+        if certifi_path and os.path.isfile(certifi_path):
+            _add("certifi", "certifi", certifi_path, _ssl.create_default_context(cafile=certifi_path))
+        else:
+            log(f"TLS: certifi.where()={certifi_path!r} — файл CA не найден")
+    except Exception as e:
+        if not isinstance(e, ImportError):
+            log(f"TLS: certifi недоступен ({type(e).__name__}: {e})")
+    env_path = str(os.environ.get("SSL_CERT_FILE", "") or "").strip()
+    if env_path:
+        if not os.path.isfile(env_path):
+            log(f"TLS: SSL_CERT_FILE={env_path} не найден — кандидат пропущен")
+        else:
+            try:
+                _add("env", "SSL_CERT_FILE", env_path, _ssl.create_default_context(cafile=env_path))
+            except Exception as e:
+                log(f"TLS: SSL_CERT_FILE={env_path} не читается ({type(e).__name__}: {e}) — кандидат пропущен")
+    meta = {"extra_path": extra_path, "extra_used": bool(extra_state["used"]), "env_path": env_path,
+            "certifi_path": certifi_path, "certifi_available": bool(certifi_path)}
+    return cands, meta
+
+
+def _max_ssl_ensure():
+    """C1: пробный выбор бандла MAX один раз (потокобезопасно). Лог: «TLS: выбран бандл = … (проверен пробой на host)»."""
+    if _MAX_TLS.get("built"):
+        return
+    with _MAX_TLS_LOCK:
+        if _MAX_TLS.get("built"):
+            return
+        cands, meta = _max_ssl_make_candidates()
+        failed = []
+        net_err = None
+        chosen = None
+        probes = 0
+        for cand in cands:
+            probes += 1
+            st, err = _max_tls_probe(cand["ctx"], MAX_API_HOST)
+            cand["probe"] = st
+            if st == "ok":
+                chosen = cand
+                break
+            if st == "net":
+                net_err = err
+                break
+            failed.append(cand["label"])
+            log(f"TLS: проба {cand['label']}: отклонён ({err})")
+        state = "degraded"
+        reason = ""
+        dg = []
+        if chosen is not None:
+            state = "ok"
+            if failed:
+                log(f"TLS: {', '.join(failed)} отклонён, выбран {chosen['label']}")
+            log(f"TLS: выбран бандл = {chosen['label']} (проверен пробой на {MAX_API_HOST})")
+        elif net_err is not None:
+            by_kind = {c["kind"]: c for c in cands}
+            for k in ("env", "certifi", "system"):
+                if k in by_kind:
+                    chosen = by_kind[k]
+                    break
+            state = "unprobed"
+            reason = f"сеть: {net_err}"
+            log(f"TLS: проба недоступна (сеть: {net_err}) — выбор без пробы: "
+                f"{chosen['label'] if chosen is not None else 'нет контекста'}")
+        else:
+            state = "degraded"
+            reason = "TLS: ни один CA-бандл не прошёл проверку"
+            log(f"TLS: проверка не прошла ни с одним бандлом (проб: {probes})")
+            try:
+                dg = _tls_diag_chain(MAX_API_HOST) or []
+            except Exception as e:
+                log(f"TLS DIAG: ошибка диагностики ({type(e).__name__}: {e})")
+            log("TLS: проверка не прошла ни с одним бандлом; если в цепочке есть промежуточный, от которого нет корня "
+                "в бандлах — скачай PEM и задай env MAX_TLS_EXTRA_CA=<путь>")
+        if chosen is not None:
+            _MAX_TLS.update({"built": True, "state": state, "bundle": chosen["kind"], "label": chosen["label"],
+                             "ctx": chosen["ctx"], "extra": bool(chosen.get("extra")), "probed": state == "ok",
+                             "reason": reason, "candidates": cands, "probes": probes, "diag": dg,
+                             "extra_path": meta["extra_path"], "extra_used": meta["extra_used"],
+                             "env_path": meta["env_path"], "certifi_path": meta["certifi_path"],
+                             "certifi_available": meta["certifi_available"]})
+        else:
+            _MAX_TLS.update({"built": True, "state": state, "bundle": None, "label": None, "ctx": None,
+                             "extra": False, "probed": False, "reason": reason, "candidates": cands,
+                             "probes": probes, "diag": dg, "extra_path": meta["extra_path"],
+                             "extra_used": meta["extra_used"], "env_path": meta["env_path"],
+                             "certifi_path": meta["certifi_path"], "certifi_available": meta["certifi_available"]})
+
+
+def _max_tls_refresh():
+    """Повторная проба TLS (в деградации, раз в Q_MAX_RETRY_SEC; может подхватить появившийся MAX_TLS_EXTRA_CA)."""
+    _max_ssl_reset()
+    try:
+        _max_ssl_ensure()
+    except Exception as e:
+        log(f"TLS: повторная проба не удалась ({type(e).__name__}: {e})")
+        with _MAX_TLS_LOCK:
+            _MAX_TLS.update({"built": True, "state": "degraded", "reason": f"TLS: ошибка пробы ({type(e).__name__})"})
+    return _MAX_TLS.get("state") or "degraded"
+
+
+def _max_ssl_ctx(kind=None):
+    """Кэшированный ssl-контекст MAX. kind=None — выбранный; 'system'/'certifi'/'env' — кандидат (для фоллбэка/тестов)."""
+    _max_ssl_ensure()
+    if kind is None:
+        return _MAX_TLS.get("ctx")
+    for c in (_MAX_TLS.get("candidates") or []):
+        if c.get("kind") == kind:
+            return c.get("ctx")
+    return None
+
+
+def _max_ssl_bundle():
+    _max_ssl_ensure()
+    return _MAX_TLS.get("bundle")
+
+
+def _max_ssl_label():
+    _max_ssl_ensure()
+    return _MAX_TLS.get("label")
+
+
+def _max_ssl_state():
+    _max_ssl_ensure()
+    return _MAX_TLS.get("state")
+
+
+def _max_ssl_degraded():
+    return _max_ssl_state() == "degraded"
+
+
+def _max_ssl_reason():
+    _max_ssl_ensure()
+    return _MAX_TLS.get("reason") or ""
+
+
+def _max_ssl_certifi_ctx():
+    return _max_ssl_ctx("certifi")
+
+
+# ---------------- v156-fix11a2 (C4): деградация MAX без exit (TLS/сеть), exit только 401/Firebase ----------------
+MAX_RUNTIME = {"down": False, "reason": "", "last_try": 0.0, "auth_bad": False, "last_code": None,
+               "last_error": "", "last_log": 0.0, "bot": None}
+
+
+def _max_runtime_reset():
+    MAX_RUNTIME.update({"down": False, "reason": "", "last_try": 0.0, "auth_bad": False, "last_code": None,
+                        "last_error": "", "last_log": 0.0, "bot": None})
+
+
+def _max_down_log(reason, force=False):
+    now = time.time()
+    if (not force) and (now - float(MAX_RUNTIME.get("last_log") or 0)) < 60:
+        return
+    MAX_RUNTIME["last_log"] = now
+    log(f"MAX: недоступен ({reason}) — продолжаю без MAX (FCM/healthz/очередь работают); повтор через {Q_MAX_RETRY_SEC} с")
+
+
+def _max_mark_down(reason, now=None, force=True):
+    MAX_RUNTIME["down"] = True
+    MAX_RUNTIME["reason"] = str(reason or "нет ответа")
+    MAX_RUNTIME["last_try"] = time.time() if now is None else now
+    _max_down_log(MAX_RUNTIME["reason"], force=force)
+
+
+def _max_mark_up(me, recovered=False):
+    was = bool(MAX_RUNTIME.get("down"))
+    MAX_RUNTIME["down"] = False
+    MAX_RUNTIME["reason"] = ""
+    MAX_RUNTIME["auth_bad"] = False
+    if isinstance(me, dict):
+        MAX_RUNTIME["bot"] = me
+    if was or recovered:
+        log("MAX: восстановлен")
+        if isinstance(me, dict):
+            log(f"Бот: {me.get('first_name')} (id={me.get('user_id')}, ник {me.get('username')})")
+
+
 def max_call(method, path, payload=None, timeout=20):
-    """Вызов MAX Bot API. v156-fix11 (AUD-29): TLS-проверка ВСЕГДА включена — ветка с небезопасным контекстом
-    удалена полностью. CERTIFICATE_VERIFY_FAILED -> точный текст ошибки в лог (без токена) и отказ (None), без
-    повтора. Ретраи (1 повтор, пауза MAX_NET_PAUSE) — ТОЛЬКО на сетевые ошибки/таймауты (URLError/OSError), с
-    проверкой сертификата; HTTP-ошибки не ретраятся здесь (их повторяет SEND_RETRY на уровне уведомлений)."""
+    """Вызов MAX Bot API. v156-fix11 (AUD-29): TLS-проверка ВСЕГДА включена (unverified отсутствует).
+    v156-fix11a2: контекст — _max_ssl_ctx() (пробный выбор system -> certifi -> SSL_CERT_FILE + MAX_TLS_EXTRA_CA).
+    CERTIFICATE_VERIFY_FAILED -> точный текст в лог (без токена), None, без повтора с отключённой проверкой.
+    Если выбран системный бандл, а certifi-кандидат доступен — один безопасный повтор с certifi (обе с TLS).
+    В деградации (MAX_RUNTIME.down) все вызовы кроме /me сразу возвращают None (MAX off); сетевые ошибки — 1 повтор."""
+    MAX_RUNTIME["last_code"] = None
+    MAX_RUNTIME["last_error"] = ""
+    _pth = str(path)
+    if MAX_RUNTIME.get("down") and not (_pth == "/me" or _pth.startswith("/me?")):
+        return None
     body = json.dumps(payload).encode("utf-8") if payload is not None else None
     # long-poll /updates не ретраим (иначе таймаут 28 с × 2 задерживает цикл); повтор — на следующей итерации main
     attempts = 1 if str(path).startswith("/updates") else max(1, int(MAX_CALL_ATTEMPTS))
@@ -611,9 +1024,12 @@ def max_call(method, path, payload=None, timeout=20):
             API_BASE + path, data=body,
             headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
             method=method)
+        ctx = _max_ssl_ctx()
         try:
-            return json.loads(urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX).read().decode())
+            return json.loads(urllib.request.urlopen(req, timeout=timeout, context=ctx).read().decode())
         except urllib.error.HTTPError as e:
+            MAX_RUNTIME["last_code"] = e.code
+            MAX_RUNTIME["last_error"] = f"HTTP {e.code}"
             try:
                 eb = e.read()[:200]
             except Exception:
@@ -622,10 +1038,43 @@ def max_call(method, path, payload=None, timeout=20):
             return None
         except Exception as e:
             if _is_cert_verify_error(e):
-                # точный текст ошибки (имя хоста/цепочка), без заголовков и токена; повтор без проверки ЗАПРЕЩЁН
+                MAX_RUNTIME["last_error"] = f"TLS: {type(e).__name__}: {e}"
+                cctx = _max_ssl_certifi_ctx()
+                # Безопасный fallback fix11a: если провалился системный бандл, а certifi-кандидат есть — 1 попытка с certifi.
+                # Провал на certifi/env — окончательный (без повтора с отключённой проверкой).
+                if cctx is not None and ctx is not cctx and _max_ssl_bundle() == "system":
+                    sys_ctx = _max_ssl_ctx("system")
+                    if ctx is sys_ctx:
+                        log("TLS: системный бандл отклонён, повтор с certifi")
+                    else:
+                        log(f"TLS: бандл {_max_ssl_bundle()} отклонён, повтор с certifi")
+                    log(f"MAX {path}: TLS-сертификат не проверен ({type(e).__name__}: {e}) — пробую certifi-бандл "
+                        f"(проверка TLS включена)")
+                    try:
+                        return json.loads(urllib.request.urlopen(req, timeout=timeout, context=cctx).read().decode())
+                    except urllib.error.HTTPError as e2:
+                        MAX_RUNTIME["last_code"] = e2.code
+                        MAX_RUNTIME["last_error"] = f"HTTP {e2.code}"
+                        try:
+                            eb2 = e2.read()[:200]
+                        except Exception:
+                            eb2 = b""
+                        log(f"MAX {path}: HTTP {e2.code} {eb2}")
+                        return None
+                    except Exception as e2:
+                        if _is_cert_verify_error(e2):
+                            MAX_RUNTIME["last_error"] = f"TLS(certifi): {type(e2).__name__}: {e2}"
+                            log(f"MAX {path}: TLS-сертификат не проверен на certifi-бандле ({type(e2).__name__}: {e2}) "
+                                f"— запрос отклонён; повтор с отключённой проверкой запрещён")
+                        else:
+                            log(f"MAX {path}: повтор с certifi не удался ({type(e2).__name__}: {e2})")
+                        return None
                 log(f"MAX {path}: TLS-сертификат не проверен ({type(e).__name__}: {e}) — запрос отклонён, "
                     f"повтор с отключённой проверкой запрещён; разбираться с CA/цепочкой (вопрос Павлу)")
+                if cctx is None and _max_ssl_bundle() == "system":
+                    log("TLS: certifi недоступен — проверь Build Command: pip install certifi (или задай MAX_TLS_EXTRA_CA)")
                 return None
+            MAX_RUNTIME["last_error"] = f"{type(e).__name__}: {e}"
             if i + 1 < attempts:
                 log(f"MAX {path}: сетевая ошибка ({type(e).__name__}: {e}) — повтор через {MAX_NET_PAUSE:g} с")
                 time.sleep(MAX_NET_PAUSE)
@@ -634,8 +1083,63 @@ def max_call(method, path, payload=None, timeout=20):
             return None
     return None
 
+
 def max_me():
-    return max_call("GET", "/me")
+    try:
+        r = max_call("GET", "/me")
+    except Exception as e:
+        MAX_RUNTIME["last_error"] = f"{type(e).__name__}: {e}"
+        r = None
+    if r is not None:
+        MAX_RUNTIME["auth_bad"] = False
+        return r
+    MAX_RUNTIME["auth_bad"] = (MAX_RUNTIME.get("last_code") == 401)
+    return None
+
+
+def max_startup_check():
+    """Один вызов max_me на старте. -> (me|None, fatal). Не выходит из процесса; fatal=True только при HTTP 401."""
+    me = max_me()
+    if me is not None:
+        _max_mark_up(me)
+        return me, False
+    if MAX_RUNTIME.get("auth_bad") or MAX_RUNTIME.get("last_code") == 401:
+        return None, True
+    _max_mark_down(MAX_RUNTIME.get("last_error") or "нет ответа", force=True)
+    return None, False
+
+
+def _max_startup_connect():
+    """Стартовое решение после TLS-пробы. TLS-провал -> деградация (без max_me и без exit); иначе max_startup_check."""
+    if _max_ssl_degraded():
+        _max_mark_down(_max_ssl_reason() or "TLS: ни один CA-бандл не прошёл проверку", force=True)
+        return None, False
+    return max_startup_check()
+
+
+def max_recovery_tick(now=None):
+    """C4: в деградации раз в Q_MAX_RETRY_SEC пробуем восстановить MAX. -> True (восстановлен) | False | 'fatal' (401)."""
+    if not MAX_RUNTIME.get("down"):
+        return True
+    now = time.time() if now is None else now
+    if (now - float(MAX_RUNTIME.get("last_try") or 0)) < Q_MAX_RETRY_SEC:
+        return False
+    MAX_RUNTIME["last_try"] = now
+    if _MAX_TLS.get("state") != "ok":
+        _max_tls_refresh()
+    if _max_ssl_degraded():
+        _max_mark_down(_max_ssl_reason() or "TLS: ни один CA-бандл не прошёл проверку", now=now, force=False)
+        return False
+    me = max_me()
+    if me is not None:
+        _max_mark_up(me, recovered=True)
+        return True
+    if MAX_RUNTIME.get("auth_bad") or MAX_RUNTIME.get("last_code") == 401:
+        log("MAX: 401 — токен MAX не принят (проверь MAX_TOKEN)")
+        return "fatal"
+    _max_mark_down(MAX_RUNTIME.get("last_error") or "нет ответа", now=now, force=False)
+    return False
+
 
 def max_updates():
     try:
@@ -5077,7 +5581,8 @@ WEBHOOK_Q = queue.Queue()
 WEBHOOK_WORKER_STARTED = {"v": False}
 STATE_READY = {"v": False}   # True после успешной загрузки состояния из Firebase (до этого webhook-апдейты ждут в очереди)
 WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "bad_json": 0,
-                 "rate_limited": 0, "too_large": 0, "timeouts": 0, "internal": 0}
+                 "rate_limited": 0, "too_large": 0, "timeouts": 0, "internal": 0, "ignored_max_down": 0}
+_WEBHOOK_DOWN_LOG = {"t": 0.0}
 
 # v153-fix1 (F1): по документации MAX (dev.max.ru/docs-api/methods/POST/subscriptions, поле secret)
 # секрет подписки передаётся в заголовке X-Max-Bot-Api-Secret каждого Webhook-запроса.
@@ -5254,6 +5759,15 @@ def _webhook_worker():
         while not STATE_READY["v"]:
             time.sleep(0.2)   # состояние из Firebase ещё не загружено — не трогаем ST
         try:
+            if MAX_RUNTIME.get("down"):
+                # v156-fix11a2 (C4): MAX недоступен — входящие вебхуки не обрабатываем (без токена/MAX это бессмысленно
+                # и может слать ответы в никуда); логируем с троттлингом и игнорируем до восстановления.
+                WEBHOOK_STATS["ignored_max_down"] += 1
+                nowt = time.time()
+                if nowt - float(_WEBHOOK_DOWN_LOG.get("t") or 0) >= 60:
+                    _WEBHOOK_DOWN_LOG["t"] = nowt
+                    log("webhook: MAX недоступен — входящий апдейт проигнорирован (до восстановления MAX)")
+                continue
             handle_update(upd)
             WEBHOOK_STATS["processed"] += 1
         except Exception as e:
@@ -5418,6 +5932,10 @@ def log(msg):
 # ---------------- Главный цикл ----------------
 def main():
     log("=== Мост MAX <-> Firebase запускается ===")
+    try:
+        _max_ssl_ctx()   # v156-fix11a2: проба CA-бандлов; одна строка «TLS: выбран бандл = …» (или DIAG+деградация)
+    except Exception as e:
+        log(f"TLS: не удалось выполнить пробу CA-бандлов MAX ({type(e).__name__}: {e})")
     if MAX_MODE == "webhook":
         ext = (env("RENDER_EXTERNAL_URL", "") or "").rstrip("/")
         log(f"Режим MAX: webhook (поллинг /updates отключён); endpoint: " + ((ext + "/webhook") if ext else "https://<сервис>.onrender.com/webhook"))
@@ -5429,11 +5947,16 @@ def main():
         log("FCM push: выключен (нет FB_SERVICE_ACCOUNT_B64/FB_SERVICE_ACCOUNT в env)")
     start_health()
     start_webhook_worker()
-    me = max_me()
-    if not me:
-        log("ОШИБКА: токен MAX не принят. Проверь MAX_TOKEN")
+    # v156-fix11a2 (C4): TLS-провал/сеть MAX -> деградация, НЕ выход. Exit 1 — только HTTP 401 (неверный токен) и ошибка Firebase на старте.
+    me, max_fatal = _max_startup_connect()
+    if max_fatal:
+        log("ОШИБКА: токен MAX не принят (HTTP 401). Проверь MAX_TOKEN")
         sys.exit(1)
-    log(f"Бот: {me.get('first_name')} (id={me.get('user_id')}, ник {me.get('username')})")
+    if me is not None:
+        log(f"Бот: {me.get('first_name')} (id={me.get('user_id')}, ник {me.get('username')})")
+    else:
+        log(f"MAX: деградация — работаю без MAX (FCM/healthz/очередь/копии/заказы продолжают работать); "
+            f"повторная проверка каждые {Q_MAX_RETRY_SEC} с")
     try:
         test = fb_get("taxi_rozh/orders")
         if test is None:
@@ -5459,7 +5982,12 @@ def main():
             poll_orders()
             t_orders = now
         log_dispatch_status()   # v156-fix2 (D2): не чаще раза в 60 с (троттлинг внутри)
-        if MAX_MODE != "webhook":
+        if MAX_RUNTIME.get("down"):
+            rr = max_recovery_tick(now)   # v156-fix11a2: повтор MAX раз в Q_MAX_RETRY_SEC; exit только при 401
+            if rr == "fatal":
+                log("ОШИБКА: токен MAX не принят (HTTP 401). Проверь MAX_TOKEN")
+                sys.exit(1)
+        elif MAX_MODE != "webhook":
             poll_updates()   # в webhook-режиме /updates не вызываем (MAX не даёт webhook + long polling вместе)
         time.sleep(1 + random.random())
 
