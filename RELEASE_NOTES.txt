@@ -1,21 +1,215 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) — 30.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) — 31.12.2026
 ====================================================
 
-СОСТАВ ЗАЛИВКИ (4 файла одной партией; в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
-  index.html, max_bridge.py, ver.json и этот RELEASE_NOTES.txt
+СОСТАВ ПАРТИИ fix8+fix9 (файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
+  Для GitHub (main) одной партией: index.html + этот RELEASE_NOTES.txt. max_bridge.py и ver.json НЕ менялись и в партию fix9 не входят.
+  Отдельно, НЕ через GitHub: fb_rules_v8.json — Firebase Console → Realtime Database → Rules (залить вручную, предварительно сохранив бэкап v7; мы её НЕ заливали).
+  Для проверки/отчёта (не деплой): REPORT_FIX9.md, rules_v8_check.py, rules_v8_check.out, build_rules_v8.py, RULES_V8_NOTES.md, test_v156_fix9.js.
 
-  файл           размер   sha256                                                             прим.
-  index.html     372718   0e3b6e90dc76f2a6c1bb5bdbc7b1b013dee8917b3efe71dfb65e7999c200fc33   APP_V=156; LF, без BOM, без финального \n; 6100 строк (6099 \n); v156 + fix1..fix7
-  max_bridge.py  129015   d680b262b8c44ef4005fbb1a0230f82c005b6f5af1e371493858761b40d62f20   LF, без BOM, финальный \n; 2743 строки; v156 + fix1..fix5 (в fix6 и fix7 НЕ менялся)
-  ver.json           10   9e6cc8bcd826a77ca003f0180d591c4c958e23c75d83df388f3b23744310b5ba   {"v":156}\n
+  ВАЖНО (сверено с main 31.12.2026): на main сейчас fix7 — index.html 372718 / 0e3b6e90…; fix8 в main НЕ заливался.
+  Эта партия index.html = fix8+fix9 (база — локальный fix8, в main он не заливался). Заливать index.html нужно из этой папки; отдельно fix8 заливать не нужно.
+  Правила v8 и index fix9 — парой: сначала выложить index (сайт), сразу затем опубликовать правила v8 (или одновременно); надолго оставлять v8 со старым index fix7 нельзя.
 
-  НЕ менялись (на проде уже v155; заливать НЕ нужно):
+  файл              размер   sha256                                                             прим.
+  index.html        392253   a844a9ad4d9d5e16cd019794c2b9c4d9a61ec6aa01123548f00e71406a5240b1   APP_V=156; LF, без BOM, без финального \n; 6326 строк (6325 \n); v156 + fix1..fix9 (база fix8)
+  fb_rules_v8.json   39532   24c62b52a21abb700c36a752a0b3daaf270547ebfc49cdadaef930e6ba4e4cb6   JSON {"rules":{…}}; LF 359, CRLF 0, UTF-8 без BOM, финальный \n; НЕ залита; заливать отдельно
+  max_bridge.py     129015   d680b262b8c44ef4005fbb1a0230f82c005b6f5af1e371493858761b40d62f20   не менялся (fix6..fix9); LF, без BOM, финальный \n; 2743 строки; v156 + fix1..fix5
+  ver.json              10   9e6cc8bcd826a77ca003f0180d591c4c958e23c75d83df388f3b23744310b5ba   {"v":156}\n — не менялся
+  RELEASE_NOTES.txt (этот файл) — обновлён; его паспорт (байты/sha256/LF/BOM/final NL) — в REPORT_FIX9.md.
+
+  НЕ менялись (заливать НЕ нужно):
   sw.js            2361   2c44a51aa252de72931950738a148f5fc703429a213e5bbf766c0053bd9fd9b0   (v155, CACHE_NAME=taxi-rozhdestveno-v155)
   config.json       540   415897084eb43db3f4acffbe2aa4c0bb569a2beb5f5cffdd6e6430785fdf31ec   (не менялся; секреты пустые)
-  track.html, manifest.json, fb_rules, roads.json, ROUTES_RAW (B10) — не трогались.
-  Защищённые блоки v153-fix1 (money, mergeDrv..errTxt, trackTgtOf..onTrackLive, ROUTES_RAW, ordersValToArr..ordersMapJson,
-  loadDrv..dispSyncNow, parseOrderPrice..priceHintSet) — 7/7 совпадают с v155 байт-в-байт.
+  track.html, manifest.json, roads.json, ROUTES_RAW (B10), APP_V — не трогались. fb_rules: был v7, теперь отдельно выпущены v8 (см. выше).
+  Защищённые блоки v153-fix1: 6/7 совпадают с v155 байт-в-байт (money, trackTgtOf..onTrackLive, ROUTES_RAW,
+  ordersValToArr..ordersMapJson, loadDrv..dispSyncNow, parseOrderPrice..priceHintSet). mergeDrv изменён по прямому требованию
+  P0 AUD-02/03/04; parseOrderPrice не тронут — числовая цена обеспечивается в oSave/eSave. (Упоминания «7/7» в исторических
+  блоках fix1..fix8 относятся к моменту этих fix; в fix9 актуально 6/7.)
   VAPID, FCM-логика push, подписка MAX (webhook), секреты/env Render — не трогались; новых env нет.
+
+ДОПОЛНЕНИЕ v156-fix9: P0-аудит (безопасность/деньги/терминальность/XSS) + Firebase Rules v8 (31.12.2026):
+  БАЗА: локальный fix8 (в main не заливался); на main сейчас fix7 (372718). index.html этой партии = fix8+fix9.
+  Изменены index.html и этот RELEASE_NOTES.txt; добавлены fb_rules_v8.json, test_v156_fix9.js и отчёт. max_bridge.py, sw.js,
+  config.json, track.html, manifest.json, roads.json, ROUTES_RAW, APP_V, ver.json, секреты/env — не менялись.
+  РАЗДЕЛЕНИЕ: правила v8 — ОТДЕЛЬНАЯ заливка в Firebase Console (не в GitHub и не из index); index fix9 рассчитан на v8.
+  Рекомендуемый порядок: бэкап v7 → (если есть legacy-disp) выставить legacyOk → выложить index fix8+fix9 → сразу опубликовать v8 →
+  проверить сценарии. Надолго оставлять v8 со старым index fix7 нельзя: old-index пишет drivers/me/pend от non-chief и читает root taxi_users.
+
+  ЧАСТЬ 1. FIREBASE RULES v8 — fb_rules_v8.json (39 532 Б; sha256 24c62b52…4cb6; JSON; 359 LF; UTF-8 без BOM; финальный \n; НЕ залита):
+  01. root: .read=false, .write=false. taxi_users / taxi_docs / taxi_rozh — только через точечные правила; целиком их не пишет даже chief.
+  02. taxi_users root .read: только chief и сервисный бот (email bot.disp3@rzh-taxi.local или uid 3l0IkhV01UPvlsb97XZX7MRhN4k2 /
+      F2e4liGcAfXSBaTP3wLUbUg3BYI2). disp_ok и legacy-disp root ПДн НЕ читают. $uid читает self или chief.
+      role/status/hasDocs — read для DISP_ACTIVE (disp_ok или legacy-disp из allowlist); fio/phone/docs/events/fcmTokens/служебные — нет.
+  03. taxi_users запись: self — только создание профиля (!data.exists); role='drv', status='pending'; заявка диспетчера — через wantRole='disp'.
+      Роль disp присваивает только chief при одобрении. chief может менять role (drv/disp) и status (pending/ok/rejected/fired/paused), удалять
+      role/status нельзя; self удалить профиль нельзя; удаление всего профиля chief (deleteUser) — можно. chief — только chief.
+      wantRole, fio<=80, phone ^\+?\d{6,15}$, car<=80, carNum<=20, birth<=20, email<=120, created (число), hasDocs (map boolean),
+      consent (bool или {t:number}), fcmTokens (self/chief; token<=4096, t, ua<=200), docs/events (только chief), служебные узлы
+      maxState/maxSubs/fcmDead/queueState (бот на своём uid / chief), approvedAt/firedAt/pausedAt/resumedAt/reHiredAt (chief, число).
+      $other — DENY (whitelist). Верхний $uid validate требует role+status (кроме бота и legacy-disp из allowlist: у legacy status отсутствует).
+  04. taxi_docs/$uid: read/write self или chief (как v7). root taxi_docs закрыт. Диспетчеры чужие документы не читают.
+  05. taxi_rozh root .read: chief, бот, DISP_ACTIVE (disp_ok или legacy-disp). Водитель/pending/paused/fired/rejected/newdisp — DENY
+      (водитель читает только свой drv/<uid>). root taxi_rozh для legacy-disp оставлен — осознанный временный компромисс.
+  06. orders: write — chief, бот, DISP_ACTIVE. Master-валидации: status new/acc/way/dec/done; drvId строка/null (неизменённый legacy-числовой
+      допустим); price/waitFee/oTotal/waitMin — число >=0 (новая строка/отрицательное/boolean/NaN/Infinity — DENY; неизменённая старая
+      строка разрешена). Частичные PATCH моста ({offer}, {drvId,offer}, {rejectedBy}, {drvId:null,offer:null}) проходят.
+  07. drivers, zones, settings, geo: запись — ТОЛЬКО chief. Чтение drivers/zones/settings — DISP_ACTIVE/chief (legacy/бот — через root);
+      settings validate: dispatchMode all|queue, queueTimeoutSec 5..600, backhaulEnabled bool, backhaulPoints/Groups — строки,
+      legacyOk — map uid:true (false/строка DENY; удаление uid разрешено); zones — базовая схема (price 0<x<=100000, type circle|poly, координаты).
+  08. drv: root .write убран; $uid .read — только self; $uid .write — chief (архив/удаление). me/onShift и me/trackDeny — self-водитель(ok)
+      или chief, только boolean; прочие me/* — chief. pend — self-водитель(ok) или chief (валидации name/phone/car/carNum/birth/t; $other — chief).
+  09. Копии drv/<uid>/orders/<oid>: писать могут владелец-водитель (status ok или paused), chief, бот, DISP_ACTIVE (зеркалирование).
+      Водитель меняет только: status (enum), eta/eta_min (число>=0|null), statusT (число <= now+120000), comment (<=200; старый длинный
+      неизменённый допустим), waits (kind pickup|stop, start число, end число|null), rejectedBy (своя запись числом; чужая — только неизменённой),
+      onSite (bool), onSiteT/accT/wayT (число <= now+120000). Защищены и не могут быть изменены/удалены: id, phone, from, to, price, priceManual,
+      type, created, trackKey, drvId, waitFee, waitMin, oTotal, doneT, onCloseT, addr, ot, dst, offer. Добавление/удаление защищённых полей — DENY.
+      offer в копии водитель не может добавить/удалить/изменить (равенство uid/at/until/forced/kind/timeout + $ok); новый ключ offer — DENY.
+      Удалить свою копию водитель не может; done/dec-копии заморожены (newData.exists(), старый статус не done/dec).
+      paused-водитель может НЕ менять статус либо поставить только way/dec/done; new/acc ему DENY. ok-водитель — enum + терминальный запрет.
+  10. rej/$oid: self-водитель(ok, при наличии своей копии), chief, бот, DISP_ACTIVE. track: read root — DISP_ACTIVE/chief; публичный
+      track/<oid>/<k> read=true (как v7); write — DISP_ACTIVE/chief или водитель (ok/paused) при наличии своей копии.
+  11. statsReset/statsResetDay/statsResetMon: chief — свободно; DISP_ACTIVE — только эхо тем же значением (newData===data).
+  12. legacy-disp: role='disp' + status ОТСУТСТВУЕТ + taxi_rozh/settings/legacyOk/<uid>===true. Права: root taxi_rozh read, orders write, копии,
+      track write, rej write, statsReset-эхо, чтение drivers/zones/settings, safe-read role/status/hasDocs. Chief-only узлы (zones/drivers/
+      settings/geo запись, me/pend, drv/<uid> целиком, taxi_users) НЕ получает; root taxi_users ПДн закрыт. legacyOk в index не пишется —
+      выставлять вручную в Console/Admin SDK; после перевода на status='ok' запись снять.
+  13. Бот: root read taxi_users и taxi_rozh; запись своих maxState/maxSubs/fcmDead/queueState, orders, копий, rej; НЕ пишет settings/zones/
+      drivers/geo/me/pend и не ставит себе chief. Если на Render фактический localId бота отличается от двух UID выше — добавить его в BOT_IDS.
+  14. Проверка: собственный симулятор RTDB Rules (не официальный эмулятор Firebase): 278/278 OK — 39 старых (36 без изменений + 3 ADAPT:
+      drivers/disp2→DENY, zones/disp2→DENY, taxi_users/u2 self status→DENY) и 239 новых; EVAL_ERRORS=0; 123/123 выражений
+      транслированы; секретов нет. Прогон и матрица — rules_v8_check.py/.out, RULES_V8_NOTES.md.
+
+  ЧАСТЬ 2. INDEX — P0-исправления:
+  AUD-02/03/04/14 (ожидания/терминальность/деньги):
+    • mergeDrv переносит waits глубокой копией; финансовые/закрывающие поля копии (waitFee, waitMin, oTotal, doneT, onCloseT, price, type)
+      НЕ принимаются; из копии берутся только сигнал прогресса/waits/ETA/комментарий/отказ; doneT/onCloseT ставит мастер (nowS).
+    • waitFinalizeMaster закрывает активный сегмент ожидания при done/dec, пересчитывает и фиксирует waitFee/waitMin; вызывается в merge,
+      setStatus('dec'), decline, eDel. Отмена (AUD-14) фиксирует накопленное ожидание (onCloseT), сумма больше не растёт.
+    • Терминальность (AUD-03): merge игнорирует копии для done/dec; setStatus/decline/eDel/eSave не меняют done/dec; eDel/eSave после гонки
+      показывают отказ и закрывают форму. Полная гонка eSave/eDrv и сброс прогресса при переназначении — fix10.
+    • putOrderCopy (AUD-04): на сервер уходят разрешённые изменяемые поля + защищённые поля из последней серверной копии (DRV_COPY_BASE);
+      локально подменённые waitFee/waitMin/oTotal/doneT/price/type в копию не попадают. База обновляется при загрузке/onDrvLive/refreshS.
+    • oSave/eSave пишут цену числом (пустая — 0); parseOrderPrice (защищённый блок) не тронут. Правила v8 разрешают неизменённые старые строки.
+    • AUD-17 (правила): paused-водитель может завершить активный заказ (копия/трек); новые заказы (new/acc) и onShift/pend/rej ему закрыты.
+      Не-rule часть AUD-17 (await/показ ошибок записи) — fix10.
+  AUD-05/06/07/22 (XSS):
+    • safePhone/normPhone/phoneLink: tel:-ссылка строится только из ^\+?\d{6,15}$; иначе значение выводится только экранированным.
+      bdFmt принимает только строку YYYY-MM-DD; carNum/type/status/eta/comment/фио/машина/почта экранируются; в диагностике статусы escaped.
+    • showDocOne/rotDoc: safeDocSrc допускает только data:image/(jpeg|png|webp);base64,... или https *.googleapis.com/storage* /
+      firebasestorage.googleapis.com; img создаётся через DOM, вредоносный src → «Документ повреждён», onerror не исполняется.
+    • Карта: mapArriveHtml экранирует адрес при прибытии; остальные подписи — textContent. Все tel: hrefs заменены на phoneLink.
+    • Документы читаются только из taxi_docs: legacy-fallback в taxi_users из docsLoad/docsSave/регистрации убран; миграция старых docs — chief.
+  AUD-19: screen('authScr') очищает ВСЕ парольные поля: inPass/rPass/rPass2 + карточки fix8 (pwdCur/New/Rep Disp/Drv), сбрасывает глазики
+      и сворачивает карточки. Поля не остаются в DOM после выхода/удаления профиля.
+  AUD-01/12 (приложение):
+    • Регистрация: профиль создаётся как role='drv', status='pending', wantRole='disp' для заявки диспетчера (role disp — только chief при
+      одобрении; в водители такой заявитель не добавляется). reqList показывает роль и машину только водителю; старые pending-disp
+      (role='disp') тоже одобряются как диспетчеры. chief approveUser ставит role='disp'/wantRole=null.
+    • Non-chief диспетчер читает taxi_users только safe-полями role/status/hasDocs по своим водителям (syncUsersSafe); root users не читает.
+      Legacy-disp (status null + legacyOk) идёт тем же safe-путём; root taxi_users ему закрыт, root taxi_rozh — открыт.
+    • Non-chief больше НЕ пишет drivers/lastAssignT/onShiftT, а также drv/<uid>/me и pend: _dispSave/_drvPathsFor/_missingDrvPaths/onDriversLive/
+      _applyRootData отфильтрованы; копии заказов и мастер-заказ по-прежнему сохраняются. Очистка fired из drivers — только chief; non-chief
+      скрывает fired локально. Очередь/метки назначает chief (bridge lastAssignT/onShiftT не использует).
+    • Телефоны нормализуются (normPhone) и валидируются в регистрации/карточке/ручном добавлении/настройках водителя/approvePend; добавлены
+      ограничения длины ФИО/машины/номера/почты и проверка даты рождения; pend получает те же проверки. Регистрационный events.push — в catch.
+    • Водитель читает только свой drv/<uid>; fallback loadDrv на root taxi_rozh в v8 запрещён (ошибка ловится). Документы — только taxi_docs.
+  ГРАНИЦЫ: AUD-09/10/13(гонка)/15/16/17(не-rule)/23/24/31/32 и остальные не-P0 пункты аудита — fix10; max_bridge.py, sw.js, config.json,
+  track.html, manifest.json, roads.json, ROUTES_RAW, APP_V, ver.json, секреты — не трогались.
+
+  ТЕСТЫ v156-fix9:
+    • test_v156_fix9.js — 46 OK: статика, safe-функции XSS, showDocOne (вредоносный/валидный), orderCard/profile/reqList XSS, mapArriveHtml,
+      очистка всех парольных полей на authScr, AUD-02/04 waits+финансы копии, терминальность done/dec, AUD-14 отмена, AUD-13 eDel guard,
+      AUD-01 approveUser disp, AUD-12 non-chief фильтр записей + chief-путь + fired cleanup, AUD-04 putOrderCopy (база vs локальная подмена),
+      числовая цена eSave.
+    • Полный прогон: 25 файлов, 1254 OK / 0 FAIL (python 417, node 837). test_v154_features.js: D5 ожидает цену числом (160) — осознанно.
+      Остальные 23 старых файла — без изменений ожиданий; fix8-тест 68 OK.
+    • py_compile 9/9 OK; node --check inline×3 + sw.js + track.html OK; JSON 4/4; APP_V=156, ver.json={"v":156}\n.
+    • Симулятор правил: 278/278 OK (см. выше), EVAL_ERRORS=0, секретов нет.
+
+  СЧЁТЧИКИ v156-fix9 (index): safePhone 7, normPhone 6, phoneLink 6, safeEta 5, safeDocSrc 3, mapArriveHtml 2, pwdFieldsClearAll 3,
+    rememberCopyBase 4, putOrderCopy 2, waitFinalizeMaster 5, DRV_COPY_BASE 7, usersSafeRefs 11, syncUsersSafe 4, onUsersSafeChange 3,
+    _usersSafeDetach 2, reqRoleOf 4, reqRoleLabel 2, usersDb.child(uid+'/docs') 0, esc(bdFmt) 3, AUD-комментариев 12.
+    diff index fix8 -> fix9: hunks=67 +166 -66; prod(fix7) -> fix9: hunks=71 +292 -66; v155 -> fix9: hunks=128 +867 -197.
+    Защищённые блоки: 6/7 байт-в-байт с v155 (mergeDrv изменён по AUD-02/03/04).
+    Правила: JSON 39 532 Б, 359 LF, 278 проверок (39 старых + 239 новых), 123 выражения, 3 ADAPT.
+
+  ОСТАТОЧНЫЕ РИСКИ / ВОПРОСЫ:
+    1) disp-аккаунты со status=null: до заливки v8 прислать список; каждому выставить taxi_rozh/settings/legacyOk/<uid>=true (chief/Console)
+       либо перевести на status='ok'. Без legacyOk root taxi_rozh для них закрыт; root taxi_users ПДн закрыт в любом случае (только safe-поля).
+    2) Оплата ожидания при отмене: AUD-14 фиксирует waitFee/waitMin/onCloseT, но отменённые заказы в суммы/комиссию не входят. Решить,
+       включать ли ожидание отменённого заказа в расчёты.
+    3) «Всем сразу» (AUD-09): не исправлялось, остаётся fix10 (мост не трогали); в v8 права/валидации для all не меняют поведение.
+    4) Клиентские timestamps ожиданий (waits/onSiteT/accT/wayT) — остаточный риск AUD-04: прошлое/длительности не ограничены, водитель
+       теоретически может завысить ожидание; нужен серверный клэмп/сверка в мосте или Cloud Function (fix10). Прямые финансовые поля
+       (waitFee/waitMin/oTotal/doneT/price/type) из копии уже не принимаются.
+    5) Non-chief больше не пишет drivers/очередь-метки; активный диспетчер по правилам может писать/удалять orders целиком (история) —
+       следствие зеркалирования; при необходимости запрета удаления истории — отдельный дизайн $oid-правил (fix10).
+    6) Заявитель на экране «Заявка на рассмотрении» после одобрения, как и раньше, должен выйти и войти заново (авто-перехода нет).
+    7) Бот: подтвердить фактический UID на Render (в allowlist 3l0… и резерв F2e4…); при другом localId добавить в правила.
+
+ДОПОЛНЕНИЕ v156-fix8: смена пароля в Настройках (30.12.2026; просьба Павла 23:38; выросло из fix7; 31.12.2026 — спиннер и авто-гаснущий тост):
+  Изменён ТОЛЬКО index.html (max_bridge.py не менялся; ver.json без изменений).
+  ВОПРОС ЗАДАЧИ (требование к паролю): в регистрации (btnReg, rPass) сейчас проверяется ТОЛЬКО длина — «Пароль — минимум
+  6 символов» (p1.length<6), требований к составу (цифры/буквы/спецсимволы) НЕТ. Для нового пароля использовано ТО ЖЕ правило:
+  PWD_MIN_LEN=6, pwdRuleText() = «минимум 6 символов»; валидация регистрации не изменялась.
+  P1. Карточка «🔑 Смена пароля» (стиль fix4, как «О приложении»): две карточки — #pwdChangeDisp в p-settings (chief и disp) и
+      #pwdChangeDrv в drvSettingsBox (водитель в Настройках); свёрнуты по умолчанию (body .pwd-body hidden, toggle кнопка
+      «Показать»/«Свернуть», aria-expanded/aria-controls). Три поля type=password: «Текущий пароль» (data-pwd-role=cur),
+      «Новый пароль» (new), «Повтор нового пароля» (rep) + кнопка type=button «Сменить пароль» + строка сообщения (.pwd-msg).
+      Глазики fix7 подключаются АВТОМАТИЧЕСКИ: pwdEyeInitAll() при загрузке (и при раскрытии карточки) оборачивает новые
+      поля в .pwd-wrap и добавляет .pwd-eye (data-pwd=<id поля>), клик/клавиатура переключают password<->text, aria-label
+      «Показать пароль»/«Скрыть пароль». При открытии карточки поля очищаются, глазики скрыты, сообщение очищается.
+  P2. Логика (Firebase Auth compat, клиент; пароли НЕ пишутся в RTDB/localStorage/console/сеть кроме Auth):
+      1) Валидация: текущий не пуст («Введите текущий пароль»); новый не пуст («Введите новый пароль»); новый >= 6 символов
+         (иначе «Новый пароль слишком слабый: минимум 6 символов»); повтор совпадает (иначе «Пароли не совпадают»).
+      2) reauthenticateWithCredential(firebase.auth.EmailAuthProvider.credential(email, текущий)) — email из auth.currentUser.email
+         (fallback profile.email); сессия подтверждается заново.
+      3) updatePassword(новый) у auth.currentUser.
+      4) Ошибки (pwdErrText): auth/wrong-password | invalid-credential | invalid-login-credentials | user-mismatch ->
+         «Неверный текущий пароль»; auth/weak-password -> «Новый пароль слишком слабый: минимум 6 символов»;
+         auth/too-many-requests -> «Слишком много попыток — попробуйте позже»; auth/network-request-failed/network ->
+         «Сеть недоступна — проверьте интернет и попробуйте ещё раз»; auth/requires-recent-login -> «Сессия устарела — войдите
+         заново»; прочее -> «Не удалось сменить пароль: …». Тексты цветом: ошибка #ff8a8a, ожидание #ffd54a, успех #7ee08a.
+      5) Успех: тост «Пароль изменён» (зелёный, .pwd-msg с role=status/aria-live=polite; гаснет сам через ~2.7 с, как qSettingsMsg),
+         все три поля очищены, глазики возвращены в «скрыто» (type=password, «Показать пароль»), карточка свёрнута, кнопка активна.
+  P3. Только своя учётка: используется auth.currentUser (никаких id/«сменить пароль водителю»). На время запроса кнопка
+      блокируется: card.__pwdBusy + btn.disabled=true + класс pwd-busy (спиннер ::before, @keyframes pwdSpin, aria-busy=true),
+      текст «Меняем…» (pwdBusySet; защита от двойного клика — повторные клики игнорируются; prefers-reduced-motion отключает
+      вращение). После успеха/ошибки спиннер и disabled снимаются.
+      Ошибка reauth (неверный текущий и т.п.) -> карточка в исходное состояние: поля очищены, глазики скрыты, карточка свёрнута
+      (toggle «Показать», aria-expanded=false), кнопка активна, понятная ошибка видна в .pwd-msg (строка сообщения вне body).
+      Ошибка updatePassword (после успешного reauth) — карточка остаётся открытой с понятной ошибкой, кнопка активна,
+      спиннер снят.
+      Сессия не разрывается (signOut не вызывается; currentUser остаётся). До успешной смены старый пароль действует, после —
+      действует новый (проверено моком signInWithEmailAndPassword).
+      Доп. по итогам аудита (A1-10/AUD-19, в части новых полей): pwdCardsResetAll() вызывается из screen('authScr') и очищает/
+      сворачивает незавершённые карточки fix8, чтобы введённые пароли не оставались в DOM на экране входа. Старые поля
+      inPass/rPass/rPass2 (fix7) эта правка не меняет — их очистка вынесена в fix9 (см. audit).
+  P4. Не менялись: APP_V=156, ver.json {"v":156}, fb_rules (Auth вне правил базы), sw.js, config.json, track.html, manifest.json,
+      roads.json, ROUTES_RAW, гео/справочник, max_bridge.py (не сдаётся); fix5/fix6/fix7 не тронуты; защищённые блоки v153-fix1 —
+      7/7 equal v155.
+  Тесты v156-fix8: test_v156_fix8.js (68 OK): статика (2 карточки .pwd-change, 6 новых полей type=password, body hidden,
+      toggle aria-expanded=false, кнопки «Сменить пароль» type=button, PWD_MIN_LEN=6 и неизменённая проверка rPass, функции
+      reauth/updatePassword/EmailAuthProvider, pwdBusySet/спиннер pwd-busy::before + @keyframes pwdSpin + reduced-motion,
+      aria-busy, role=status/aria-live, очистка на authScr, в блоке смены пароля нет console./localStorage/rootDb/usersDb/fetch);
+      jsdom (мок Firebase Auth): карточка disp/chief в #p-settings, свёрнута, toggle раскрывает; (е) на всех 3 новых полях
+      диспетчера и 3 полях водителя глазик fix7 создан автоматически pwdEyeInitAll и переключает password<->text с aria-label;
+      (в) слабый новый '12345' -> «Новый пароль слишком слабый: минимум 6 символов», reauth/update не вызываются; граница 6
+      ('123456') допустимы — reauth+update выполнены; (г) повтор не совпал -> «Пароли не совпадают», вызовов нет;
+      (б) неверный текущий -> credential(email, wrongcur) -> reauth отклонён,
+      «Неверный текущий пароль», updatePassword не вызван, пароль не изменён, карточка свёрнута, поля пусты, глазики скрыты,
+      кнопка активна, спиннер снят; (а) успешная смена: credential -> reauth -> updatePassword(newpass1), кнопка disabled
+      «Меняем…» + pwd-busy + aria-busy=true на время запроса, после — спиннер снят; тост «Пароль изменён» (зелёный, гаснет сам
+      через ~2.7 с, проверено ожиданием 3 с), поля очищены, глазики скрыты, карточка свёрнута, 0 записей в БД, в console.log
+      нет паролей, signOut не вызывался (сессия жива); (ж) вход со старым паролем до смены ok, после смены старый отклонён
+      (auth/wrong-password), новый ok; (д) тройной клик при «зависшем» reauth -> 1 reauth и 1 updatePassword, спиннер/тост,
+      после — кнопка активна; ошибки updatePassword network/too-many-requests -> понятные тексты, пароль не изменён, кнопка
+      активна, спиннер снят; карточка у disp без chief тоже в Настройках; карточка водителя в #drvSettingsBox, глазики и
+      успешная смена через неё; pwdCardsResetAll на screen('authScr') очищает/сворачивает карточку; fix5/fix6/fix7 маркеры.
+      test_v156_fix7.js (44 OK) — обновлена статическая проверка числа полей type=password в HTML: 9 (3 старых + 6 новых fix8;
+      глазики новых полей создаются pwdEyeInitAll, поэтому статических .pwd-wrap/.pwd-eye по-прежнему 3). Остальные 22 файла —
+      без изменений, 0 FAIL. На момент fix8: 24 файла, 0 FAIL (python 417, node 791), py_compile 9/9; node --check
+      inline ×3 + sw.js + track.html OK. После fix9 актуально: 25 файлов, 1254 OK / 0 FAIL (python 417, node 837) — см. ниже.
 
 ДОПОЛНЕНИЕ v156-fix7 (30.12.2026) — ГЛАЗИК ПАРОЛЯ (показать/скрыть) во всех полях пароля (просьба Павла 23:27):
   Изменён ТОЛЬКО index.html (max_bridge.py не менялся; ver.json без изменений).
@@ -464,11 +658,11 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1140 OK / 0 FAIL; с учётом v156-fix1..v156-fix7):
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1254 OK / 0 FAIL; с учётом v156-fix1..v156-fix9):
   Python (417): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 169 (НОВЫЙ; +25 групп T16, +10 fix2 T17/T18, +9 fix3 «торновое»/T19 таймаут из RTDB, +34 fix5 onShift/стоп/лог).
-  Node (723): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
+  Node (837): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
     test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 86, test_v154_fix1 38,
-    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод), test_v156_fix7 44 (НОВЫЙ fix7: глазик пароля).
+    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод), test_v156_fix7 44 (fix7: глазик пароля; статический счётчик полей обновлён под fix8), test_v156_fix8 68 (fix8: смена пароля в Настройках, спиннер/тост/очистка на authScr), test_v156_fix9 46 (fix9: P0-аудит, правила v8, XSS, safe-read; D5 в test_v154_features ожидает цену числом).
   bridge_test7.py (169 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB» + T20-T27 fix5 «только на линии»/«стоп»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
     push всем, offer/queueState не пишутся); queue: предложение первому в списке (MAX+push только ему, текст «заказ предложен
     тебе», 60 сек), drvId+offer, копия в drv/u1/orders, queueState (lastDriver/lastIdx/proposals/expireAt), дедуп на повторе;
@@ -514,13 +708,13 @@
     test_v154_fix2.js (T2: v156 — переключатель/ручное назначение, авто-назначение убрано; v156-fix3 — в карточке только режим,
     таймаут из RTDB/дефолт 60 с, сеттеров обратки нет),
     версии 155->156 в 10 js-тестах, test_v155_features.js (проверки X/Y с версией 156, max_bridge — наличие очереди).
-  py_compile 8/8 OK; node --check inline_1/2/3 + sw.js — OK. Защищённые блоки v153-fix1: 7/7 equal v155.
+  py_compile 9/9 OK; node --check inline_1/2/3 + sw.js — OK. Защищённые блоки v153-fix1: 6/7 equal v155; mergeDrv изменён по AUD-02/03/04 (см. ДОПОЛНЕНИЕ v156-fix9).
   Счётчики index: «паспорт» 6 (v156-fix4: было 7 — убрано описание блока «Документы водителей»), type="file" 1, script/link/meta 8/3/3, fcmTokens 2, FCM_VAPID_KEY 6, pushRegister 2,
     pushSaveToken 3, pushAutoRefresh 2, pushUiSync 6, pushEnable 1 (без изменений vs v155); новые: dispatchSettings 2,
     dispatchMode 4, queueTimeoutSec 2, rejectOrder 2, offerRejectedByMe 2, isMyDrvOrder 5; v156-fix3: backhaulEnabled 0,
     backhaulPoints 0, saveQueueTimeout 0, setBackhaulEnabled 0, saveBackhaulPoints 0, saveBackhaulGroups 0, qParseGroupsText 0,
     qTimeoutInput 0, qBackhaulOn 0, qGroupsPts 0; settingsWrite 2, qSettingsMsg 7, dispTabsSync 2, qSettings 4, qModeAll 2, qModeQueue 2.
-  diff index v155 -> v156(+fix1..fix7): hunks=70 +580 -136; diff max_bridge.py v155 -> v156(+fix1..fix5): hunks=29 +1328 -14 (1429 -> 2743 строки; в fix6 и fix7 не менялся).
+  diff index v155 -> v156(+fix1..fix9): hunks=128 +867 -197; fix8 -> fix9: hunks=67 +166 -66; prod(fix7) -> fix9: hunks=71 +292 -66; diff max_bridge.py v155 -> v156(+fix1..fix5): hunks=29 +1328 -14 (1429 -> 2743 строки; в fix6-fix9 не менялся).
   Счётчики v156-fix1 (index): backhaulGroups 6, qGroupsPts 3, qGroupsSave 2, saveBackhaulGroups 2, qParseGroupsText 2, qNormBhGroup 3, Q_DEFAULT_BACKHAUL_GROUPS 3.
   Счётчики v156-fix1 (max_bridge.py): backhaulGroups 8, _q_bh_groups 2, _q_in_bh 3, _q_pt_in_group 3, _q_same_bh_group 2, Q_DEFAULT_BACKHAUL_GROUPS 4.
   Счётчики v156-fix2 (index): settingsWrite 6, qSettingsMsg 7, modeBar 3, «🎯 Режим» 5, «НЕ сохранено» 3, «Сохранение…» 1.
@@ -552,6 +746,13 @@
     селекторы), pwd-wrap 7, inPassEye 1, rPassEye 1, rPass2Eye 1; input type="password" в HTML — 3 (+1 в JS-селекторе),
     class="pwd-eye" 3, class="pwd-wrap" 3, aria-label="Показать пароль" 3, «Показать пароль» 9, «Скрыть пароль» 1, 👁 5, 🙈 2,
     width:44px 2, height:44px 2, padding-right:56px 1; Nominatim-запросов в тестах fix7 — 0 (не вызывался).
+  Счётчики v156-fix8: index — pwdChangeSubmit 3, pwdCardToggle 2, pwdCardMsg 16, pwdCardResetFields 6, pwdCardClose 5,
+    pwdErrText 3, pwdRuleText 3, pwdChangeInit 2, pwdBusySet 4, pwdCardsResetAll 3, PWD_MIN_LEN 3, pwd-change 4, pwd-toggle 5,
+    pwd-change-btn 7, pwd-msg 3, pwd-busy 3, pwdSpin 2, pwdCurDisp/pwdNewDisp/pwdRepDisp 1/1/1, pwdCurDrv/pwdNewDrv/pwdRepDrv 1/1/1,
+    EmailAuthProvider 2, reauthenticateWithCredential 2, updatePassword 2; input type="password" в HTML — 9 (+1 селектор в JS),
+    class="card pwd-change" 2, data-pwd-role="cur|new|rep" по 3 (2 markup + 1 селектор), «Сменить пароль» 3, «Пароль изменён» 1,
+    «Неверный текущий пароль» 2, «минимум 6 символов» 3, «Свернуть» 2, role="status" 2, aria-live="polite" 2, aria-busy 1,
+    @keyframes pwdSpin 1, pwd-busy::before 2; Nominatim-запросов в тестах fix8 — 0.
 
 ЧТО НЕ СДЕЛАНО / ОГРАНИЧЕНИЯ / ЧТО ИЗМЕНИЛОСЬ В ПОВЕДЕНИИ
   • Авто-назначение в приложении диспетчера (v154-fix2 T2) убрано: заказ без водителя всегда создаётся с drvId=null, раздачей
@@ -572,11 +773,21 @@
   • Старые неразданные открытые заказы (new, drvId null) при включении режима «По очереди» будут предложены очередью.
   • Приложение водителя получает предложение через зеркало drv/<uid>/orders/<key>, которое пишет мост (полная копия заказа);
     при переходе заказа к другому водителю мост удаляет копию у прежнего. Приложение диспетчера зеркалит свои изменения как раньше.
-  • fb_rules не менялись: водитель читает только drv/<uid>, «чужие заказы» отфильтрованы в UI и не приходят в его данные; для
-    полной приватности на уровне правил (запрет чтения taxi_rozh/orders роли drv) нужны отдельные правки fb_rules — в отчёт, не в релиз.
+  • Firebase Rules: на момент fix1..fix5 fb_rules не менялись; в fix9 выпущены fb_rules_v8 (см. ДОПОЛНЕНИЕ v156-fix9):
+    root taxi_rozh для водителя закрыт (читает только свой drv/<uid>), «чужие заказы» отфильтрованы в UI; non-chief диспетчер
+    читает taxi_users только safe-полями role/status/hasDocs; legacy-disp — только по allowlist legacyOk. Заливка v8 — отдельно.
 
-ЗАЛИВКА (Павлу): на GitHub (main) одной партией — index.html, max_bridge.py, ver.json, RELEASE_NOTES.txt. Render перезапустится
-  сам (max_bridge.py изменён). index.html — без финальной пустой строки, max_bridge.py и ver.json — с финальным \n; ver.json ровно {"v":156}.
+ЗАЛИВКА (Павлу/Алисе) для fix9: на GitHub (main) одной партией — index.html и RELEASE_NOTES.txt (max_bridge.py и ver.json НЕ менялись
+  и в партию fix9 не входят). index.html = fix8+fix9; на main сейчас fix7 (372718) — залить из этой папки. index.html — без финальной
+  пустой строки; RELEASE_NOTES.txt — с финальным \n; ver.json ровно {"v":156}. Render перезапускать не нужно (max_bridge.py не менялся).
+  ОТДЕЛЬНО: fb_rules_v8.json — Firebase Console → Realtime Database → Rules (бэкап v7 → publish). Порядок: бэкап v7 → legacyOk (если
+  есть disp со status=null) → выложить index → сразу опубликовать v8 → проверка. Не оставлять v8 со старым index fix7.
+  v156-fix9 (проверка в бою): non-chief диспетчер открывает «Заказы»/«Водители» без PERMISSION_DENIED, статусы/права водителей и
+  fired-скрытие работают, копии/мастер сохраняются; регистрация нового водителя создаёт pending, заявка диспетчера показывает роль
+  «диспетчер», chief одобряет → после выхода/входа открывается диспетчерская; водитель принимает/едет/завершает, ожидания видны
+  диспетчеру и не теряются; у отменённого заказа ожидание зафиксировано и не растёт; done/dec нельзя переписать/отменить; paused-водитель
+  может завершить активный заказ; chief открывает «Права» (валидный документ) — вредоносный src даёт «Документ повреждён»; в Firebase
+  Console/логах Render нет PERMISSION_DENIED у бота/диспетчеров; у legacy-disp выставлен legacyOk. Проверить сценарии из fix9-блока.
   Проверка после деплоя: в приложении «О приложении» -> «Версия: 156»; у chief в Настройках карточка «⚙ Раздача заказов»;
   переключить «По очереди», создать заказ без водителя -> первому водителю в списке (статус ok) приходит MAX/push «заказ предложен
   тебе» и карточка в приложении с «Принято»/«Отклонить»; через 60 с без ответа — следующему; после полного круга — принудительно
@@ -599,6 +810,12 @@
   никого — заказ <k> ждёт (всего ok: N)»); «всем сразу» — то же по onShift; в MAX водитель может написать «стоп» — бот ответит
   «Вы отписаны от уведомлений Такси Рождествено»; «🔗 MAX» в строке водителя; ручная цена 250 ₽ держится при смене адреса;
   у водителя «Я на месте» → отсчёт 5 мин → «+10 ₽/мин», в пути «Ждать»/«Поехали» → платно с 1-й минуты, в цене строка «Ожидание: +M ₽».
+  v156-fix8 (проверка в бою): Настройки -> «🔑 Смена пароля» -> «Показать»: три поля с глазиками; неверный текущий пароль ->
+  «Неверный текущий пароль» (карточка свернулась, поля очищены); короткий новый (<6) -> «Новый пароль слишком слабый: минимум
+  6 символов»; ровно 6 символов допустимы; повтор не совпал -> «Пароли не совпадают»; на время запроса кнопка показывает спиннер
+  и не нажимается повторно; успешная смена -> тост «Пароль изменён» (гаснет сам ~2.7 с), поля очищены, глазики скрыты, сессия
+  не разорвана; недозаполненная карточка очищается при показе экрана входа; вход со старым паролем больше не проходит, с новым —
+  проходит. Доступно у chief/disp и водителя (только своя учётка).
   v156-fix7 (проверка в бою): в форме входа и регистрации справа внутри полей пароля — глазик 👁; тап/клик показывает пароль
   (🙈, aria-label «Скрыть пароль»), повторный — скрывает; поле не сдвигается, текст не перекрывается; Tab+Enter/Space работают;
   после перезагрузки страницы пароль снова скрыт.
