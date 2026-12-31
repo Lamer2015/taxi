@@ -1,6 +1,9 @@
-/* Такси Рождествено — service worker (v155): network-only fetch + FCM web-push в фоне; версия кэша и очистка старых кэшей */
+/* Такси Рождествено — service worker (v156, APP_V=156): версия кэша = релиз (taxi-rozhdestveno-v156);
+   навигация — network-first с офлайн-фоллбэком на закэшированный index (./), остальные GET — network-only;
+   FCM web-push в фоне; очистка старых кэшей приложения в activate. */
+var APP_V=156;
 var CACHE_PREFIX='taxi-rozhdestveno-';
-var CACHE_NAME='taxi-rozhdestveno-v155';
+var CACHE_NAME='taxi-rozhdestveno-v156'; /* = CACHE_PREFIX+'v'+APP_V; при смене релиза менять синхронно с APP_V (проверяет test_sw_v153.js) */
 try{
  importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-app-compat.js');
  importScripts('https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js');
@@ -13,7 +16,16 @@ try{
   self.registration.showNotification(title,{body:body,tag:'taxi-order',renotify:true,vibrate:[120,80,120],data:{url:'./',orderId:d.orderId||''}});
  });
 }catch(e){}
-self.addEventListener('install',function(e){self.skipWaiting();});
+self.addEventListener('install',function(e){
+ var cacheIndex=Promise.resolve();
+ try{
+  if(typeof caches!=='undefined'&&caches&&typeof caches.open==='function'){
+   cacheIndex=caches.open(CACHE_NAME).then(function(c){return c.add(new Request('./',{cache:'reload'}));}).catch(function(){});
+  }
+ }catch(e1){cacheIndex=Promise.resolve();}
+ try{if(e&&typeof e.waitUntil==='function')e.waitUntil(cacheIndex);}catch(e2){}
+ try{self.skipWaiting();}catch(e3){}
+});
 self.addEventListener('activate',function(e){
  var cleanup=Promise.resolve();
  try{
@@ -25,8 +37,22 @@ self.addEventListener('activate',function(e){
  }catch(e2){}
  e.waitUntil(cleanup.then(function(){return self.clients.claim();},function(){return self.clients.claim();}));
 });
+/* v156-fix12 (AUD-43): офлайн-фоллбэк для навигации — закэшированный index (./) или понятный 503, если кэша нет. */
+function offlineIndexFallback(){
+ var cached=null;
+ try{
+  if(typeof caches!=='undefined'&&caches&&typeof caches.match==='function')cached=caches.match('./');
+ }catch(e1){cached=null;}
+ return Promise.resolve(cached).catch(function(){return null;}).then(function(r){
+  return r||new Response('Нет сети — откройте приложение позже',{status:503,headers:{'Content-Type':'text/plain; charset=utf-8'}});
+ });
+}
 self.addEventListener('fetch',function(e){
  if(e.request.method!=='GET')return;
+ if(e.request.mode==='navigate'||e.request.destination==='document'){
+  e.respondWith(fetch(e.request).catch(offlineIndexFallback));
+  return;
+ }
  e.respondWith(fetch(e.request));
 });
 self.addEventListener('notificationclick',function(e){

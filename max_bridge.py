@@ -77,6 +77,24 @@ v156-fix11 (устойчивость/безопасность, AUD-27..30/34/44/
     (rejectedBy/allExcluded при отказе) — merge_maps=True (PATCH); сокращающиеся карты/waits и broadcast-offer —
     PUT подпути (полная атомарность multi-map действий — план fix12).
 
+v156-fix12 (C1–C3, остаток аудита; index/track/PWA — не здесь):
+  * C1: ограничение параллельных webhook-запросов: Q_WEBHOOK_WORKERS_MAX (int, деф. 8, мин 1, макс 64; мусор -> 8),
+    модульный threading.BoundedSemaphore(WEBHOOK_WORKERS_MAX) (сброс для тестов — webhook_workers_reset()).
+    Health.do_POST: путь -> неблокирующий захват слота (503 «busy» БЕЗ чтения тела, WEBHOOK_STATS["overloaded"],
+    троттлинг-лог «webhook 503: перегрузка …» не чаще WEBHOOK_OVERLOAD_LOG_SEC=10 с) -> rate-limit 429 -> секрет 403
+    -> Content-Length 400/413 -> чтение (408/400) -> JSON 400 -> enqueue -> 200. Permit освобождается в finally
+    (только если захвачен); /healthz, / и GET от семафора не зависят.
+  * C2: гигиена fcmDead раз в FCM_DEAD_CLEANUP_SEC (3600 с) в главном цикле main — fcm_dead_housekeeping(now):
+    сводка в лог (всего/просрочено > FCM_DEAD_TTL_DAYS=30 дн./свежих/без даты; без значений токенов) и удаление
+    просроченных записей из ST["fcmDead"] и taxi_users/<BOT_UID>/fcmDead/<hash> (fb_put(..., None)); записи без
+    числовой даты НЕ удаляются; при отсутствии BOT_UID/ошибке fb_put запись остаётся (ST и FB согласованы), лог, без
+    падения; чужие профили taxi_users/<uid>/fcmTokens не трогаем (бот не chief; правила v8 не меняем).
+  * C3: safe_id() — единый санитайзер идентификаторов (String(v) -> NFKC -> [0-9A-Za-z_.-] -> лимит 128), как safeId
+    в index.html. Входящие user/chat/mid/payload из webhook, uid/key fcmDead, ключи путей: сырой небезопасный id
+    не попадает в пути/логи/сравнения (safe_id_key — строгая проверка ключей из БД/состояния, fail-closed).
+    fb_path_problem() — проверка пути Firebase перед чтением/записью (сегменты, '.'/'..', запрещённые символы,
+    percent-кодирование). C4 (санитайзер картинок документов) — в index.html; в мосте своей копии/аналога нет.
+
 Секреты берутся из переменных окружения (если заданы), иначе из config.json:
   MAX_TOKEN, FB_BOT_EMAIL, FB_BOT_PASSWORD, FB_BOT_UID,
   FB_SERVICE_ACCOUNT_B64 (base64 JSON service-account Firebase для FCM),
@@ -88,7 +106,7 @@ v156-fix11 (устойчивость/безопасность, AUD-27..30/34/44/
 
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
-import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math, copy as _copy
+import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math, copy as _copy, unicodedata
 import socket, uuid, collections
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import urllib.request, urllib.parse, urllib.error
@@ -146,6 +164,100 @@ if MAX_MODE == "webhook" and not WEBHOOK_SECRET:
     MAX_MODE = "poll"   # без WEBHOOK_SECRET /webhook отвечает 403 — остаёмся на поллинге
 STATE_LOCK = threading.RLock()   # ST меняют и main-поток (заказы), и webhook-воркер
 
+# =====================================================================================================
+# v156-fix12 (C3): единый санитайзер идентификаторов safe_id + защита путей Firebase
+# =====================================================================================================
+SAFE_ID_MAX = 128                       # максимальная длина id после санитайзера
+SAFE_ID_RE = re.compile(r"[^0-9A-Za-z_.\-]")
+SAFE_PATH_SEG_RE = re.compile(r"^[0-9A-Za-z_.\-~%]+$")
+SAFE_PATH_SEG_MAX = 512                 # RTDB: ключ <= 768 байт; 512 символов безопасного алфавита — с запасом
+
+def safe_id(v, limit=SAFE_ID_MAX):
+    """v156-fix12 (C3): единый санитайзер идентификаторов (тот же алфавит, что safeId в index.html: [0-9A-Za-z_.-]).
+    String(v) -> NFKC -> удалить всё вне [0-9A-Za-z_.-] -> обрезать до limit. None -> ""; не бросает исключений на
+    None/bytes/объектах; детерминирована и идемпотентна. Примеры: '../x' -> '..x'; '..%2f' -> '..2f'; '${x}' -> 'x';
+    'ａｂｃ' -> 'abc'; '\uff0e\uff0e/' -> '..'. '/' и '..' не могут стать сегментом пути: пути дополнительно
+    проверяет fb_path_problem(). Для id из webhook и ключей путей (safe_id_key/_upd_id_ok) точка тоже запрещена:
+    RTDB не допускает '.' в ключах, а MAX user/chat id — числовые; сам safe_id '.' сохраняет (как safeId index)."""
+    try:
+        if v is None:
+            return ""
+        s = str(v)                      # как String(v): bytes -> "b'...'", объекты -> str(v)
+        s = unicodedata.normalize("NFKC", s)
+        s = SAFE_ID_RE.sub("", s)
+        try:
+            lim = int(limit)
+        except Exception:
+            lim = SAFE_ID_MAX
+        if lim <= 0:
+            lim = SAFE_ID_MAX
+        return s[:lim]
+    except Exception:
+        return ""
+
+def safe_id_key(v, what="id", limit=SAFE_ID_MAX):
+    """C3: строгая проверка id/ключа из БД/состояния -> безопасный id, ТОЛЬКО если он не изменился санитайзером и
+    не содержит точку ('.', '..' и любые '.' недопустимы в ключах RTDB/числовых id). Иначе — предупреждение в лог
+    (сырое значение не логируется) и "": вызывающий код пропускает операцию (fail-closed; сырой id не попадает в
+    пути/логи/сравнения)."""
+    try:
+        raw = "" if v is None else str(v)
+    except Exception:
+        raw = ""
+    sid = safe_id(v, limit)
+    if not sid or sid != raw or "." in sid:
+        if raw:
+            try:
+                log(f"safe_id: {what} вне безопасного алфавита или содержит точку (длина {len(raw)}) — "
+                    f"операция пропущена, сырое значение не используется")
+            except Exception:
+                pass
+        return ""
+    return sid
+
+def _safe_path_for_log(path):
+    """C3: безопасное представление пути Firebase для лога (сырые сегменты не логируются; длина ограничена)."""
+    try:
+        segs = [safe_id(x, 64) or "?" for x in str(path if path is not None else "").split("/")]
+        return ("/".join(segs))[:200]
+    except Exception:
+        return "?"
+
+def fb_path_problem(path):
+    """C3: проверка пути Firebase перед чтением/записью -> "" (ок) или причина отказа (строка).
+    Запрещены: пустой путь/пробелы по краям, '?' '#' '\\' и управляющие символы, пустые сегменты, '.' и '..',
+    точка в сегменте (ключи RTDB не могут содержать '.'),
+    сегменты вне [0-9A-Za-z_.-~%], некорректный/небезопасный percent-encoding (после unquote сегмент обязан быть
+    безопасным id без '/' и '..'), глубина > 64. Корень не ограничивается: старые тесты вызывают fb_get('x')/
+    fb_get('taxi_rozh/orders'); опасность даёт сегмент, а не имя корня."""
+    try:
+        raw = "" if path is None else str(path)
+    except Exception:
+        return "путь не преобразуется в строку"
+    if not raw or raw != raw.strip():
+        return "пустой путь или пробелы по краям"
+    if any(ch in raw for ch in ("?", "#", "\\")) or any(ord(c) < 32 or ord(c) == 127 for c in raw):
+        return "запрещённые символы в пути"
+    segs = raw.strip("/").split("/")
+    if not segs:
+        return "пустой путь"
+    if len(segs) > 64:
+        return "слишком глубокий путь"
+    for seg in segs:
+        if not seg or seg in (".", "..") or "." in seg:
+            return "пустой или служебный сегмент пути"
+        if len(seg) > SAFE_PATH_SEG_MAX:
+            return "слишком длинный сегмент пути"
+        if not SAFE_PATH_SEG_RE.match(seg):
+            return "сегмент вне безопасного алфавита"
+        dec = urllib.parse.unquote(seg)
+        if dec != seg:
+            if (dec in (".", "..")) or ("/" in dec) or ("\\" in dec) or safe_id(dec, SAFE_PATH_SEG_MAX) != dec:
+                return "percent-кодированный сегмент небезопасен"
+        elif "%" in seg:
+            return "некорректное percent-кодирование в сегменте"
+    return ""
+
 SEND_RETRY = 2          # попыток отправить одному подписчику
 SEND_PAUSE = 0.5        # пауза между диалогами (лимит MAX: 2 msg/сек)
 SEEN_LIMIT = 200        # сколько последних ключей заказов хранить
@@ -155,6 +267,22 @@ FCM_RETRY_SLEEPS = (1, 2)   # AUD-45: 3 попытки; паузы 1 и 2 с (ba
 FCM_MAX_ATTEMPTS = 3
 FCM_400_RETRY_SLEEP = 0.5   # один повтор 400 «без изменений» (AUD-45: 400 не dead сразу)
 FCM_DEAD_CODES = (404, 410)  # только эти HTTP-коды dead сразу
+# v156-fix12 (C2): гигиена fcmDead — TTL и период (env Q_FCM_DEAD_TTL_DAYS / Q_FCM_DEAD_CLEANUP_SEC — для тестов/эксплуатации)
+FCM_DEAD_TTL_DAYS = 30      # запись fcmDead старше 30 дней — просрочена (удаляется из ST и своего узла бота)
+FCM_DEAD_CLEANUP_SEC = 3600  # период гигиены: раз в час в главном цикле main
+try:
+    _fcm_dead_ttl_env = float(env("Q_FCM_DEAD_TTL_DAYS", ""))
+    if _fcm_dead_ttl_env > 0 and math.isfinite(_fcm_dead_ttl_env):
+        FCM_DEAD_TTL_DAYS = int(_fcm_dead_ttl_env) if _fcm_dead_ttl_env.is_integer() else _fcm_dead_ttl_env
+except Exception:
+    pass
+try:
+    _fcm_dead_cleanup_env = float(env("Q_FCM_DEAD_CLEANUP_SEC", ""))
+    if _fcm_dead_cleanup_env > 0 and math.isfinite(_fcm_dead_cleanup_env):
+        FCM_DEAD_CLEANUP_SEC = int(_fcm_dead_cleanup_env) if _fcm_dead_cleanup_env.is_integer() else _fcm_dead_cleanup_env
+except Exception:
+    pass
+FCM_DEAD_TTL_SEC = FCM_DEAD_TTL_DAYS * 86400
 MAX_CALL_ATTEMPTS = 2       # AUD-29/45: 1 повтор только на сетевые/5xx/429; CERTIFICATE_VERIFY_FAILED — без повтора
 MAX_NET_PAUSE = 1.0
 DELIVERY_ALERT_THROTTLE_SEC = 60   # AUD-45: тревога «полный сбой доставки» не чаще раза в 60 с на (заказ, тип, канал)
@@ -169,6 +297,24 @@ except Exception:
     WEBHOOK_RATE_WINDOW = 60.0
 WEBHOOK_SOCK_TIMEOUT = 10.0        # AUD-30: socket timeout на соединение (медленный POST не держит поток вечно)
 WEBHOOK_RATE_MAX_IPS = 4096
+# v156-fix12 (C1): лимит одновременных webhook-запросов (env Q_WEBHOOK_WORKERS_MAX; деф. 8, мин 1, макс 64; мусор -> 8)
+WEBHOOK_WORKERS_DEFAULT = 8
+WEBHOOK_WORKERS_HARD_MAX = 64
+
+def _parse_webhook_workers(v):
+    """C1: разбор Q_WEBHOOK_WORKERS_MAX: int, дефолт 8; <1 -> 1; >64 -> 64; не число/мусор -> 8."""
+    try:
+        n = int(str(v).strip())
+    except Exception:
+        return WEBHOOK_WORKERS_DEFAULT
+    if n < 1:
+        return 1
+    if n > WEBHOOK_WORKERS_HARD_MAX:
+        return WEBHOOK_WORKERS_HARD_MAX
+    return n
+
+WEBHOOK_WORKERS_MAX = _parse_webhook_workers(env("Q_WEBHOOK_WORKERS_MAX", str(WEBHOOK_WORKERS_DEFAULT)))
+WEBHOOK_OVERLOAD_LOG_SEC = 10      # C1: троттлинг лога «webhook 503: перегрузка …» (не чаще раза в 10 с)
 HINT_THROTTLE_SEC = 60             # AUD-27: ответ-инструкция на чат не чаще раза в 60 с
 try:
     Q_CACHE_TTL_SEC = float(env("Q_CACHE_TTL_SEC", "7"))   # AUD-34: TTL кэша taxi_users/drivers/drv (0 = выключен)
@@ -397,6 +543,10 @@ def read_cache_get(path):
 def _fb_http_read(path, etag=False, if_none_match=None, extra_query=""):
     """Одно HTTP-чтение RTDB -> (text, nbytes, etag_header, status). 304 -> ("", 0, None, 304).
     Для orders (etag=True) шлём X-Firebase-ETag: true и If-None-Match — Firebase REST отвечает 304 без тела."""
+    prob = fb_path_problem(path)   # v156-fix12 (C3): путь с '..'/небезопасным сегментом — отклоняем ДО сети
+    if prob:
+        log(f"fb_get: небезопасный путь ({prob}) — чтение отклонено: {_safe_path_for_log(path)}")
+        raise FbError(f"fb_get: небезопасный путь ({prob})")
     try:
         url = f"{DB_URL}/{path.lstrip('/')}.json?auth={fb_idtoken()}{extra_query}"
     except Exception as e:
@@ -487,19 +637,26 @@ def _load_users_split():
             keys = [str(k) for k in j.keys()]
     bu = ""
     try:
-        bu = bot_uid()
+        bu = safe_id_key(bot_uid(), "BOT_UID")
     except Exception:
         bu = ""
     out = {}
     for k in keys:
         if not k or (bu and k == str(bu)):
             continue
-        v = fb_get(f"taxi_users/{k}")
+        ks = safe_id_key(k, "ключ taxi_users")   # C3: профиль с ключом вне безопасного алфавита не читаем
+        if not ks:
+            continue
+        v = fb_get(f"taxi_users/{ks}")
         if isinstance(v, dict):
-            out[k] = v
+            out[ks] = v
     return out
 
 def _fb_write(method, path, obj):
+    prob = fb_path_problem(path)   # v156-fix12 (C3): запись по небезопасному пути не выполняется (fail-closed)
+    if prob:
+        log(f"fb_{str(method).lower()}: небезопасный путь ({prob}) — запись отклонена: {_safe_path_for_log(path)}")
+        return False
     try:
         url = f"{DB_URL}/{path.lstrip('/')}.json?auth={fb_idtoken()}"
         data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
@@ -539,7 +696,7 @@ def _fb_state_obj(st):
 def save_state(st):
     uid = None
     try:
-        uid = bot_uid()
+        uid = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID из env/входа — только безопасный
     except Exception:
         pass
     ok = False
@@ -554,7 +711,10 @@ def load_state_fb():
     """Загружаем состояние из Firebase (если есть) поверх локального.
     False — ошибка чтения (ST не тронут, состояние в FB перезаписывать нельзя)."""
     global ST
-    uid = bot_uid()
+    try:
+        uid = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID из env/входа — только безопасный
+    except Exception:
+        uid = ""
     if not uid:
         log("FB_BOT_UID неизвестен — Firebase-состояние недоступно")
         return False
@@ -1151,7 +1311,12 @@ def max_updates():
     return max_call("GET", f"/updates?timeout={UPD_TIMEOUT}", timeout=UPD_TIMEOUT + 20)
 
 def max_send(user_id, text):
-    return max_call("POST", f"/messages?user_id={user_id}", {"text": text, "notify": True})
+    """v156-fix12 (C3): user_id в URL — только safe_id (строго: если id изменился бы санитайзером, отправка
+    пропускается; сырой id не попадает в URL/логи)."""
+    uid = safe_id_key(user_id, "MAX user_id")
+    if not uid:
+        return None
+    return max_call("POST", f"/messages?user_id={uid}", {"text": text, "notify": True})
 
 # ---------------- FCM push (web-push, v153) ----------------
 # Service-account (секрет!) — только env Render: FB_SERVICE_ACCOUNT_B64 (base64 от JSON) или FB_SERVICE_ACCOUNT (сырой JSON).
@@ -1370,8 +1535,11 @@ def _bind_max_link_detail(payload):
     """AUD-28 (fix11): проверка кода /start <payload> для привязки MAX-чата. Принимаем ТОЛЬКО uid водителя:
     ключ taxi_users с role=='drv', status=='ok', не fired. chief/disp/pending/fired/paused/неизвестный/ручной m…
     отклоняются. -> (uid|"", reason_code, detail)."""
-    p = str(payload or "").strip()
-    if not (4 <= len(p) <= 64) or any(not (ch.isalnum() or ch in "_-") for ch in p):
+    raw_p = str(payload or "").strip()
+    p = safe_id(raw_p, 64)   # C3: payload — входящий id; в путь taxi_users/<p> идёт только безопасное значение
+    if not p or p != raw_p or not (4 <= len(p) <= 64) or any(not (ch.isalnum() or ch in "_-") for ch in p):
+        if raw_p and (not p or p != raw_p):
+            log(f"привязка MAX: код вне безопасного алфавита (длина {len(raw_p)}) — отклонён, сырое значение не используется")
         return "", "format", "неверный формат кода"
     try:
         # читаем ТОЛЬКО профиль кандидата (taxi_users/<uid>), а не весь taxi_users: свежее и не тянет bot-узел
@@ -1427,8 +1595,16 @@ def collect_push_tokens(users=_UNSET):
             h = fcm_tok_hash(tok)
             if h in dead or h in seen:
                 continue
+            # v156-fix12 (C3): uid/key из профиля — в возвращаемые кортежи/логи/fcmDead только безопасные значения
+            uid_s = safe_id(uid_, 128)
+            key_s = safe_id(key, 128)
+            if not uid_s or not key_s:
+                log(f"push: токен пропущен — uid/ключ fcmTokens пусты после санитайзера (hash {h})")
+                continue
+            if uid_s != str(uid_) or key_s != str(key):
+                log(f"push: uid/ключ токена вне безопасного алфавита — используются безопасные значения (hash {h})")
             seen.add(h)
-            res.append((str(uid_), str(key), tok, h))
+            res.append((uid_s, key_s, tok, h))
     return res
 
 _push_nosubs_log = {"t": None}   # v153-fix1: троттлинг лога «подписок пока нет» — не чаще раза в час
@@ -1583,13 +1759,151 @@ def fcm_send(token, title, body, data=None):
 
 def _mark_fcm_dead(uid_, key, h):
     """Неактивный токен (410/UNREGISTERED/INVALID_ARGUMENT): чужой профиль НЕ трогаем (бот не chief, правила не меняем);
-    помечаем токен мёртвым у себя — taxi_users/<BOT_UID>/fcmDead/<hash> — и больше на него не шлём."""
-    rec = {"uid": uid_, "key": key, "t": int(time.time())}
-    ST.setdefault("fcmDead", {})[h] = rec
-    bu = bot_uid()
+    помечаем токен мёртвым у себя — taxi_users/<BOT_UID>/fcmDead/<hash> — и больше на него не шлём.
+    v156-fix12 (C3): hash/uid/key проходят safe_id: небезопасный hash не пишется; uid/key в записи/логе — только
+    безопасные значения (сырые не попадают в путь/лог)."""
+    h_s = safe_id(h, 64)
+    uid_s = safe_id(uid_, 128)
+    key_s = safe_id(key, 128)
+    if not h_s or h_s != ("" if h is None else str(h)):
+        log("push: небезопасный hash fcmDead — запись не выполнена")
+        return
+    if not uid_s or not key_s:
+        log(f"push: fcmDead {h_s}: uid/ключ токена пусты после санитайзера — запись не выполнена")
+        return
+    if uid_s != ("" if uid_ is None else str(uid_)) or key_s != ("" if key is None else str(key)):
+        log(f"push: fcmDead {h_s}: uid/ключ токена вне безопасного алфавита — сохранены безопасные значения")
+    rec = {"uid": uid_s, "key": key_s, "t": int(time.time())}
+    dead = ST.get("fcmDead")
+    if not isinstance(dead, dict):
+        dead = {}
+    dead[h_s] = rec
+    ST["fcmDead"] = dead
+    bu = safe_id_key(bot_uid(), "BOT_UID")
     if bu:
-        fb_put(f"taxi_users/{bu}/fcmDead/{h}", rec)
-    log(f"push: токен {uid_}/{key} неактивен — помечен мёртвым (fcmDead), из профиля не удаляется")
+        fb_put(f"taxi_users/{bu}/fcmDead/{h_s}", rec)
+    log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead), из профиля не удаляется")
+
+# ---- v156-fix12 (C2): гигиена fcmDead — сводка + удаление просроченных записей раз в FCM_DEAD_CLEANUP_SEC ----
+_FCM_DEAD_HK = {"t": 0.0, "runs": 0, "last_total": 0, "last_expired": 0, "last_removed": 0,
+                "last_failed": 0, "last_skipped": 0}
+_FCM_DEAD_HK_LOCK = threading.Lock()
+
+def fcm_dead_housekeeping_reset():
+    """C2: сброс окна троттлинга и счётчиков fcmDead-гигиены (тесты/диагностика). -> None."""
+    with _FCM_DEAD_HK_LOCK:
+        _FCM_DEAD_HK.update(t=0.0, runs=0, last_total=0, last_expired=0, last_removed=0, last_failed=0,
+                            last_skipped=0)
+
+def _fcm_dead_ts(rec):
+    """C2: unix-секунды записи fcmDead или None, если даты нет/она нечисловая (такие записи НЕ удаляем)."""
+    if not isinstance(rec, dict):
+        return None
+    t = rec.get("t")
+    if isinstance(t, bool) or not isinstance(t, (int, float)):
+        return None
+    try:
+        tf = float(t)
+    except Exception:
+        return None
+    if not math.isfinite(tf):
+        return None
+    return tf
+
+def fcm_dead_housekeeping(now=None, force=False):
+    """v156-fix12 (C2): раз в FCM_DEAD_CLEANUP_SEC (3600 с) — сводка мёртвых FCM-токенов и удаление просроченных
+    записей старше FCM_DEAD_TTL_DAYS (30 дн.). Вызывается из главного цикла main (после poll_orders/log_dispatch_status).
+    1) Сводка в лог: всего/просрочено/свежих/без даты + удалено/не удалось/пропущено. Значения токенов (и uid/ключи)
+       не логируются. При пустом fcmDead строка не пишется (не спамим).
+    2) Просроченные (t < now - FCM_DEAD_TTL_SEC): удаляются из ST["fcmDead"] и из СВОЕГО узла бота
+       taxi_users/<BOT_UID>/fcmDead/<hash> через fb_put(..., None) (JSON null удаляет узел; правила v8 разрешают
+       боту писать только свой fcmDead). Чужие профили taxi_users/<uid>/fcmTokens НЕ трогаем (бот не chief, правила
+       не меняем): мёртвые токены и так не используются (collect_push_tokens и рассылка send_order_pushes/
+       send_driver_notice их исключают).
+       Запись удаляется из ST ТОЛЬКО после успешного fb_put — ST и Firebase согласованы; при ошибке fb_put или
+       отсутствии BOT_UID запись остаётся (fail-closed), лог, повтор через час. Записи без числовой даты (нет t /
+       не число / bool / NaN) и не-словари НЕ удаляются (считаются «без даты»). Хэш вне безопасного алфавита
+       пропускается (safe_id_key).
+    3) Троттлинг: повторный вызов раньше FCM_DEAD_CLEANUP_SEC с прошлого запуска -> None: ни чистки, ни лога, ни
+       fb_put. Первый запуск (t=0) — сразу; force=True или fcm_dead_housekeeping_reset() — вне очереди.
+    -> dict {"total","expired","fresh","nodate","removed","failed","skipped"} | None (троттлинг)."""
+    try:
+        t = time.time() if now is None else float(now)
+    except Exception:
+        t = time.time()
+    with _FCM_DEAD_HK_LOCK:
+        last = float(_FCM_DEAD_HK.get("t") or 0.0)
+        if not force and last and 0 <= (t - last) < FCM_DEAD_CLEANUP_SEC:
+            return None
+        _FCM_DEAD_HK["t"] = t
+        _FCM_DEAD_HK["runs"] = int(_FCM_DEAD_HK.get("runs") or 0) + 1
+    dead = ST.get("fcmDead")
+    if not isinstance(dead, dict):
+        dead = {}
+        ST["fcmDead"] = dead
+    cut = t - FCM_DEAD_TTL_SEC
+    expired = []
+    fresh = 0
+    nodate = 0
+    for h, rec in list(dead.items()):
+        ts = _fcm_dead_ts(rec)
+        if ts is None:
+            nodate += 1
+        elif ts < cut:
+            expired.append(h)
+        else:
+            fresh += 1
+    total = len(dead)
+    removed = 0
+    failed = 0
+    skipped = 0
+    bu = ""
+    if expired:
+        # BOT_UID спрашиваем только когда есть что удалять: при пустом/свежем fcmDead — ни логина, ни fb_put
+        try:
+            bu = safe_id_key(bot_uid(), "BOT_UID")
+        except Exception:
+            bu = ""
+        for h in expired:
+            hs = safe_id_key(h, "hash fcmDead")
+            if not hs:
+                skipped += 1
+                continue
+            ok = False
+            if bu:
+                try:
+                    ok = bool(fb_put(f"taxi_users/{bu}/fcmDead/{hs}", None))
+                except Exception as e:
+                    ok = False
+                    log(f"fcmDead: удаление {hs} не удалось: {type(e).__name__}")
+            if ok:
+                dead.pop(h, None)
+                removed += 1
+            else:
+                failed += 1
+    if removed:
+        try:
+            save_state_local(ST)   # локальный кэш в тон Firebase (fcmDead в maxState не входит)
+        except Exception:
+            pass
+    if total > 0:
+        extra = ""
+        if removed:
+            extra += f", удалено {removed}"
+        if failed:
+            extra += f", не удалось {failed}"
+        if skipped:
+            extra += f", пропущено {skipped}"
+        if expired and not bu:
+            extra += " (BOT_UID неизвестен — просроченные оставлены, fail-closed)"
+        log(f"fcmDead: сводка: всего {total}, просрочено {len(expired)}, свежих {fresh}, без даты {nodate}{extra} "
+            f"(TTL {FCM_DEAD_TTL_DAYS:g} дн., период {FCM_DEAD_CLEANUP_SEC:g} с)")
+    summary = {"total": total, "expired": len(expired), "fresh": fresh, "nodate": nodate,
+               "removed": removed, "failed": failed, "skipped": skipped}
+    with _FCM_DEAD_HK_LOCK:
+        _FCM_DEAD_HK.update(last_total=total, last_expired=len(expired), last_removed=removed,
+                            last_failed=failed, last_skipped=skipped)
+    return summary
 
 def send_order_pushes(order_key, o, tokens):
     """Push о новом заказе по tokens [(uid,key,token,hash)]. -> (sent, dead, failed)."""
@@ -1654,7 +1968,7 @@ def _delivery_fail_alert(order_key, typ, channel, detail=""):
     if len(_delivery_alert_last) > 2048:
         for k in list(_delivery_alert_last.keys())[:512]:
             _delivery_alert_last.pop(k, None)
-    log(f"ТРЕВОГА доставка: заказ {order_key} ({typ}) канал {channel} — не доставлено ни одному получателю"
+    log(f"ТРЕВОГА доставка: заказ {safe_id(order_key, 64)} ({typ}) канал {channel} — не доставлено ни одному получателю"
         + (f" ({detail})" if detail else ""))
     return True
 
@@ -1665,7 +1979,10 @@ def _send_driver_notice_raw(target, text, typ, order_key, tokens=None, taxi_user
     paused/fired/pending/chief/disp — НЕ уведомляем, fail-closed). taxi_users — снимок цикла (если не передан,
     берётся из TTL-кэша; ошибка чтения -> fail-closed). Другим водителям о чужом назначении — ничего. -> (sent, failed).
     sent — сколько каналов доставлено (MAX-чаты + push-токены); failed — временные ошибки доставки."""
-    t = str(target)
+    t = safe_id_key(target, "uid водителя")   # C3: uid из заказа/назначения — только безопасный (fail-closed)
+    if not t:
+        log(f"уведомление (заказ {safe_id(order_key, 64)}): небезопасный uid получателя — не отправляю (fail-closed)")
+        return 0, 0
     if taxi_users is _UNSET:
         try:
             taxi_users = read_cache_get("taxi_users")
@@ -1730,7 +2047,7 @@ def send_driver_notice(target, text, typ, order_key, tokens=None, taxi_users=_UN
     try:
         return _send_driver_notice_raw(target, text, typ, order_key, tokens=tokens, taxi_users=taxi_users)
     except Exception as e:
-        log(f"уведомление {target} ({typ}) {order_key}: ошибка {e!r}")
+        log(f"уведомление {safe_id(target, 64)} ({typ}) {safe_id(order_key, 64)}: ошибка {e!r}")
         return 0, 1
 
 
@@ -1783,6 +2100,10 @@ Q_BUILTIN_GEO = {"гаврил": [53.36541, 50.12231], "гаврил ост": [5
 
 def _q_get(path):
     """Безопасное чтение (FbError -> None): настройки/треки/geo/drv не должны ронять цикл очереди."""
+    prob = fb_path_problem(path)   # C3: проверяем ДО fb_get, чтобы сырой путь не попал в лог ошибки
+    if prob:
+        log(f"fb_get: небезопасный путь ({prob}) — чтение пропущено: {_safe_path_for_log(path)}")
+        return None
     try:
         return fb_get(path)
     except FbError as e:
@@ -1801,6 +2122,10 @@ def _q_now_ms():
 def _fb_retry(kind, path, obj, tries=None):
     """Проверяемая запись с повторами (2–3 попытки). kind: 'put'|'patch'. -> bool.
     v156-fix11 (AUD-34): успешная запись в taxi_rozh/drv инвалидирует TTL-кэш drv (копии/rej изменились)."""
+    prob = fb_path_problem(path)   # C3: небезопасный путь — без повторов и без сырого пути в логе
+    if prob:
+        log(f"запись {kind}: небезопасный путь ({prob}) — операция пропущена: {_safe_path_for_log(path)}")
+        return False
     fn = fb_put if kind == "put" else fb_patch
     n = max(1, int(tries or Q_WRITE_RETRY))
     for i in range(n):
@@ -1839,6 +2164,12 @@ def _order_write(order_key, patch, merge_maps=False):
     pth = str(order_key)
     if not pth.startswith("taxi_rozh/orders/"):
         pth = f"taxi_rozh/orders/{pth}"
+    # v156-fix12 (C3): master-заказ — ровно taxi_rozh/orders/<key>; ключ с '/' или небезопасными символами
+    # (в т.ч. '..') отклоняем ДО любых записей (частичных PUT/PATCH быть не должно)
+    segs = pth.strip("/").split("/")
+    if len(segs) != 3 or fb_path_problem(pth):
+        log(f"запись заказа: небезопасный ключ/путь — операция пропущена: {_safe_path_for_log(pth)}")
+        return False
     p = dict(patch) if isinstance(patch, dict) else {}
     # 1) списки/карты — PUT подпути (PATCH бы слил старые индексы/ключи); при сбое — не двигаем остальное.
     #    merge_maps=True: add-only карты/удаление узла целиком оставляем в общем PATCH.
@@ -2779,7 +3110,7 @@ def save_qstate(now_ms=None):
     q["updatedAt"] = int(now_ms) if now_ms is not None else _q_now_ms()
     uid_ = None
     try:
-        uid_ = bot_uid()
+        uid_ = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID — только безопасный
     except Exception:
         pass
     ok = False
@@ -2946,7 +3277,7 @@ def lease_path():
     """Путь узла аренды taxi_users/<BOT_UID>/maxState/lease ('' если BOT_UID неизвестен)."""
     bu = ""
     try:
-        bu = bot_uid()
+        bu = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID — только безопасный
     except Exception:
         bu = ""
     if not bu:
@@ -3020,12 +3351,15 @@ def archive_path_for(order_key):
     запрещены . $ # [ ] / — иначе PUT архива падал бы и заказ вечно оставался в очереди ретенции."""
     bu = ""
     try:
-        bu = bot_uid()
+        bu = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID — только безопасный
     except Exception:
         bu = ""
     if not bu or order_key in (None, ""):
         return ""
-    return f"taxi_users/{bu}/maxState/{ARCHIVE_SUBDIR}/{urllib.parse.quote(str(order_key), safe='')}"
+    kk = safe_id_key(order_key, "ключ заказа", 512)   # C3: ключ архива — только безопасный
+    if not kk or kk in (".", ".."):
+        return ""
+    return f"taxi_users/{bu}/maxState/{ARCHIVE_SUBDIR}/{urllib.parse.quote(kk, safe='')}"
 
 def _retention_sweep(orders, keys, cycle_now, drv_raw, seen=None, asg=None):
     """v156-fix11 (AUD-34): перенос done/dec старше Q_RETENTION_DAYS дней в архив (bot-узел) и удаление из
@@ -3060,7 +3394,7 @@ def _retention_sweep(orders, keys, cycle_now, drv_raw, seen=None, asg=None):
     cands.sort(key=lambda x: (x[0], x[1]))   # сначала самые старые
     bu = ""
     try:
-        bu = bot_uid()
+        bu = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID — только безопасный
     except Exception:
         bu = ""
     if not bu:
@@ -3073,6 +3407,10 @@ def _retention_sweep(orders, keys, cycle_now, drv_raw, seen=None, asg=None):
         if not isinstance(o, dict):
             continue
         apath = archive_path_for(kk)
+        if not apath:
+            log(f"ретенция: заказ {safe_id(kk, 64) or '?'} — небезопасный ключ заказа, архив невозможен; "
+                f"заказ и копии оставлены, повтор на следующем цикле")
+            continue
         # 1) архив: полная копия master; без подтверждённой записи НЕ удаляем ничего
         if not _put_retry(apath, _copy.deepcopy(o)):
             log(f"ретенция: заказ {kk} — архив не записан ({apath}); заказ и копии оставлены, повтор на следующем цикле")
@@ -3808,7 +4146,12 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
         tk = o.get("trackKey")
         if not d_ or not tk:
             continue
-        tr = _q_get(f"taxi_rozh/track/{k}/{tk}")
+        k_s = safe_id_key(k, "ключ заказа")          # C3: ключ заказа/трека из БД — только безопасный
+        tk_s = safe_id_key(tk, "trackKey")
+        if not k_s or not tk_s:
+            log(f"Заказ {safe_id(k, 64) or '?'}: трек — небезопасный ключ заказа/трека, чтение пропущено")
+            continue
+        tr = _q_get(f"taxi_rozh/track/{k_s}/{tk_s}")
         if not isinstance(tr, dict) or tr.get("lat") is None or tr.get("lon") is None:
             continue
         try:
@@ -5390,9 +5733,9 @@ _hint_last = {}   # чат -> time.time() последней инструкци�
 def _send_start_hint(uid, source=""):
     """AUD-27: ответ-инструкция одной строкой «Отправь /start с кодом из приложения»; троттлинг HINT_THROTTLE_SEC
     на чат (не спамим). -> True, если сообщение отправлено."""
-    if not uid:
+    u = safe_id_key(uid, "MAX chat id")   # C3: chat id — только безопасный (сырой не используется)
+    if not u:
         return False
-    u = str(uid)
     now = time.time()
     last = _hint_last.get(u)
     if last is not None and (now - last) < HINT_THROTTLE_SEC:
@@ -5410,15 +5753,22 @@ def _send_start_hint(uid, source=""):
 
 def _send_bind_result(uid, text):
     """Отправка сообщения об успехе/отказе привязки (явное действие пользователя — без троттлинга)."""
-    r = max_send(uid, text)
+    u = safe_id_key(uid, "MAX chat id")   # C3: chat id — только безопасный
+    if not u:
+        return False
+    r = max_send(u, text)
     if not isinstance(r, dict):
-        log(f"MAX: сообщение привязки до {uid} не дошло (ответ пуст)")
+        log(f"MAX: сообщение привязки до {u} не дошло (ответ пуст)")
         return False
     return True
 
 def _apply_bind(chat_id, target):
     """AUD-28: привязать чат к валидному uid. «Один чат = один uid»: старая привязка чата заменяется;
     «один uid = один чат»: с других чатов этот uid снимается (без удаления подписки). -> (old_uid, removed_chats)."""
+    chat_id = safe_id_key(chat_id, "MAX chat id")   # C3: chat id/target — только безопасные
+    target = safe_id_key(target, "uid водителя")
+    if not chat_id or not target:
+        return "", []
     chats = ST.setdefault("chats", {})
     ch = chats.setdefault(str(chat_id), {"t": int(time.time()), "muted": 0})
     old = str(ch.get("uid") or "")
@@ -5440,9 +5790,9 @@ def _subscribe(uid, source, payload=None):
     - payload: принимается только uid водителя (role='drv', status='ok', не fired; ручные m… — отказ).
       Успех: старый uid чата снимается, дубли uid на других чатах снимаются, лог «чат X перепривязан с A на B»,
       ответ — одно сообщение об успехе (welcome не дублируется). Отказ: старая привязка НЕ меняется, ответ — отказ."""
+    uid = safe_id_key(uid, "MAX chat/user id")   # C3: входящий chat/user id — только безопасный (fail-closed)
     if not uid:
         return
-    uid = str(uid)
     chats = ST.setdefault("chats", {})
     ch = chats.get(uid)
     is_new = not isinstance(ch, dict)
@@ -5488,29 +5838,56 @@ def _subscribe(uid, source, payload=None):
         _send_bind_result(uid, ALREADY_BOUND_TEXT)
 
 def _unsubscribe(uid, source):
+    uid = safe_id_key(uid, "MAX chat/user id")   # C3: входящий chat/user id — только безопасный (fail-closed)
     if not uid:
         return
-    uid = str(uid)
     if uid in ST["chats"]:
         del ST["chats"][uid]
         save_state(ST)
         log(f"Подписчик удалён ({source}): {uid}")
 
+def _upd_id_ok(raw, what="MAX id"):
+    """C3: id из входящего webhook (user/chat): -> (safe_id, ok). Непустой id, который санитайзер изменил
+    или который содержит точку ('.', '..', любой '.' недопустим в ключах RTDB и не встречается в MAX id),
+    НЕ используется: ok=False — апдейт игнорируется; сырое значение не логируется (только длина).
+    Пусто/None -> ("", True)."""
+    try:
+        raw_s = "" if raw is None else str(raw)
+    except Exception:
+        raw_s = ""
+    sid = safe_id(raw, 128)
+    if sid != raw_s or "." in sid:
+        log(f"MAX: {what} вне безопасного алфавита или содержит точку (длина {len(raw_s)}) — апдейт "
+            f"проигнорирован, сырой id не используется")
+        return "", False
+    return sid, True
+
 def _uid_from_upd(upd):
+    """C3: id пользователя/чата из Update MAX (user.user_id -> chat_info.recipient.user_id -> chat_info.chat_id ->
+    chat_id) — только безопасный; небезопасный -> "" (апдейт игнорируется)."""
     u = upd.get("user") or {}
+    raw = None
     if isinstance(u, dict) and u.get("user_id"):
-        return u["user_id"]
-    ci = upd.get("chat_info") or {}
-    if isinstance(ci, dict):
-        rec = ci.get("recipient") or {}
-        if isinstance(rec, dict) and rec.get("user_id"):
-            return rec["user_id"]
-        if ci.get("chat_id"):
-            return ci["chat_id"]
-    return upd.get("chat_id")
+        raw = u["user_id"]
+    if raw in (None, ""):
+        ci = upd.get("chat_info") or {}
+        if isinstance(ci, dict):
+            rec = ci.get("recipient") or {}
+            if isinstance(rec, dict) and rec.get("user_id"):
+                raw = rec["user_id"]
+            elif ci.get("chat_id"):
+                raw = ci["chat_id"]
+    if raw in (None, ""):
+        raw = upd.get("chat_id")
+    if not raw:
+        raw = None
+    sid, ok = _upd_id_ok(raw, "user/chat id")
+    return sid if ok else ""
 
 def handle_update(upd):
-    """Обработка одного Update MAX (общая для поллинга /updates и webhook)."""
+    """Обработка одного Update MAX (общая для поллинга /updates и webhook).
+    v156-fix12 (C3): user/chat id и mid из webhook проходят safe_id ДО подписки/сравнений/логов; небезопасный id
+    (который изменился бы санитайзером) -> апдейт игнорируется (сырое значение не используется и не логируется)."""
     if not isinstance(upd, dict):
         return
     with STATE_LOCK:
@@ -5520,9 +5897,18 @@ def handle_update(upd):
             if not isinstance(msg, dict):
                 msg = {}
             sender = msg.get("sender") or {}
-            uid = sender.get("user_id") if isinstance(sender, dict) else None
+            raw_uid = sender.get("user_id") if isinstance(sender, dict) else None
+            if not raw_uid:
+                raw_uid = None
+            uid, uid_ok = _upd_id_ok(raw_uid, "sender.user_id")
+            if not uid_ok:
+                return
             body = msg.get("body") if isinstance(msg.get("body"), dict) else {}
-            mid = str(body.get("mid") or msg.get("msg_id") or "")
+            raw_mid = body.get("mid") or msg.get("msg_id") or ""
+            mid = safe_id(raw_mid, 256)
+            if raw_mid not in (None, "") and mid != str(raw_mid):
+                log("MAX: message mid вне безопасного алфавита — дедупликация по нему не ведётся")
+                mid = ""
             try:
                 raw_text = str(body.get("text") or "").strip()
             except Exception:
@@ -5539,13 +5925,21 @@ def handle_update(upd):
             elif uid and text in HELP_TEXTS:
                 # v156-fix11 (AUD-27): «начать»/«привет»/«/help»/«помощь»/«help» — ответ-инструкция, без подписки (троттлинг)
                 _send_start_hint(uid, "help")
-                log(f"MAX: команда «{text[:20]}» от {uid} — ответ-инструкция (подписку не меняю)")
+                log(f"MAX: команда «{_sanitize_log_name(text, 20)}» от {uid} — ответ-инструкция (подписку не меняю)")
             elif uid and text in ("стоп", "/стоп", "/stop", "stop"):
                 # v156-fix5 (P8): отписка текстом «стоп» (/стоп, /stop, stop, регистр любой) — только в своём чате
-                _cid = msg.get("chat_id")
-                if _cid in (None, "") and isinstance(msg.get("chat"), dict):
-                    _cid = msg["chat"].get("chat_id")
-                if _cid not in (None, "") and str(_cid) != str(uid):
+                _cid_raw = msg.get("chat_id")
+                if _cid_raw in (None, "") and isinstance(msg.get("chat"), dict):
+                    _cid_raw = msg["chat"].get("chat_id")
+                if _cid_raw in (None, ""):
+                    _cid = uid   # chat_id не указан — это личный диалог отправителя
+                else:
+                    _cid, _cid_ok = _upd_id_ok(_cid_raw, "message.chat_id")
+                    if not _cid_ok:
+                        _cid = ""
+                if not _cid:
+                    log(f"стоп-команда от {uid}: chat_id небезопасен — игнорирую")
+                elif str(_cid) != str(uid):
                     log(f"стоп-команда из чужого чата ({_cid} от {uid}) — игнорирую")
                 else:
                     _unsubscribe(uid, "стоп-команда")
@@ -5581,8 +5975,75 @@ WEBHOOK_Q = queue.Queue()
 WEBHOOK_WORKER_STARTED = {"v": False}
 STATE_READY = {"v": False}   # True после успешной загрузки состояния из Firebase (до этого webhook-апдейты ждут в очереди)
 WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "bad_json": 0,
-                 "rate_limited": 0, "too_large": 0, "timeouts": 0, "internal": 0, "ignored_max_down": 0}
+                 "rate_limited": 0, "too_large": 0, "timeouts": 0, "internal": 0, "ignored_max_down": 0,
+                 "overloaded": 0}
 _WEBHOOK_DOWN_LOG = {"t": 0.0}
+
+# ---- v156-fix12 (C1): ограничение одновременных webhook-запросов (BoundedSemaphore) ----
+_WEBHOOK_WORKERS_LOCK = threading.Lock()
+_WEBHOOK_SEM = threading.BoundedSemaphore(WEBHOOK_WORKERS_MAX)   # слоты webhook-запросов (do_POST)
+_WEBHOOK_OVERLOAD_LOG = {"t": 0.0, "suppressed": 0, "logged": 0}
+
+def webhook_workers_reset(n=None):
+    """C1: безопасный сброс семафора webhook (тесты/диагностика). n=None — пересоздать с текущим
+    WEBHOOK_WORKERS_MAX; n — новый лимит (1..64; мусор -> 8, как Q_WEBHOOK_WORKERS_MAX). Сбрасывает окно
+    троттлинга лога перегрузки. -> WEBHOOK_WORKERS_MAX после сброса."""
+    global WEBHOOK_WORKERS_MAX, _WEBHOOK_SEM
+    if n is not None:
+        WEBHOOK_WORKERS_MAX = _parse_webhook_workers(n)
+    with _WEBHOOK_WORKERS_LOCK:
+        _WEBHOOK_SEM = threading.BoundedSemaphore(WEBHOOK_WORKERS_MAX)
+        _WEBHOOK_OVERLOAD_LOG["t"] = 0.0
+        _WEBHOOK_OVERLOAD_LOG["suppressed"] = 0
+    return WEBHOOK_WORKERS_MAX
+
+def webhook_workers_acquire():
+    """C1: неблокирующий захват слота webhook. -> permit (объект семафора) | None (все слоты заняты)."""
+    sem = _WEBHOOK_SEM
+    try:
+        if sem.acquire(blocking=False):
+            return sem
+    except Exception:
+        pass
+    return None
+
+def webhook_workers_release(permit):
+    """C1: освобождение захваченного слота (None/повтор/чужой семафор — no-op). -> bool."""
+    if permit is None:
+        return False
+    try:
+        permit.release()
+        return True
+    except Exception:
+        return False
+
+def _webhook_active_workers():
+    """C1: сколько слотов webhook занято сейчас (для троттлинг-лога; только чтение, приблизительно)."""
+    try:
+        return max(0, int(WEBHOOK_WORKERS_MAX) - int(_WEBHOOK_SEM._value))
+    except Exception:
+        return 0
+
+def webhook_overload_log(now=None):
+    """C1: троттлинг-лог перегрузки webhook — не чаще раза в WEBHOOK_OVERLOAD_LOG_SEC (10 с); id/секреты не пишутся.
+    -> True, если строка реально записана; False — подавлено (счётчик suppressed)."""
+    try:
+        t = time.time() if now is None else float(now)
+    except Exception:
+        t = time.time()
+    with _WEBHOOK_WORKERS_LOCK:
+        last = float(_WEBHOOK_OVERLOAD_LOG.get("t") or 0.0)
+        if last and 0 <= (t - last) < WEBHOOK_OVERLOAD_LOG_SEC:
+            _WEBHOOK_OVERLOAD_LOG["suppressed"] = int(_WEBHOOK_OVERLOAD_LOG.get("suppressed") or 0) + 1
+            return False
+        sup = int(_WEBHOOK_OVERLOAD_LOG.get("suppressed") or 0)
+        _WEBHOOK_OVERLOAD_LOG["t"] = t
+        _WEBHOOK_OVERLOAD_LOG["suppressed"] = 0
+        _WEBHOOK_OVERLOAD_LOG["logged"] = int(_WEBHOOK_OVERLOAD_LOG.get("logged") or 0) + 1
+        n = _webhook_active_workers()
+        mx = WEBHOOK_WORKERS_MAX
+    log(f"webhook 503: перегрузка (активных {n} из {mx}, Q_WEBHOOK_WORKERS_MAX={mx}; пропущено с прошлого лога: {sup})")
+    return True
 
 # v153-fix1 (F1): по документации MAX (dev.max.ru/docs-api/methods/POST/subscriptions, поле secret)
 # секрет подписки передаётся в заголовке X-Max-Bot-Api-Secret каждого Webhook-запроса.
@@ -5792,10 +6253,11 @@ def webhook_enqueue(upd):
     WEBHOOK_Q.put(upd)
 
 class Health(BaseHTTPRequestHandler):
-    """HTTP-обработчик моста (AUD-30, fix11). ThreadingHTTPServer + socket timeout WEBHOOK_SOCK_TIMEOUT (10 с):
-    медленный POST не блокирует /healthz. Порядок do_POST: путь -> rate-limit (429) -> СЕКРЕТ (403, тело НЕ читаем)
-    -> Content-Length (400/413) -> чтение тела (408 при таймауте, 400 при невалидном/коротком) -> JSON (400)
-    -> enqueue (200 сразу; обработка в webhook-воркере). Внутренняя ошибка -> 500 (не 200)."""
+    """HTTP-обработчик моста (AUD-30, fix11; v156-fix12 C1). ThreadingHTTPServer + socket timeout WEBHOOK_SOCK_TIMEOUT
+    (10 с): медленный POST не блокирует /healthz. Порядок do_POST: путь -> семафор webhook (503 «busy» без чтения
+    тела; троттлинг-лог) -> rate-limit (429) -> СЕКРЕТ (403, тело НЕ читаем) -> Content-Length (400/413) -> чтение
+    тела (408 при таймауте, 400 при невалидном/коротком) -> JSON (400) -> enqueue (200 сразу; обработка в
+    webhook-воркере). Внутренняя ошибка -> 500 (не 200). GET//healthz от семафора не зависят."""
     timeout = WEBHOOK_SOCK_TIMEOUT
 
     def _send(self, code, body=b""):
@@ -5824,82 +6286,102 @@ class Health(BaseHTTPRequestHandler):
             except Exception:
                 pass
 
+    def _webhook_post_body(self):
+        """C1 (fix12): обработка POST /webhook ПОСЛЕ захвата слота webhook: rate-limit -> секрет -> Content-Length ->
+        чтение -> JSON -> enqueue -> 200. Исключения ловит do_POST (500; слот освобождается в finally)."""
+        ip = _webhook_client_ip(self)
+        if not webhook_rate_allow(ip):
+            WEBHOOK_STATS["rate_limited"] += 1
+            log(f"webhook 429: IP {ip} — превышен лимит {WEBHOOK_RATE_LIMIT} запросов/{WEBHOOK_RATE_WINDOW:g} с")
+            self._send(429, b"too many requests")
+            return
+        # 1) СЕКРЕТ — ДО ТЕЛА: только заголовки X-Max-Bot-Api-Secret/X-Webhook-Secret и query ?secret=/?webhook_secret=.
+        #    Невалидный/отсутствующий -> 403 сразу; тело не читается (body-secret больше не принимается).
+        sec_ok, sec_srcs, sec_hit = webhook_secret_match(self.headers, self.path, None)
+        if not sec_ok:
+            WEBHOOK_STATS["bad_secret"] += 1
+            if not WEBHOOK_SECRET:
+                why = "WEBHOOK_SECRET не задан в env — /webhook отклоняет запросы"
+            elif sec_srcs:
+                why = "секрет не совпал (передан: " + ", ".join(sec_srcs) + ")"
+            else:
+                why = "секрет не передан (нет в заголовках/query)"
+            log("webhook 403: " + why + "; " + webhook_diag(self.headers, self.path, None))
+            self._send(403, b"forbidden")
+            return
+        # 2) Content-Length проверяем ДО чтения тела: невалидный/отрицательный -> 400, > 512 КБ -> 413
+        cl_raw = self.headers.get("Content-Length")
+        try:
+            n = int(str(cl_raw).strip()) if cl_raw is not None else 0
+        except Exception:
+            log("webhook 400: невалидный Content-Length")
+            self._send(400, b"bad length")
+            return
+        if n < 0:
+            log("webhook 400: отрицательный Content-Length")
+            self._send(400, b"bad length")
+            return
+        if n > WEBHOOK_MAX_BODY:
+            WEBHOOK_STATS["too_large"] += 1
+            log(f"webhook 413: Content-Length {n} > {WEBHOOK_MAX_BODY} — тело не читаю")
+            self._send(413, b"payload too large")
+            return
+        raw = b""
+        if n > 0:
+            try:
+                raw = self.rfile.read(n)
+            except (socket.timeout, TimeoutError):
+                WEBHOOK_STATS["timeouts"] += 1
+                log(f"webhook 408: таймаут чтения тела (>{WEBHOOK_SOCK_TIMEOUT:g} с)")
+                self._send(408, b"request timeout")
+                return
+            except Exception:
+                log("webhook 400: ошибка чтения тела")
+                self._send(400, b"bad body")
+                return
+            if len(raw) != n:
+                log(f"webhook 400: тело короче Content-Length ({len(raw)} < {n})")
+                self._send(400, b"bad body")
+                return
+        try:
+            parsed = json.loads(raw.decode("utf-8")) if raw else None
+        except Exception:
+            parsed = None
+            WEBHOOK_STATS["bad_json"] += 1
+            self._send(400, b"bad json")
+            return
+        if not isinstance(parsed, dict):
+            WEBHOOK_STATS["bad_json"] += 1
+            self._send(400, b"bad update")
+            return
+        if sec_hit and sec_hit != ("заголовок " + WEBHOOK_SECRET_HEADERS[0]):
+            # видно в логах, каким толерантным источником принят секрет (значение не логируется)
+            log("webhook: секрет принят (источник: " + sec_hit + ")")
+        webhook_enqueue(parsed)
+        self._send(200, b"ok")
+
     def do_POST(self):
+        """C1 (v156-fix12): путь -> неблокирующий захват слота webhook (нет слота -> 503 «busy» БЕЗ чтения тела,
+        WEBHOOK_STATS["overloaded"], троттлинг-лог) -> rate-limit (429) -> СЕКРЕТ (403, тело НЕ читаем) ->
+        Content-Length (400/413) -> чтение (408/400) -> JSON (400) -> enqueue -> 200. Внутренняя ошибка -> 500.
+        Permit освобождается в finally (только если захвачен); /healthz и GET семафор не используют."""
+        permit = None
         try:
             if not webhook_path_ok(self.path):
                 self._send(404, b"not found")
                 return
             WEBHOOK_STATS["received"] += 1
-            ip = _webhook_client_ip(self)
-            if not webhook_rate_allow(ip):
-                WEBHOOK_STATS["rate_limited"] += 1
-                log(f"webhook 429: IP {ip} — превышен лимит {WEBHOOK_RATE_LIMIT} запросов/{WEBHOOK_RATE_WINDOW:g} с")
-                self._send(429, b"too many requests")
+            permit = webhook_workers_acquire()
+            if permit is None:
+                WEBHOOK_STATS["overloaded"] = int(WEBHOOK_STATS.get("overloaded") or 0) + 1
+                webhook_overload_log()
+                self._send(503, b"busy")
                 return
-            # 1) СЕКРЕТ — ДО ТЕЛА: только заголовки X-Max-Bot-Api-Secret/X-Webhook-Secret и query ?secret=/?webhook_secret=.
-            #    Невалидный/отсутствующий -> 403 сразу; тело не читается (body-secret больше не принимается).
-            sec_ok, sec_srcs, sec_hit = webhook_secret_match(self.headers, self.path, None)
-            if not sec_ok:
-                WEBHOOK_STATS["bad_secret"] += 1
-                if not WEBHOOK_SECRET:
-                    why = "WEBHOOK_SECRET не задан в env — /webhook отклоняет запросы"
-                elif sec_srcs:
-                    why = "секрет не совпал (передан: " + ", ".join(sec_srcs) + ")"
-                else:
-                    why = "секрет не передан (нет в заголовках/query)"
-                log("webhook 403: " + why + "; " + webhook_diag(self.headers, self.path, None))
-                self._send(403, b"forbidden")
-                return
-            # 2) Content-Length проверяем ДО чтения тела: невалидный/отрицательный -> 400, > 512 КБ -> 413
-            cl_raw = self.headers.get("Content-Length")
             try:
-                n = int(str(cl_raw).strip()) if cl_raw is not None else 0
-            except Exception:
-                log("webhook 400: невалидный Content-Length")
-                self._send(400, b"bad length")
-                return
-            if n < 0:
-                log("webhook 400: отрицательный Content-Length")
-                self._send(400, b"bad length")
-                return
-            if n > WEBHOOK_MAX_BODY:
-                WEBHOOK_STATS["too_large"] += 1
-                log(f"webhook 413: Content-Length {n} > {WEBHOOK_MAX_BODY} — тело не читаю")
-                self._send(413, b"payload too large")
-                return
-            raw = b""
-            if n > 0:
-                try:
-                    raw = self.rfile.read(n)
-                except (socket.timeout, TimeoutError):
-                    WEBHOOK_STATS["timeouts"] += 1
-                    log(f"webhook 408: таймаут чтения тела (>{WEBHOOK_SOCK_TIMEOUT:g} с)")
-                    self._send(408, b"request timeout")
-                    return
-                except Exception:
-                    log("webhook 400: ошибка чтения тела")
-                    self._send(400, b"bad body")
-                    return
-                if len(raw) != n:
-                    log(f"webhook 400: тело короче Content-Length ({len(raw)} < {n})")
-                    self._send(400, b"bad body")
-                    return
-            try:
-                parsed = json.loads(raw.decode("utf-8")) if raw else None
-            except Exception:
-                parsed = None
-                WEBHOOK_STATS["bad_json"] += 1
-                self._send(400, b"bad json")
-                return
-            if not isinstance(parsed, dict):
-                WEBHOOK_STATS["bad_json"] += 1
-                self._send(400, b"bad update")
-                return
-            if sec_hit and sec_hit != ("заголовок " + WEBHOOK_SECRET_HEADERS[0]):
-                # видно в логах, каким толерантным источником принят секрет (значение не логируется)
-                log("webhook: секрет принят (источник: " + sec_hit + ")")
-            webhook_enqueue(parsed)
-            self._send(200, b"ok")
+                self._webhook_post_body()
+            finally:
+                webhook_workers_release(permit)
+                permit = None
         except Exception as e:
             WEBHOOK_STATS["internal"] += 1
             # не логируем текст исключения целиком (может содержать фрагменты запроса/секрет) — только тип
@@ -5908,6 +6390,9 @@ class Health(BaseHTTPRequestHandler):
                 self._send(500, b"internal error")
             except Exception:
                 pass
+        finally:
+            if permit is not None:   # подстраховка: слот освобождается при любом исходе
+                webhook_workers_release(permit)
 
     def log_message(self, *a):
         pass
@@ -5982,6 +6467,7 @@ def main():
             poll_orders()
             t_orders = now
         log_dispatch_status()   # v156-fix2 (D2): не чаще раза в 60 с (троттлинг внутри)
+        fcm_dead_housekeeping(now)   # v156-fix12 (C2): сводка fcmDead + чистка просроченных (>30 дн.) раз в час
         if MAX_RUNTIME.get("down"):
             rr = max_recovery_tick(now)   # v156-fix11a2: повтор MAX раз в Q_MAX_RETRY_SEC; exit только при 401
             if rr == "fatal":

@@ -88,6 +88,22 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 <script crossorigin="anonymous" src="https://www.gstatic.com/firebasejs/9.23.0/firebase-messaging-compat.js"></script>
+<script>
+/* v156-fix12 (B3/AUD-43): фоллбэк Firebase SDK. Если gstatic не отдал часть compat-скриптов (сбой CDN/блокировка),
+   догружаем недостающие с unpkg через document.write — синхронно во время парсинга, в порядке app → auth → database → messaging.
+   Если все четыре уже загружены — не пишем ничего. Основные 4 gstatic-скрипта и их crossorigin не менялись. */
+(function(){
+ try{
+  var fb=(typeof window!=='undefined')?window.firebase:null;
+  var need=[];
+  if(!fb)need.push('firebase-app-compat.js');
+  if(!fb||typeof fb.auth!=='function')need.push('firebase-auth-compat.js');
+  if(!fb||typeof fb.database!=='function')need.push('firebase-database-compat.js');
+  if(!fb||typeof fb.messaging!=='function')need.push('firebase-messaging-compat.js');
+  for(var i=0;i<need.length;i++){document.write('<scr'+'ipt crossorigin="anonymous" src="https://unpkg.com/firebase@9.23.0/'+need[i]+'"></scr'+'ipt>');}
+ }catch(e){}
+})();
+</script>
 
 </head>
 <body>
@@ -108,7 +124,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <input type="password" id="inPass" placeholder="Пароль">
  <button type="button" class="pwd-eye" id="inPassEye" data-pwd="inPass" aria-label="Показать пароль" aria-pressed="false" title="Показать пароль">👁</button>
  </div>
- <label class="chk"><input type="checkbox" id="remember" checked=""> Запомнить меня</label>
+<label class="chk"><input type="checkbox" id="remember"> Запомнить меня</label>
  <button class="btn" id="btnIn">Войти</button>
  <button class="btn gray" id="btnReset">Забыли пароль?</button>
  </div>
@@ -286,6 +302,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
 
  </div>
  <div id="roadTariffBox" class="card hidden" style="margin-top:14px"></div>
+ <div id="notifyCardDisp" class="card hidden" style="margin-top:14px"></div><!-- v156-fix12 (A4): карточка 🔔 (наполняет notifySync; новые id, старые id карточек не используются) -->
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="dispVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0" id="dispSupLine">Техподдержка: телефон 8 927 296 65 66, почта chistp007@mail.ru</div><div id="verRoll" style="margin-top:8px"></div></div>
  <div class="card pwd-change" id="pwdChangeDisp" style="margin-top:14px">
  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px"><div class="h2" style="margin:0;font-size:15px">🔑 Смена пароля</div><button type="button" class="btn sm gray pwd-toggle" id="pwdToggleDisp" aria-expanded="false" aria-controls="pwdBodyDisp" style="margin:0">Показать</button></div>
@@ -319,7 +336,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button data-s="hist">История</button>
  <button data-s="sums">Суммы</button>
  </div>
- <div id="dSubData"><div id="drvSettings"></div></div>
+ <div id="dSubData"><div id="drvSettings"></div><div id="notifyCardDrv" class="card hidden" style="margin-top:14px"></div><!-- v156-fix12 (A4): карточка 🔔 водителя (наполняет notifySync; новые id) --></div>
  <div id="dSubHist" class="hidden"><div id="drvHist"></div></div>
  <div id="dSubSums" class="hidden"><div id="drvSums"></div></div>
  <div class="card" style="margin-top:14px"><div class="h2">ℹ️ О приложении</div><div style="color:#cfd4e0;margin:4px 0" id="drvVerLine">Версия: 129</div><div style="color:#cfd4e0;margin:6px 0" id="drvSupLine">Техподдержка: телефон 8 927 296 65 66, почта chistp007@mail.ru</div></div>
@@ -408,10 +425,55 @@ function safePhone(v){const s=String(v==null?'':v).trim();return /^\+?\d{6,15}$/
 function normPhone(v){return String(v==null?'':v).trim().replace(/[\s()\-]/g,'');}
 function phoneLink(v){const s=String(v==null?'':v).trim();if(!s)return '—';const p=safePhone(s);return p?'<a class="link" href="tel:'+p+'">'+esc(p)+'</a>':esc(s);}
 function safeEta(v){if(v===null||v===undefined||v==='')return null;const n=Number(v);return isFinite(n)&&n>=0&&n<=1440?n:null;}
-function safeDocSrc(v){const s=String(v==null?'':v).trim();if(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s))return s;try{const u=new URL(s);if(u.protocol==='https:'&&/(^|\.)googleapis\.com$/i.test(u.hostname)&&(/^\/storage(?:[\/?#]|$)/.test(u.pathname)||u.hostname.toLowerCase()==='firebasestorage.googleapis.com'))return u.href;}catch(e){}return '';}
+/* v156-fix12 (C4/AUD-36): безопасные источники фото документов — только data:image/(jpeg|png|webp);base64 ИЛИ
+   строго Firebase Storage: https://firebasestorage.googleapis.com/v0/b/... (точный хост, путь ^/v0/b/).
+   Обобщённый *.googleapis.com и /storage/... (storage.googleapis.com/<bucket>/...) больше НЕ принимаются. */
+function safeDocSrc(v){const s=String(v==null?'':v).trim();if(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(s))return s;try{const u=new URL(s);if(u.protocol==='https:'&&u.hostname.toLowerCase()==='firebasestorage.googleapis.com'&&/^\/v0\/b\//.test(u.pathname))return u.href;}catch(e){}return '';}
 function mapArriveHtml(label){return '<span class="mi">🏁</span><span>Вы на месте — '+esc(label)+'</span>';}
 function pwdFieldsClearAll(){try{['inPass','rPass','rPass2'].forEach(id=>{const e=$(id);if(e)e.value='';});document.querySelectorAll('.pwd-change input[data-pwd-role]').forEach(i=>{i.value='';});}catch(e){}}
 function fmtT(ts){const d=new Date(ts);return d.getHours().toString().padStart(2,'0')+':'+d.getMinutes().toString().padStart(2,'0');}
+/* ---- v156-fix12 (A3/AUD-39): «Запомнить меня» ----
+   Маркер в localStorage — ТОЛЬКО {email, exp} (никаких паролей/токенов). Пароль/сессию хранит Firebase Auth:
+   checked → persistence LOCAL (сессия переживает закрытие браузера), unchecked → SESSION (до закрытия браузера/вкладки).
+   Срок «помнить» — REMEMBER_TTL_DAYS=30 дней; истёкший маркер очищается, и вход не продолжается (signOut в afterLogin).
+   При выходе (успешный signOut / onAuthStateChanged !u) txRemember и кэш адресов клиентов taxi_geocache_v1 удаляются;
+   taxi-roads-v1 и push-ключи не трогаем (push чистит pushLogoutCleanup). */
+const REMEMBER_KEY='txRemember';
+const REMEMBER_TTL_DAYS=30;
+const REMEMBER_TTL_MS=REMEMBER_TTL_DAYS*24*60*60*1000;
+function rememberSave(email){
+ try{localStorage.setItem(REMEMBER_KEY,JSON.stringify({email:String(email||'').trim().toLowerCase(),exp:Date.now()+REMEMBER_TTL_MS}));}catch(e){}
+}
+function rememberClear(){try{localStorage.removeItem(REMEMBER_KEY);}catch(e){}}
+function rememberState(){
+ try{
+  let raw=null;try{raw=localStorage.getItem(REMEMBER_KEY);}catch(e){raw=null;}
+  if(!raw)return {state:'none',email:''};
+  let o=null;try{o=JSON.parse(raw);}catch(e){o=null;}
+  const email=String((o&&o.email)||'').trim().toLowerCase();
+  if(!email)return {state:'none',email:''};
+  /* v156-fix12: старый маркер fix11 ({email} без exp) не считаем истёкшим — на старте мигрируем в {email, exp=now+30д}
+     (иначе после обновления всех «запомненных» принудительно выкидывало бы). Явный неверный/истёкший exp — expired. */
+  if(!o||!Object.prototype.hasOwnProperty.call(o,'exp'))return {state:'legacy',email:email};
+  const exp=Number(o.exp)||0;
+  if(!isFinite(exp)||!exp||Date.now()>exp)return {state:'expired',email:email};
+  return {state:'ok',email:email,exp:exp};
+ }catch(e){return {state:'none',email:''};}
+}
+/* Вызывается ДО signInWithEmailAndPassword. В старых jsdom-моках без setPersistence/firebase.auth.Auth — тихо пропускаем. */
+function rememberApplyPersistence(remember){
+ return Promise.resolve().then(function(){
+  try{
+   if(!auth||typeof auth.setPersistence!=='function')return {ok:true,skipped:'no_setPersistence'};
+   const A=(typeof firebase!=='undefined'&&firebase&&firebase.auth&&firebase.auth.Auth)?firebase.auth.Auth:null;
+   if(!A||!A.Persistence)return {ok:true,skipped:'no_auth_enum'};
+   const mode=remember?A.Persistence.LOCAL:A.Persistence.SESSION;
+   return Promise.resolve(auth.setPersistence(mode)).then(function(){return {ok:true,mode:(remember?'LOCAL':'SESSION')};},function(e){try{console.warn('[auth] setPersistence:',e);}catch(e2){}return {ok:false,err:e};});
+  }catch(e){try{console.warn('[auth] setPersistence:',e);}catch(e2){}return {ok:false,err:e};}
+ });
+}
+/* Выход: чистим только приватные локальные данные «Запомнить меня» и кэш адресов клиентов. */
+function rememberCleanupLocal(){rememberClear();try{localStorage.removeItem('taxi_geocache_v1');}catch(e){}}
 function screen(name){['authScr','waitScr','app'].forEach(x=>$(x).classList.toggle('hidden',x!==name));if(name==='authScr'){try{if(typeof pwdFieldsClearAll==='function')pwdFieldsClearAll();}catch(e){}try{if(typeof pwdEyeReset==='function')pwdEyeReset();}catch(e){}try{if(typeof pwdCardsResetAll==='function')pwdCardsResetAll();}catch(e){}}}
 /* ---- v156-fix7: глазик пароля (показать/скрыть) во всех полях type=password; состояние НЕ сохраняется ---- */
 let pwdEyeSeq=0;
@@ -750,39 +812,79 @@ function errTxt(e){
  if(c.includes('user-not-found'))return 'Пользователь с такой почтой не найден';
  if(c.includes('too-many-requests'))return 'Слишком много попыток — подождите немного';
  if(c.includes('network'))return 'Связь с сервером нестабильна — попробуйте ещё раз через минуту';
- return 'Ошибка: '+((e&&e.message)||c||'неизвестная');
+ /* v156-fix12 (A1/AUD-40): сырой e.message неизвестных ошибок пользователю не показываем (внутренний текст/утечка);
+    типовые сообщения выше сохранены, для остальных — обобщённый текст и, если есть, код ошибки. */
+ if(c)return 'Не удалось выполнить действие ('+c+') — проверьте связь и попробуйте ещё раз';
+ return 'Не удалось выполнить действие — проверьте связь и попробуйте ещё раз';
 }
 
 /* ---- v156-fix10 (AUD-09/AUD-13/AUD-25): mergeDrv получает только копии владельца master.drvId.
-   Тело защищённого mergeDrv не изменялось: фильтруем копии обёрткой до вызова оригинала.
+   Тело защищённого mergeDrv (выше, до errTxt) НЕ изменялось; обёртка ниже повторяет его логику один-в-один,
+   но через карты, без orders.find/orders.find(drivers) на каждую копию/водителя — O(заказы+копии+водители).
+   v156-fix12 (A2/AUD-42): было O(копии × заказы) + O(водители²) на каждый вызов (каждое live-событие заказов/копий).
+   Фильтр fix10 сохранён:
    - master.drvId задан → принимаем копию только с тем же copy.drvId (старые/чужие/проигравшие в all — мимо);
    - master.drvId пуст → all-broadcast копии (у них есть drvId) не мержим вообще: назначение делает мост;
      legacy-копия без drvId (старые данные/тест fix9 AUD-04) остаётся совместимой;
-   - me/pend водителей передаются без изменений. ---- */
+   - me/pend водителей передаются без изменений.
+   Дифференциальный тест (test_v156_fix12.js) сравнивает результат с _mergeDrvOrig на исходных аргументах. ---- */
 const _mergeDrvOrig=mergeDrv;
 mergeDrv=function(orders,drivers,drv){
  if(!drv||typeof drv!=='object'||!Array.isArray(orders))return _mergeDrvOrig(orders,drivers,drv);
- const byId={};orders.forEach(o=>{if(o&&o.id!=null)byId[String(o.id)]=o;});
- const f={};
- Object.keys(drv).forEach(u2=>{
-  const dd=drv[u2]||{};const om=(dd.orders&&typeof dd.orders==='object')?dd.orders:{};
-  const ent=(dd.me||dd.pend)?Object.assign({},dd):{orders:{}};
-  const fom={};
-  Object.keys(om).forEach(oid=>{
-   const copy=om[oid];if(!copy)return;
-   const m=byId[String(oid)];if(!m)return;
+ /* карты: первый по orders (как orders.find в оригинале), первый по drivers (как drivers.find) */
+ const byId=Object.create(null);
+ for(let i=0;i<orders.length;i++){const o=orders[i];if(o&&o.id!=null){const k=String(o.id);if(!(k in byId))byId[k]=o;}}
+ const byDrv=Object.create(null);
+ if(Array.isArray(drivers)){for(let i=0;i<drivers.length;i++){const d=drivers[i];if(d&&d.id!=null){const k=String(d.id);if(!(k in byDrv))byDrv[k]=d;}}}
+ const _stOk={new:1,acc:1,way:1,done:1,dec:1};
+ let ch=false;
+ const keys=Object.keys(drv);
+ for(let ki=0;ki<keys.length;ki++){
+  const u2=keys[ki];
+  const dd=drv[u2]||{};const om=(dd.orders&&typeof dd.orders==='object')?dd.orders:{};const me=dd.me;
+  if(me&&drivers){
+   /* как в оригинале: drivers — массив (иначе .find бросит TypeError); для массива — O(1) по карте */
+   const dr=Array.isArray(drivers)?byDrv[String(u2)]:(drivers.find?drivers.find(x=>String(x.id)===String(u2)):null);
+   if(dr){
+    if(dr.onShift!==!!me.onShift){dr.onShift=!!me.onShift;ch=true;}
+    if(!!dr.trackDeny!==!!me.trackDeny){dr.trackDeny=!!me.trackDeny;ch=true;}
+    const pnd=dd.pend||null;
+    if(JSON.stringify(dr.pend||null)!==JSON.stringify(pnd)){dr.pend=pnd;ch=true;}
+   }
+  }
+  const omk=Object.keys(om);
+  for(let ci=0;ci<omk.length;ci++){
+   const oid=omk[ci];const copy=om[oid];if(!copy)continue;
+   const m=byId[String(oid)];if(!m)continue;
+   /* v156-fix10: копия принимается только от владельца master.drvId (или legacy без drvId при пустом master.drvId) */
    const mDrv=(m.drvId!=null&&String(m.drvId)!=='')?String(m.drvId):'';
    const cDrv=(copy.drvId!=null&&String(copy.drvId)!=='')?String(copy.drvId):'';
-   if(mDrv){if(cDrv!==mDrv)return;}
-   else if(cDrv)return;
-   fom[oid]=copy;
-  });
-  ent.orders=fom;
-  if(dd.me)ent.me=dd.me;
-  if(dd.pend)ent.pend=dd.pend;
-  f[u2]=ent;
- });
- return _mergeDrvOrig(orders,drivers,f);
+   if(mDrv){if(cDrv!==mDrv)continue;}
+   else if(cDrv)continue;
+   if(m.status==='done'||m.status==='dec')continue; /* v156-fix9 AUD-03: терминальный статус не воскрешаем */
+   const cst=String(copy.status||'');if(!_stOk[cst])continue;
+   const cstt=Number(copy.statusT)||0;const now=nowS();
+   if(!(cstt>(+m.statusT||0))||cstt>now+300000)continue;
+   /* v156-fix9 AUD-02/04/14: из копии берём только сигнал прогресса/waits; деньги и закрытие считает мастер */
+   m.statusT=cstt;
+   if(cst!==m.status)m.status=cst;
+   if('eta' in copy)m.eta=safeEta(copy.eta);
+   if('eta_min' in copy)m.eta_min=safeEta(copy.eta_min);
+   if(Array.isArray(copy.waits))m.waits=JSON.parse(JSON.stringify(copy.waits));
+   if('onSite' in copy)m.onSite=!!copy.onSite;
+   if(Number.isFinite(+copy.onSiteT)&&+copy.onSiteT>0)m.onSiteT=+copy.onSiteT;
+   if(Number.isFinite(+copy.accT)&&+copy.accT>0)m.accT=+copy.accT;
+   if(Number.isFinite(+copy.wayT)&&+copy.wayT>0)m.wayT=+copy.wayT;
+   if(cst==='acc'&&!m.accT)m.accT=now;
+   if(cst==='way'&&!m.wayT)m.wayT=now;
+   if(cst==='done')m.doneT=now;
+   if(cst==='dec'&&!m.onCloseT)m.onCloseT=now;
+   const _at=(cst==='done')?m.doneT:((cst==='dec')?(m.onCloseT||now):now);
+   waitFinalizeMaster(m,_at);
+   ch=true;
+  }
+ }
+ return ch;
 };
 
 /* ---- живая синхронизация ---- */
@@ -1263,6 +1365,20 @@ function dispSyncNow(){
  if(ch)save();else render();
  syncNotifs();
 }
+/* v156-fix12 (A1/AUD-40): loadDrv без чтения всего корня.
+   Защищённый блок loadDrv..dispSyncNow не менялся; обёртка после него читает ТОЛЬКО drv/<uid> (водителю корень запрещён
+   правилами v8, fallback rootDb.once('value') всегда получал отказ и зря тратил запрос). При отсутствии drv/<uid> — пустые
+   данные (как и раньше после неудачного fallback). loadDrv вызывается только для role==='drv'. */
+const _loadDrvOrig=loadDrv;
+loadDrv=function(){
+ return retried(()=>rootDb.child('drv/'+uid).once('value'),4,2500).then(sn=>{
+  const d=(sn&&sn.val&&sn.val())||{};
+  const orders=Object.values(d.orders||{});
+  let me=d.me||null;
+  if(me&&d.pend)me.pend=d.pend; /* как в onDrvLive: pend живёт рядом с me и показывается в настройках */
+  return {drivers:me?[me]:[],orders:orders};
+ }).catch(()=>({drivers:[],orders:[]}));
+};
 function dispSyncSoon(){
  if(dispSyncT)return;
  dispSyncT=setTimeout(function(){dispSyncT=null;dispSyncNow();},250);
@@ -1307,13 +1423,8 @@ function attachRootLive(){
 /* ---- экраны ожидания ---- */
 function showWait(kind){curWait=kind;screen('waitScr');renderWait();}
 function renderWait(){
- const u=auth.currentUser;const wErr='<div class="err" id="wErr"></div>';
- if(curWait==='verify'){
- $('waitBox').innerHTML=`<div class="h2">📬 Подтвердите почту</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Мы отправили письмо на <b style="color:#eee">${esc(u&&u.email)}</b>. Откройте его и нажмите кнопку подтверждения, затем вернитесь сюда.</p>${wErr}<button class="btn" id="wCheck">Я подтвердил — проверить</button><button class="btn gray" id="wResend">Отправить письмо ещё раз</button><button class="btn gray" id="wOut">Выйти</button>`;
- $('wCheck').onclick=()=>{if(!u)return;u.reload().then(()=>{if(auth.currentUser.emailVerified)afterLogin(auth.currentUser);else $('wErr').textContent='⏳ Пока не подтверждено — проверьте папку «Спам» и попробуйте через пару минут';}).catch(()=>$('wErr').textContent='Не удалось проверить — нужен интернет');};
- $('wResend').onclick=()=>{if(!u)return;u.sendEmailVerification().then(()=>$('wErr').textContent='✅ Письмо отправлено — проверьте почту и папку «Спам»').catch(e=>$('wErr').textContent=errTxt(e));};
- $('wOut').onclick=logoutAndReload;
- }
+ /* v156-fix12 (A1/AUD-40): мёртвая ветка подтверждения почты (showWait('verify')) удалена — нигде не вызывается, проверка почты вход не блокирует. */
+ const wErr='<div class="err" id="wErr"></div>';
  if(curWait==='pending'){
  $('waitBox').innerHTML=`<div class="h2">⏳ Заявка на рассмотрении</div><p style="color:#8b93a7;font-size:14px;margin-bottom:8px">Ваша заявка отправлена диспетчеру. Как только её одобрят, вы сможете войти и работать. Обычно это занимает немного времени.</p>${wErr}<button class="btn gray" id="wOut">Выйти</button>`;
  $('wOut').onclick=logoutAndReload;
@@ -1338,6 +1449,9 @@ let waitMsg='';
 function retried(fn,tries,delay){tries=tries===undefined?5:tries;delay=delay||3000;
  return fn().catch(e=>{if(e&&e.code&&String(e.code).indexOf('auth/')===0)throw e;if(tries<=0)throw e;return new Promise(r=>setTimeout(r,delay)).then(()=>retried(fn,tries-1,delay));});}
 function afterLogin(u){
+ /* v156-fix12 (A3/AUD-39): «Запомнить меня» истекло (30 дней) — маркер очищаем и сессию не продолжаем;
+    onAuthStateChanged(!u) после signOut вернёт экран входа. Без маркера (обычный вход/session-only) — не срабатывает. */
+ if(rememberState().state==='expired'){rememberClear();try{_signOutBlocked();}catch(e){}return;}
  uid=u.uid;
  retried(()=>usersDb.child(u.uid).once('value')).then(p=>p.val()).then(p=>{
  profile=p;
@@ -1346,7 +1460,9 @@ function afterLogin(u){
  // Доступ по-прежнему контролирует одобрение диспетчера.
  if(profile.status==='rejected'){showWait('rejected');try{_signOutBlocked();}catch(e){}return;}
  if(profile.status==='fired'){showWait('blocked');try{_signOutBlocked();}catch(e){}return;} /* v156-fix11 (AUD-21): fired-профиль сохранён, pending НЕ создаётся, вход заблокирован */
- if(profile.status==='pending'){showWait('pending');return;}
+ /* v156-fix12 (A1/AUD-40): пока ждём одобрения — подписываемся на свой профиль (attachUsers идемпотентна).
+    onUsersSelf переведёт pending→ok в приложение без перезагрузки (afterLogin), а fired/rejected — в blocked/выход. */
+ if(profile.status==='pending'){showWait('pending');try{attachUsers();}catch(e){}return;}
  role=profile.role;
  if(role==='drv'){
  loadDrv().then(data=>{
@@ -1383,6 +1499,7 @@ auth.onAuthStateChanged(u=>{
  if(!u){
   const _prevUid=uid;
   if(_prevUid){try{pushLogoutCleanup(_prevUid);}catch(e){}} /* v156-fix11 (AUD-20): страховка для внешнего signOut — гасим токен устройства/локальные флаги */
+  try{rememberCleanupLocal();}catch(e){} /* v156-fix12 (A3/AUD-39): выход/истёкшая сессия — убираем txRemember и кэш адресов клиентов; taxi-roads-v1 и push-ключи не трогаем */
   uid=null;profile=null;S=null;USERS={};DRV_COPY_BASE={};try{detachLive();}catch(e){}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;
  }
  afterLogin(u);
@@ -1398,6 +1515,7 @@ function enterApp(){
  render();
  try{queueLineRender();}catch(e){} /* v156-fix2 (D3): строка «🎯 Режим» всегда актуальна */
  try{pushUiSync();}catch(e){}
+ try{notifySync();}catch(e){} /* v156-fix12 (A4): карточка 🔔 в настройках (статус подписки/кнопка) */
  try{Promise.resolve(pushAutoRefresh()).catch(()=>{});}catch(e){}
 }
 function logoutAndReload(){return _logoutFlow();} /* v156-fix11 (AUD-20/A1-9): чистка FCM-токена + await signOut + честная ошибка */
@@ -1588,9 +1706,15 @@ $('regDisp').onclick=()=>{regRole='disp';$('regDisp').classList.add('on');$('reg
 $('btnIn').onclick=()=>{
  const email=$('inEmail').value.trim().toLowerCase(),p=$('inPass').value;
  if(!email||!p){$('authErr').textContent='Введите почту и пароль';return;}
+ const remember=!!($('remember')&&$('remember').checked); /* v156-fix12 (A3/AUD-39): читаем чекбокс «Запомнить меня» */
+ /* истёкший маркер не должен блокировать новый вход: убираем его ДО signIn (после входа поставим новый, если checked) */
+ try{if(rememberState().state==='expired')rememberClear();}catch(e){}
+ /* снятая галочка — забываем сохранённую почту сразу (даже если вход не удастся) */
+ if(!remember){try{rememberClear();}catch(e){}}
  $('authErr').textContent='Связываемся с сервером…';
- retried(()=>auth.signInWithEmailAndPassword(email,p),3,3000).then(()=>{
- try{localStorage.setItem('txRemember',JSON.stringify({email:email}));}catch(e){}
+ /* persistence выставляем ДО signIn: checked → LOCAL (сессия живёт), иначе SESSION (до закрытия браузера/вкладки) */
+ rememberApplyPersistence(remember).then(()=>retried(()=>auth.signInWithEmailAndPassword(email,p),3,3000)).then(()=>{
+ if(remember)rememberSave(email);else rememberClear();
  }).catch(e=>{$('authErr').textContent=errTxt(e);});
 };
 $('inPass').onkeydown=e=>{if(e.key==='Enter')$('btnIn').click();};
@@ -1600,7 +1724,16 @@ $('btnReset').onclick=()=>{
  auth.sendPasswordResetEmail(email).then(()=>$('authErr').textContent='Письмо для сброса пароля отправлено на почту').catch(e=>$('authErr').textContent=errTxt(e));
 };
 
-try{const rSaved=JSON.parse(localStorage.getItem('txRemember')||'{}');if(rSaved.email){$('inEmail').value=rSaved.email;}}catch(e){}
+/* v156-fix12 (A3/AUD-39): почта и галочка — из валидного маркера; истёкший/битый маркер очищаем, галочка снята по умолчанию */
+(function(){
+ try{
+  const _rm=rememberState();
+  if(_rm.state==='expired'){rememberClear();try{if($('inEmail'))$('inEmail').value='';}catch(e){}try{if($('remember'))$('remember').checked=false;}catch(e){}}
+  else if(_rm.state==='legacy'){rememberSave(_rm.email);try{if($('inEmail'))$('inEmail').value=_rm.email;}catch(e){}try{if($('remember'))$('remember').checked=true;}catch(e){}} /* миграция старого {email} → {email,exp} */
+  else if(_rm.state==='ok'){try{if($('inEmail'))$('inEmail').value=_rm.email;}catch(e){}try{if($('remember'))$('remember').checked=true;}catch(e){}}
+  else{rememberClear();try{if($('remember'))$('remember').checked=false;}catch(e){}} /* нет/битый маркер — чистим и галочка снята */
+ }catch(e){}
+})();
 function shrinkImg(file,maxW){
  maxW=maxW||1100;
  return new Promise((res,rej)=>{
@@ -1654,10 +1787,15 @@ $('btnReg').onclick=async()=>{
  auth.createUserWithEmailAndPassword(email,p1).then(cred=>{
  const u=cred.user;
   /* v156-fix9 AUD-01: self-registration создаёт только role='drv', status='pending'; заявку диспетчера chief одобряет и присваивает role='disp' */
-  const prof=Object.assign({role:'drv',wantRole:(regRole==='disp'?'disp':'drv'),fio,phone,car,carNum,birth,email,status:'pending',created:Date.now()},docs?{hasDocs:{license:true},consent:{t:Date.now()}}:{});
-  return usersDb.child(u.uid).set(prof).then(()=>{
-  if(!docs)return;
-  return docsDb.child(u.uid).set(docs).catch(()=>{docsFail=true;}); /* v156-fix9 AUD-12: только taxi_docs, без legacy-fallback в taxi_users */
+  /* v156-fix12 (A1/AUD-40): hasDocs.license пишется ТОЛЬКО после успешного сохранения документа в taxi_docs/<uid>.
+     При docsFail флаг не ставится (руководитель не видит «права загружены» без файла). Порядок: сначала taxi_docs
+     (self-write разрешён правилами и без профиля), затем taxi_users/<uid> (self-write только на создание — обновлять
+     профиль после создания водитель не вправе). consent фиксируем независимо от исхода сохранения фото. */
+  const _saveDocs=docs?Promise.resolve().then(()=>docsDb.child(u.uid).set(docs)).then(()=>({ok:true}),()=>{docsFail=true;return {ok:false};}):Promise.resolve({ok:true});
+  return _saveDocs.then(dr=>{
+   const _hasDocsOk=!!docs&&!!(dr&&dr.ok);
+   const prof=Object.assign({role:'drv',wantRole:(regRole==='disp'?'disp':'drv'),fio,phone,car,carNum,birth,email,status:'pending',created:Date.now()},docs?{consent:{t:Date.now()}}:{},_hasDocsOk?{hasDocs:{license:true}}:{});
+   return usersDb.child(u.uid).set(prof);
   }).then(()=>{try{usersDb.child(u.uid+'/events').push({t:Date.now(),act:'регистрация'}).catch(()=>{});}catch(e){}return u.sendEmailVerification().catch(()=>{});});
  }).then(()=>{
  btn.disabled=false;btn.textContent='Зарегистрироваться';
@@ -1741,7 +1879,7 @@ function drvCardOpen(id){
  else if(hasDocs){h+='<div class="stat"><span>Документы</span><b style="color:#7ee08a">права загружены</b></div>'+((profile&&profile.chief)?'<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+id+'\',\'license\')">🖼 Права</button></div>':'');}
  if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
  if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+drvRateOf(d)+'">';}
- if(profile&&profile.chief){const _pz=drvPaused(d);const _uidDrv=!!(d.uid&&!d.manual);h+='<div class="btnrow" style="margin-top:8px">'+(_pz?'<button class="btn sm green" onclick="drvModalDo(\'resume\',\''+id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="drvModalDo(\'pause\',\''+id+'\')">Снять с линии</button>')+'<button class="btn sm" onclick="maxBindModal(\''+id+'\')">🔗 MAX</button><button class="btn sm red" onclick="drvModalDo(\'delete\',\''+id+'\')">'+(_uidDrv?'Уволить':'Удалить')+'</button></div>';}
+ if(profile&&profile.chief){const _pz=drvPaused(d);const _uidDrv=!!(d.uid&&!d.manual);h+='<div class="btnrow" style="margin-top:8px">'+(_pz?'<button class="btn sm green" onclick="drvModalDo(\'resume\',\''+id+'\')">Вернуть на линию</button>':(d.onShift?'<button class="btn sm gray" onclick="drvModalDo(\'pause\',\''+id+'\')">Снять с линии</button>':'<button class="btn sm gray" type="button" disabled title="Водитель не на смене — снимать с линии некого">Снять с линии</button>'))+'<button class="btn sm" onclick="maxBindModal(\''+id+'\')">🔗 MAX</button><button class="btn sm red" onclick="drvModalDo(\'delete\',\''+id+'\')">'+(_uidDrv?'Уволить':'Удалить')+'</button></div>'+((!_pz&&!d.onShift)?'<div style="color:#8b93a7;font-size:12px;margin-top:4px">Водитель не на смене — снимать с линии некого</div>':'');}
  h+='<div class="btnrow">'+(profile&&profile.chief?'<button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button>':'')+'<button class="btn gray" onclick="closeOvl()">Закрыть</button></div>'+(profile&&profile.chief?'':'<div style="color:#8b93a7;font-size:12px;margin-top:8px">Просмотр карточки — редактирование только у руководителя</div>');
  showOvl(h);
  if(!(profile&&profile.chief)){['cdName','cdPhone','cdCar','cdCarNum','cdBirth'].forEach(function(pi){const e=document.getElementById(pi);if(e){e.readOnly=true;e.style.opacity='.75';}});}
@@ -2010,15 +2148,17 @@ function maxBindModal(id){
  showOvl('<div class="h2">🔗 Привязка MAX</div><div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Отправьте водителю ссылку — он откроет её в MAX и нажмёт «Начать». После привязки заказы в MAX не приходят, когда водитель снят с линии или отстранён.</div><div style="word-break:break-all;background:#12182b;border:1px solid #2c3859;border-radius:10px;padding:8px;margin-bottom:8px;font-size:13px">'+esc(link)+'</div><div class="btnrow"><a class="btn sm" href="'+esc(link)+'" target="_blank" rel="noopener">Открыть в MAX</a><button class="btn sm gray" onclick="maxCopyLink(maxBindLink(\''+safeId(target)+'\'))">📋 Скопировать</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
 }
 /* ---- v154-fix2 (T2): вспомогательная очередь свободных водителей на линии (для совместимости/подсказок) ---- */
-function queueDrvOk(d){
+function queueDrvOk(d,bset){
  if(!d||!d.onShift)return false;
  if(drvPaused(d))return false;
  if(d.uid){const u=USERS[String(d.uid)]||USERS[String(d.id)];if(u&&u.status==='fired')return false;}
- return !busyIds().includes(String(d.id));
+ return !(bset||busyIdSet()).has(String(d.id));
 }
 function queueKey(d){return (+d.lastAssignT||0)||(+d.onShiftT||0)||0;}
 function queueOrder(){
- const arr=(S&&Array.isArray(S.drivers)?S.drivers:[]).map((d,i)=>({d:d,i:i})).filter(x=>queueDrvOk(x.d));
+ /* v156-fix12 (A2): busy-набор строится ОДИН раз на проход (было busyIds()/filter по S.orders на каждого водителя) */
+ const _bs=busyIdSet();
+ const arr=(S&&Array.isArray(S.drivers)?S.drivers:[]).map((d,i)=>({d:d,i:i})).filter(x=>queueDrvOk(x.d,_bs));
  arr.sort((a,b)=>{const ka=queueKey(a.d),kb=queueKey(b.d);if(ka!==kb)return ka-kb;const sa=+a.d.onShiftT||0,sb=+b.d.onShiftT||0;if(sa!==sb)return sa-sb;return a.i-b.i;});
  return arr.map(x=>x.d);
 }
@@ -2220,6 +2360,7 @@ function markPaid(id){
 }
 function resetDrv(id){
  if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ id=safeId(id); /* v156-fix12 (C3): id в пути taxi_users/<id>/events — только безопасный алфавит */
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
  if(!confirm('Сбросить накопления водителя «'+(d.name||'')+'» (заработок и комиссия к оплате обнулятся, новый счёт начнётся с нуля)?\n\nИстория заказов у руководителя сохранится полностью.'))return Promise.resolve({ok:false,reason:'cancel'});
  const _key='reset:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
@@ -2309,12 +2450,14 @@ function uDocsFlags(u){
  return {passport:!!(h.passport||d.passport),license:!!(h.license||d.license)};
 }
 function docsLoad(uid){
+ uid=safeId(uid);if(!uid)return Promise.resolve({}); /* v156-fix12 (C3): uid в пути taxi_docs/<uid> — только безопасный алфавит */
  return docsDb.child(uid).once('value').then(sn=>{
   const v=sn.val();
   return (v&&typeof v==='object')?v:{}; /* v156-fix9 AUD-12: документы читаются только из taxi_docs, legacy-fallback в taxi_users убран */
  }).catch(()=>({}));
 }
 function docsSave(uid,key,val){
+ uid=safeId(uid);key=safeId(key);if(!uid||!key)return Promise.reject(new Error('bad_doc_id')); /* v156-fix12 (C3): uid/key в путях/onclick — safeId */
  const flag=()=>usersDb.child(uid+'/hasDocs/'+key).set(true).catch(()=>{});
  return docsDb.child(uid+'/'+key).set(val).then(flag); /* v156-fix9 AUD-12: без legacy-fallback в taxi_users */
 }
@@ -2344,6 +2487,7 @@ function migrateDocsOnce(){
 }
 function showDocOne(id,key){
  if(!profile||!profile.chief)return;
+ id=safeId(id);key=safeId(key); /* v156-fix12 (C3): id/key попадают в onclick rotDoc(...) и в путь docsLoad — только безопасный алфавит */
  docsLoad(id).then(docs=>{
   if(!docs||!docs[key])return alert('Этот документ ещё не загружен');
   const src=safeDocSrc(docs[key]);
@@ -2359,6 +2503,7 @@ function showDocOne(id,key){
 }
 function rotDoc(id,key){
  if(!profile||!profile.chief)return;
+ id=safeId(id);key=safeId(key); /* v156-fix12 (C3) */
  docsLoad(id).then(docs=>{
   const src=docs&&docs[key];if(!src)return alert('Этот документ ещё не загружен');
    const safeSrc=safeDocSrc(src);if(!safeSrc)return alert('Документ повреждён');
@@ -2377,6 +2522,7 @@ function rotDoc(id,key){
 }
 function docsZipOne(id){
  if(!profile||!profile.chief)return;
+ id=safeId(id); /* v156-fix12 (C3): id в пути taxi_docs/<uid> */
  const u=USERS[id]||{};
  docsLoad(id).then(docs=>{
   const fn=(u.fio||'водитель').replace(/[\\/:*?"<>|]/g,'_');
@@ -2415,17 +2561,19 @@ function docsZipAll(){
 
 $('oCancel').onclick=()=>{['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';priceHintSet('');};
 const MAX_ACTIVE_ORDERS=2; /* v154-fix2 (T7): лимит активных заказов у одного водителя (new/acc/way); легко поднять (например, 3) */
-function busyIds(){return S.orders.filter(o=>o.drvId&&(o.status==='new'||o.status==='acc'||o.status==='way')).map(o=>String(o.drvId));}
+/* v156-fix12 (A2/AUD-42): busyIdSet — один проход по S.orders; busyIds() сохранён для совместимости (массив, как раньше) */
+function busyIdSet(){const s=new Set();const a=(S&&Array.isArray(S.orders))?S.orders:[];for(let i=0;i<a.length;i++){const o=a[i];if(o&&o.drvId&&(o.status==='new'||o.status==='acc'||o.status==='way'))s.add(String(o.drvId));}return s;}
+function busyIds(){return Array.from(busyIdSet());}
 function drvActiveCount(id,exclId){return S.orders.filter(o=>String(o.drvId)===String(id)&&(o.status==='new'||o.status==='acc'||o.status==='way')&&(exclId==null||String(o.id)!==String(exclId))).length;}
 function orderEta(o){if(!o)return null;const e=(o.eta!=null&&o.eta!=='')?o.eta:((o.eta_min!=null&&o.eta_min!=='')?o.eta_min:null);return safeEta(e);}
-function drvLbl(d,bs){return d.name+(d.carNum?' · №'+d.carNum:'')+(d.onShift?'':' (не на смене)')+(drvPaused(d)?' (снят с линии)':'')+(bs.includes(String(d.id))?' (занят)':'');}
+function drvLbl(d,bs){const _busy=bs&&typeof bs.has==='function'?bs.has(String(d.id)):((bs||[]).includes(String(d.id)));return d.name+(d.carNum?' · №'+d.carNum:'')+(d.onShift?'':' (не на смене)')+(drvPaused(d)?' (снят с линии)':'')+(_busy?' (занят)':'');}
 function fillOrderDrvSel(){
  if(!S)return;
  const sel=$('oDrv');if(!sel)return;
  const cur=sel.value;
- const bs=busyIds();
- sel.innerHTML='<option value="">— не назначен —'+(isQueueMode()?' (по очереди)':' (всем сразу)')+'</option>'+S.drivers.filter(d=>!drvPaused(d)).map(d=>`<option value="${esc(String(d.id))}">${esc(drvLbl(d,bs))}</option>`).join(''); /* v156 */
- if(cur&&S.drivers.some(d=>String(d.id)===String(cur)))sel.value=cur;
+ const bs=busyIdSet();
+ sel.innerHTML='<option value="">— не назначен —'+(isQueueMode()?' (по очереди)':' (всем сразу)')+'</option>'+S.drivers.filter(d=>!drvPaused(d)).map(d=>`<option value="${esc(safeId(d.id))}">${esc(drvLbl(d,bs))}</option>`).join(''); /* v156; v156-fix12 (C3): id в value — safeId */
+ const curS=safeId(cur);if(cur&&S.drivers.some(d=>safeId(d.id)===curS))sel.value=curS;
 }
 function refreshS(){
  if(role==='drv'){
@@ -2444,10 +2592,10 @@ function _editFormClose(){
 }
 function _editDrvFill(o,want){
  const sel=$('eDrv');if(!sel)return;
- const srvId=String((o&&o.drvId!=null)?o.drvId:'');
- const cur=(want!=null)?String(want):srvId;
- const bs=busyIds();
- sel.innerHTML='<option value="">— не назначен —</option>'+S.drivers.filter(d=>!drvPaused(d)||String(d.id)===srvId||String(d.id)===cur).map(d=>`<option value="${esc(String(d.id))}"${String(d.id)===cur?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
+ const srvId=safeId((o&&o.drvId!=null)?o.drvId:''); /* v156-fix12 (C3): id в value/сравнениях — safeId */
+ const cur=safeId((want!=null)?String(want):srvId);
+ const bs=busyIdSet(); /* v156-fix12 (A2): busy-набор одним проходом, drvLbl понимает Set */
+ sel.innerHTML='<option value="">— не назначен —</option>'+S.drivers.filter(d=>!drvPaused(d)||safeId(d.id)===srvId||safeId(d.id)===cur).map(d=>`<option value="${esc(safeId(d.id))}"${safeId(d.id)===cur?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
  if(cur&&String(sel.value||'')!==cur){
   const oo=document.createElement('option');oo.value=cur;oo.textContent=cur;oo.selected=true;sel.appendChild(oo);
  }
@@ -2723,6 +2871,7 @@ $('eSave').onclick=()=>{
    editBusy=false;
    try{render();syncNotifs();}catch(e){}
    beep();
+   try{geoFailReset();}catch(e){} /* v156-fix12 (A6/AUD-47): заказ изменён и сохранён — серия сетевых ошибок геокодера закрыта */
    finishClose();
   }).catch(err=>{
    try{console.warn('[eSave]',err);}catch(e){}
@@ -2763,7 +2912,7 @@ $('eDel').onclick=()=>{
   const _snap=_dispSnapState();
   /* v156-fix10 (AUD-13): dec пишем только после свежей проверки, что заказ не завершён/не удалён */
   cur.status='dec';cur.eta=null;cur.statusT=nowTs();cur.onCloseT=nowS();waitFinalizeMaster(cur,cur.onCloseT); /* v156-fix9 AUD-14: фиксируем накопленное ожидание */
-  if(cur.trackKey)rootDb.child('track/'+cur.id+'/'+cur.trackKey).set({st:'dec',t:nowTs()}).catch(()=>{});
+  if(cur.trackKey)rootDb.child('track/'+cur.id+'/'+cur.trackKey).set({st:'dec',t:nowTs(),created:(+cur.created)||nowS()}).catch(()=>{}); /* v156-fix12 (B1/AUD-38): финальная запись сохраняет created заказа (TTL 24ч) */
   const _w=save(_snap); /* v156-fix11 (A1-7): ждём запись; при ошибке save() откатит из снимка и покажет alert, форма останется */
   Promise.resolve(_w).then(res=>{
    if(!res||!res.ok){try{render();}catch(e){}return;}
@@ -2804,7 +2953,7 @@ $('oSave').onclick=()=>{
  S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.empty?0:Number(pp.value),type:$('oType').value,comment:$('oComment').value.trim(),drvId:_asg?String(_asg.id):null,status:'new',created:nowTs(),trackKey:tkeyGen()}); /* v156-fix9: цена в БД — числом (правила v8), пустая — 0; v156-fix10 AUD-25: created по серверному времени */
  priceHintSet('');
  const _sp=save(_snap); /* v156-fix11: при ошибке записи save() откатит заказ из снимка и покажет alert */
- Promise.resolve(_sp).then(r=>{if(r&&r.ok)beep();});
+ Promise.resolve(_sp).then(r=>{if(r&&r.ok){try{geoFailReset();}catch(e){} /* v156-fix12 (A6/AUD-47): новый заказ сохранён — серия ошибок геокодера закрыта */ beep();}});
  ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
  lastOSaveOkT=Date.now();
 };
@@ -2964,7 +3113,7 @@ function _statusApply(o,st,etaM){
  if(st==='way'){o.wayT=nowS();fixWait(o);waitOnWay(o);} /* v156-fix5 (P12): ожидание на подаче закрыто, «Поехали» */
  if(st==='done'){o.doneT=nowS();fixWait(o);waitOnDone(o);} /* v156-fix5 (P12): финал — закрыть активное ожидание и зафиксировать сумму */
  o.statusT=nowTs();o.status=st;
- if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);if(st==='done'||st==='dec')_tp.set({st:st,t:nowTs()}).catch(()=>{});else _tp.update({st:st,t:nowTs()}).catch(()=>{});}
+ if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);const _tcr=(+o.created)||nowS(); /* v156-fix12 (B1/AUD-38): created в финальных и промежуточных записях track */ if(st==='done'||st==='dec')_tp.set({st:st,t:nowTs(),created:_tcr}).catch(()=>{});else _tp.update({st:st,t:nowTs(),created:_tcr}).catch(()=>{});}
  if(role==='drv')updTrackWatch();
  const _pr=save(snap);beep();return _pr;
 }
@@ -3004,16 +3153,7 @@ function siteAutoCheck(){
  const now=Date.now();if(now-lastSiteCheck<15000)return;lastSiteCheck=now;
  if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>{checkSite(w.id,p.coords.latitude,p.coords.longitude);},()=>{},{enableHighAccuracy:true,timeout:8000,maximumAge:20000});
 }
-function decline(id){
- if(role==='drv')return _drvChainRun(function(){
-  const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;
-  if(!confirm('Отменить заказ №'+id+'?'))return {ok:false,reason:'cancel'}; /* v156-fix11: подтверждение отмены */
-  const snap=_drvSnapState();o.status='dec';o.eta=null;o.statusT=nowTs();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save(snap);
- });
- const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;
- if(!confirm('Отменить заказ №'+id+'?'))return {ok:false,reason:'cancel'}; /* v156-fix11: подтверждение отмены */
- const snap=_dispSnapState();o.status='dec';o.eta=null;o.statusT=nowTs();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save(snap);
-}
+/* v156-fix12 (A1/AUD-40): мёртвая функция decline удалена — отмена заказа идёт через eDel (с confirm) и setStatus('dec'). */
 
 /* ---- live-трекинг машин (v137) ---- */
 let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0,tWatchErr=null,tWatchRetry=null,tWatchErrOid=null,tWatchTgt=null,tInsT=null;
@@ -3058,13 +3198,16 @@ function ensureTrackKey(o){
  save();
  return o.trackKey;
 }
+const TRACK_TTL_HOURS=24; /* v156-fix12 (B1/AUD-38): TTL ссылки трека (24 ч от created) — track.html проверяет; index пишет created во все track-записи */
 function trackLink(id){
  if(role!=='disp'||!S)return;
- const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;
+ const sid=safeId(id); /* v156-fix12 (C3): id/ключ в URL — только безопасный алфавит */
+ const o=S.orders.find(x=>String(x.id)===String(sid));if(!o)return;
  const k=ensureTrackKey(o);
- if(!k){alert(o.drvId?'Трекинг недоступен в этом браузере':'Сначала назначь водителя на заказ');return;}
- const url='https://lamer2015.github.io/taxi/track.html?track='+o.id+'&k='+k;
- const done=()=>alert('Ссылка для клиента:\n\n'+url+'\n\nОтправь её клиенту в Макс или SMS.');
+ const sk=safeId(k);
+ if(!k||!sk){alert(o.drvId?'Трекинг недоступен в этом браузере':'Сначала назначь водителя на заказ');return;}
+ const url='https://lamer2015.github.io/taxi/track.html?track='+sid+'&k='+sk;
+ const done=()=>alert('Ссылка для клиента:\n\n'+url+'\n\nСсылка действует '+TRACK_TTL_HOURS+' часа.\n\nОтправь её клиенту в Макс или SMS.');
  if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(url).then(function(){done();},function(){prompt('Скопируй ссылку для клиента:',url);});}
  else prompt('Скопируй ссылку для клиента:',url);
 }
@@ -3192,12 +3335,12 @@ let _tPushPos=null,_tForcePing=null;
 function _tWatchFailV2(e){
  tWatchErr=tWatchErrText(e);
  if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(err){}tWatch=null;}
- if(tInsT){clearInterval(tInsT);tInsT=null;}
- _tPushPos=null;_tForcePing=null;
- const oid=tWatchOid,k=tWatchK;
- tWatchErrOid=oid||null;
- if(oid&&k)rootDb.child('track/'+oid+'/'+k).set({st:'nogps',k:k,t:nowS()}).catch(()=>{});
- tWatchOid=null;tWatchK=null;
+  if(tInsT){clearInterval(tInsT);tInsT=null;}
+  _tPushPos=null;_tForcePing=null;
+  const oid=tWatchOid,k=tWatchK;
+  tWatchErrOid=oid||null;
+  if(oid&&k){const _o=(S&&S.orders||[]).find(x=>String(x.id)===String(oid));const _cr=(_o&&+_o.created)||nowS();rootDb.child('track/'+oid+'/'+k).set({st:'nogps',k:k,t:nowS(),created:_cr}).catch(()=>{});} /* v156-fix12 (B1/AUD-38): created заказа сохраняется и в nogps-записи */
+  tWatchOid=null;tWatchK=null;
  if(tWatchRetry){clearTimeout(tWatchRetry);tWatchRetry=null;}
  if(oid&&navigator.geolocation)tWatchRetry=setTimeout(function(){tWatchRetry=null;updTrackWatch();},15000);
  try{render();}catch(err){}
@@ -3221,7 +3364,7 @@ function updTrackWatchV2(){
  if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
  if(tInsT){clearInterval(tInsT);tInsT=null;}
  tWatchOid=String(act.id);tWatchK=act.trackKey;tLastSend=0;tWatchTgt=null;
- const _tstart={st:tWatchErr?'nogps':act.status,k:act.trackKey,t:nowS()};
+ const _tstart={st:tWatchErr?'nogps':act.status,k:act.trackKey,t:nowS(),created:(+act.created)||nowS()}; /* v156-fix12 (B1/AUD-38): created (мс, создание заказа) — для TTL 24ч в track.html */
  rootDb.child('track/'+act.id+'/'+act.trackKey).set(_tstart).catch(()=>{});
  try{_updTrackWatchOld();}catch(e){} /* целевая точка (ETA): оригинальная версия видит tWatchOid===act.id и только дописывает её */
  if(!navigator.geolocation){_tWatchFailV2({code:0});return;}
@@ -3233,7 +3376,7 @@ function updTrackWatchV2(){
   if(tWatchErr){tWatchErr=null;tWatchErrOid=null;try{render();}catch(e){}}
   if(!force&&now-tLastSend<2000)return;
   tLastSend=now;
-  rootDb.child('track/'+tWatchOid+'/'+tWatchK).update({lat:p.coords.latitude,lon:p.coords.longitude,t:now,st:o.status,k:tWatchK}).catch(()=>{});
+  rootDb.child('track/'+tWatchOid+'/'+tWatchK).update({lat:p.coords.latitude,lon:p.coords.longitude,t:now,st:o.status,k:tWatchK,created:(+o.created)||now}).catch(()=>{}); /* v156-fix12 (B1/AUD-38): update дописывает created (в т.ч. в старые записи без него), не затирая поля */
  };
  _tForcePing=function(force){
   if(!tWatchOid||!navigator.geolocation||!navigator.geolocation.getCurrentPosition)return;
@@ -3288,13 +3431,15 @@ function updateSigBadges(){
  if(!S||role!=='disp')return;
  try{
   if(typeof document==='undefined'||!document.querySelectorAll)return;
+  /* v156-fix12 (A2/AUD-42): карта заказов строится один раз на вызов, а не S.orders.find на каждый [data-sigpill] */
+  const omap={};const _ol=(S.orders||[]);for(let i=0;i<_ol.length;i++){const o=_ol[i];if(o&&o.id!=null)omap[String(o.id)]=o;}
   document.querySelectorAll('[data-sigage]').forEach(function(el){
    const oid=el.getAttribute('data-sigage');const sg=trackSigInfo(oid);if(!sg.has)return;
    el.textContent=sg.nosig?Math.round(sg.age/60000)+' мин назад':sigAgeText(sg.age);
   });
   document.querySelectorAll('[data-sigpill]').forEach(function(el){
    const oid=el.getAttribute('data-sigpill');const sg=trackSigInfo(oid);if(!sg.has)return;
-   const o=(S.orders||[]).find(function(x){return String(x.id)===String(oid);});
+   const o=omap[String(oid)];
    el.textContent=sg.nosig?(sg.nogps?'нет GPS':'нет сигнала'):((o&&o.status==='way')?'в пути':'принял заказ');
    el.className='pill '+(sg.nosig?'p-new':'p-acc');
   });
@@ -3559,7 +3704,7 @@ async function pushAutoRefresh(){
   if(r&&(r.saved||r.same)){_lsSet('taxiPushUid',String(uid));_lsSet('taxiPushTok',String(tok));}
   pushUiSync();
   return {ok:true,saved:!!(r&&r.saved),same:!!(r&&r.same),token:tok};
- }catch(e){return {ok:false,reason:'error',err:String((e&&e.message)||e)};}
+ }catch(e){try{console.warn('[push] auto refresh:',(e&&e.message)||e);}catch(e2){}return {ok:false,reason:'error',err:String((e&&e.message)||e)};}
 }
 function pushLogoutCleanup(uidOverride){
  const u=String(uidOverride!=null?uidOverride:(_pushAuthUid()||''));const jobs=[];
@@ -3581,6 +3726,54 @@ function pushLogoutCleanup(uidOverride){
  const to=new Promise(r=>setTimeout(()=>r({ok:false,timeout:true}),2500));
  return Promise.race([all,to]).then(x=>{_pushLocalClear(u);return x||{ok:true};});
 }
+/* ---- v156-fix12 (A4): карточка 🔔 в настройках водителя/диспетчера ----
+   Новые функции/идентификаторы (notifyCardDisp/notifyCardDrv, notifyStateText/notifySync/notifyOptIn/notifyOptOut);
+   pushStateText/pushUiSync/pushEnable и семантика pushRegister/pushLogoutCleanup НЕ изменены (старые тесты v155).
+   Кнопки — только для своей роли; при отсутствии элементов/браузерных API карточка просто не рисуется/показывает статус. */
+function notifyRole(){return (role==='disp'||role==='drv')?role:'';}
+function notifyOptedIn(){
+ const u=String(uid||'');if(!u)return false;
+ try{return localStorage.getItem(pushOnKey(u))==='1';}catch(e){return false;}
+}
+function notifyStateInfo(){
+ let supported=false;try{supported=(typeof fcmSupported==='function')?!!fcmSupported():false;}catch(e){supported=false;}
+ if(!supported)return {code:'unsupported',on:false,text:'Браузер не поддерживает уведомления — они не придут.'};
+ let perm='default';try{perm=(typeof Notification!=='undefined'&&Notification.permission)?Notification.permission:'default';}catch(e){}
+ if(perm==='denied')return {code:'denied',on:false,text:'Уведомления запрещены в браузере — разрешите их для сайта.'};
+ if(!FCM_VAPID_KEY)return {code:'no_vapid',on:false,text:'Уведомления не настроены (нет ключа).'};
+ const on=notifyOptedIn();
+ if(perm==='granted')return on?{code:'on',on:true,text:'Уведомления включены на этом устройстве.'}:{code:'off',on:false,text:'Уведомления выключены.'};
+ return {code:'default',on:false,text:'Разрешение на уведомления не выдано.'};
+}
+function notifyStateText(){return notifyStateInfo().text;}
+function notifySync(){
+ const r=notifyRole();
+ const boxD=$('notifyCardDisp'),boxV=$('notifyCardDrv');
+ if(!r){if(boxD){boxD.classList.add('hidden');boxD.innerHTML='';}if(boxV){boxV.classList.add('hidden');boxV.innerHTML='';}return null;}
+ const box=(r==='disp')?boxD:boxV;if(!box)return null;
+ const other=(r==='disp')?boxV:boxD; /* кнопки только для своей роли: чужая карточка скрыта и очищена */
+ if(other){other.classList.add('hidden');other.innerHTML='';}
+ const st=notifyStateInfo();
+ const hint=(r==='disp')?'Сообщения о новых заказах, принятии и отмене будут приходить на это устройство, даже когда приложение закрыто.':'Новые заказы будут приходить на это устройство, даже когда приложение закрыто.';
+ const stId=(r==='disp')?'notifyStateDisp':'notifyStateDrv';
+ let btns='';
+ if(st.code==='on')btns='<button class="btn sm gray" type="button" onclick="notifyOptOut()">Отключить уведомления</button>';
+ else if(st.code==='default'||st.code==='off')btns='<button class="btn sm" type="button" onclick="notifyOptIn()">Включить уведомления</button>';
+ const howto=(st.code==='denied')?'<div style="color:#8b93a7;font-size:12px;margin-top:4px">Как разрешить: значок замка рядом с адресом сайта → «Уведомления» → «Разрешить», затем обновите страницу.</div>':'';
+ box.innerHTML='<div class="h2">🔔 Уведомления</div><div style="color:#8b93a7;font-size:13px;margin-bottom:6px">'+hint+'</div><div class="stat"><span>Статус</span><b id="'+stId+'">'+esc(st.text)+'</b></div>'+howto+(btns?'<div class="btnrow" style="margin-top:6px">'+btns+'</div>':'');
+ box.classList.remove('hidden');
+ return st;
+}
+function notifyOptIn(){
+ if(!notifyRole()||!uid)return Promise.resolve({ok:false,reason:'no_role'});
+ let pr;try{pr=Promise.resolve(pushRegister(true));}catch(e){pr=Promise.resolve({ok:false,reason:'error',err:e});}
+ return pr.then(r=>{try{notifySync();}catch(e){}return r;},e=>{try{notifySync();}catch(e2){}return {ok:false,reason:'error',err:e};});
+}
+function notifyOptOut(){
+ if(!notifyRole()||!uid)return Promise.resolve({ok:false,reason:'no_role'});
+ let pr;try{pr=Promise.resolve(pushLogoutCleanup(uid));}catch(e){pr=Promise.resolve({ok:false,reason:'error',err:e});}
+ return pr.then(r=>{try{notifySync();}catch(e){}return r;},e=>{try{notifySync();}catch(e2){}return {ok:false,reason:'error',err:e};});
+}
 let _logoutBusy=false;
 async function _logoutFlow(){
  if(_logoutBusy)return {ok:false,reason:'busy'};
@@ -3589,6 +3782,9 @@ async function _logoutFlow(){
   try{await pushLogoutCleanup();}catch(e){}
   let ok=false,err=null;
   try{await Promise.resolve(auth.signOut());ok=true;}catch(e){err=e;}
+  /* v156-fix12 (A3/AUD-39): «запомнить» и кэш адресов клиентов удаляем при любом исходе выхода (приватность на общем
+     устройстве); НЕ трогаем taxi-roads-v1 и push-ключи (pushLogoutCleanup уже почистил push). reload — только после успеха. */
+  try{rememberCleanupLocal();}catch(e){}
   if(!ok){
    try{console.warn('[logout]',err);}catch(e){}
    tryalert('Не удалось выйти — проверьте интернет и попробуйте ещё раз. Сессия может остаться активной.');
@@ -4445,13 +4641,29 @@ function render(){
  }
  if(role==='disp'){
  try{editOrderLive();}catch(e){} /* v156-fix10: eDrv/форма следуют live-данным; done/dec/удаление закрывают форму */
+ /* v156-fix12 (A2/AUD-42): один проход по заказам/водителям вместо O(n²) поисков в drvList/lineBox/sumsBox/сводке.
+    busyByDrv: первый активный (acc/way) заказ водителя — как прежний S.orders.find; drvByIdMap — первый водитель по id;
+    doneAgg: суммы «выполнено» по водителям за период с учётом histClear — как прежний filter/reduce на каждого водителя. */
+ const busyByDrv={};
+ for(let _i=0;_i<S.orders.length;_i++){const _o=S.orders[_i];if(_o&&(_o.status==='acc'||_o.status==='way')){const _k=String(_o.drvId);if(!Object.prototype.hasOwnProperty.call(busyByDrv,_k))busyByDrv[_k]=_o;}}
+ const drvByIdMap={};
+ for(let _i=0;_i<S.drivers.length;_i++){const _d=S.drivers[_i];if(_d&&_d.id!=null){const _k=String(_d.id);if(!Object.prototype.hasOwnProperty.call(drvByIdMap,_k))drvByIdMap[_k]=_d;}}
+ const doneAgg={};
+ for(let _i=0;_i<S.orders.length;_i++){
+  const _o=S.orders[_i];if(!_o||_o.status!=='done')continue;
+  const _d=drvByIdMap[String(_o.drvId)];if(!_d)continue;
+  const _hc=_d.histClear||0;if(_hc&&!((_o.doneT||_o.created)>_hc))continue;
+  const _k=String(_d.id);let _a=doneAgg[_k];if(!_a)_a=doneAgg[_k]={pay:0,wsum:0,comm:0};
+  const _rate=drvRateOf(_d);const _tot=oTotal(_o);const _c=drvCommission(_o,_rate);
+  _a.pay+=_tot-_c;_a.wsum+=(+_o.waitFee||0);_a.comm+=_c;
+ }
  if(profile&&profile.chief)$('docAllRow').innerHTML=S.drivers.some(d=>{const f=uDocsFlags(USERS[d.id]);return !!f.license;})?'<button class="btn sm gray" onclick="docsZipAll()">⬇ Фото прав всех водителей</button>':'';
  $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
  /* v156-fix4 (P2): карточка водителя и действия — в одной карточке (отдельного блока «Документы водителей» / #docsBox больше нет) */
  $('drvList').innerHTML=S.drivers.map(d=>{
  const did=safeId(d.id); /* v156-fix11 (AUD-36): id в onclick — только безопасный алфавит */
  const u=USERS[d.id]||{};const fl=uDocsFlags(u);
- const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
+ const busy=busyByDrv[String(d.id)]; /* v156-fix12 (A2): из карты активных заказов (было S.orders.find на каждого водителя) */
  const hasDocs=!!fl.license; /* v154-fix2 (T4): в UI только права */
  const _pz=drvPaused(d);
  const _pill=_pz?'<span class="pill" style="background:#2c3347;color:#c3c9d6">снят с линии</span>':`<span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span>`;
@@ -4466,7 +4678,7 @@ function render(){
  if(hasDocs){h+='<div class="oline"><span>Документы: <b style="color:#7ee08a">права загружены</b></span></div>';
  if(profile&&profile.chief)h+='<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+did+'\',\'license\')">🖼 Права</button><button class="btn sm gray" onclick="docsZipOne(\''+did+'\')">⬇ ZIP</button></div>';}
  h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:2px"><button class="btn sm" onclick="expandDrv(\''+did+'\')">📄 История</button>'
-  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+did+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+did+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+did+'\')">Снять с линии</button>')+'<button class="btn sm" onclick="maxBindModal(\''+did+'\')">🔗 MAX</button><button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+did+'\')">'+((!d.manual&&d.uid)?'Уволить':'Удалить')+'</button>'):'') /* v156-fix5 (P9): «🔗 MAX» в строке водителя (chief-only); v156-fix11 (AUD-21): uid-водитель — «Уволить» (профиль сохраняется), ручной — «Удалить» */
+  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+did+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+did+'\')">Вернуть на линию</button>':(d.onShift?'<button class="btn sm gray" onclick="pauseUser(\''+did+'\')">Снять с линии</button>':'<button class="btn sm gray" type="button" disabled title="Водитель не на смене — снимать с линии некого">Снять с линии</button><span style="color:#8b93a7;font-size:12px">Водитель не на смене — снимать с линии некого</span>'))+'<button class="btn sm" onclick="maxBindModal(\''+did+'\')">🔗 MAX</button><button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+did+'\')">'+((!d.manual&&d.uid)?'Уволить':'Удалить')+'</button>'):'') /* v156-fix5 (P9): «🔗 MAX» в строке водителя (chief-only); v156-fix11 (AUD-21): uid-водитель — «Уволить» (профиль сохраняется), ручной — «Удалить»; v156-fix12 (A5/A2-8): не на смене — кнопка неактивна с подсказкой; обработчик pauseUser в разметке ровно один */
   +'</div>';
  if(expandedDrv===String(d.id))h+=drvHist(d);
  h+='</div>';
@@ -4479,12 +4691,14 @@ function render(){
  $('firedList').innerHTML=showFired?(fired.length?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span style="font-size:17px;font-weight:700">${phoneLink(u.phone)}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" onclick="expandDrv('${safeId(id)}')">📄 История</button><button class="btn sm green" style="margin-left:auto" onclick="hireUser('${safeId(id)}')">Вернуть на линию</button></div>${expandedDrv===String(id)?drvHist(firedArch(id)):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>'):''; /* v156-fix11 (AUD-21): профиль уволенного сохраняется — кнопки «Удалить» в fired-списке нет (только «Вернуть на линию») */
  const pend=Object.entries(USERS).filter(([id,u])=>u&&u.status==='pending');
  $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>{return `<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${reqRoleLabel(u)}</b></div><div class="stat"><span>Телефон</span><b>${phoneLink(u.phone)}</b></div>${reqRoleOf(u)==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${esc(bdFmt(u.birth))}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div><div class="btnrow"><button class="btn" onclick="approveUser('${safeId(id)}')">Одобрить</button><button class="btn red" onclick="rejectUser('${safeId(id)}')">Отклонить</button></div></div>`;}).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
- const act=S.orders.filter(o=>!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
- const done=S.orders.filter(o=>o.status==='done'||o.status==='dec').sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
- const dec=S.orders.filter(o=>o.status==='dec'&&new Date(o.created).toDateString()===new Date().toDateString());
+ /* v156-fix12 (A2): активные/закрытые — одним проходом; неиспользуемая const dec удалена */
+ const act=[],done=[];
+ for(let _i=0;_i<S.orders.length;_i++){const _o=S.orders[_i];if(!_o)continue;if(_o.status==='done'||_o.status==='dec')done.push(_o);else act.push(_o);}
+ act.sort((a,b)=>b.created-a.created);
+ done.sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
  $('lineBox').innerHTML=S.drivers.filter(d=>d.onShift&&!drvPaused(d)).map(d=>{
  const did=safeId(d.id);
- const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
+ const busy=busyByDrv[String(d.id)]; /* v156-fix12 (A2): из карты активных заказов (было S.orders.find на каждого водителя) */
  let st,row2='';
  if(!busy){st='<span class="pill" style="background:#28402a;color:#7ee08a">свободен</span>';}
  else{
@@ -4509,11 +4723,21 @@ function render(){
  try{dispTabsSync();}catch(e){} /* v156-fix3 (P3/P4): скрыть «Сводка»/«Заявки»/«Суммы» у disp без chief-флага */
  const _d=new Date();_d.setHours(0,0,0,0);const _day0=_d.getTime();
  const _m=new Date();_m.setDate(1);_m.setHours(0,0,0,0);const _mon0=_m.getTime();
- const _rs=(from)=>{const taken=S.orders.filter(o=>o.created>from&&o.status!=='dec').length;
-  const dn=S.orders.filter(o=>o.status==='done'&&(o.doneT||o.created)>from);
-  const dcn=S.orders.filter(o=>o.status==='dec'&&o.created>from).length;
-  return {t:taken,dn:dn.length,dc:dcn,rv:dn.reduce((s,o)=>s+oTotal(o),0)};};
- const _s1=_rs(Math.max(_day0,S.statsResetDay||0)),_sM=_rs(Math.max(_mon0,S.statsResetMon||0)),_sA=_rs(S.statsReset||0);
+ /* v156-fix12 (A2/AUD-42): сводка «сегодня/месяц/всё» — одним проходом по S.orders вместо 9 filter/reduce-проходов.
+    Семантика _rs прежняя: t — created>from и статус не dec; dn/rv — done с (doneT||created)>from; dc — dec с created>from. */
+ const _rsFrom=[Math.max(_day0,S.statsResetDay||0),Math.max(_mon0,S.statsResetMon||0),S.statsReset||0];
+ const _rsAcc=[{t:0,dn:0,dc:0,rv:0},{t:0,dn:0,dc:0,rv:0},{t:0,dn:0,dc:0,rv:0}];
+ for(let _i=0;_i<S.orders.length;_i++){
+  const _o=S.orders[_i];if(!_o)continue;
+  const _cr=_o.created,_st=_o.status,_dt=(_o.doneT||_o.created);
+  for(let _p=0;_p<3;_p++){
+   const _from=_rsFrom[_p],_a=_rsAcc[_p];
+   if(_cr>_from&&_st!=='dec')_a.t++;
+   if(_st==='done'&&_dt>_from){_a.dn++;_a.rv+=oTotal(_o);}
+   if(_st==='dec'&&_cr>_from)_a.dc++;
+  }
+ }
+ const _s1=_rsAcc[0],_sM=_rsAcc[1],_sA=_rsAcc[2];
  const _row=(t,v)=>`<div class="stat"><span>${t}</span><b>${v}</b></div>`;
  const _rst=(k)=>`<div style="display:flex;gap:8px;margin-top:4px">${profile.chief?`<button class="btn sm gray" onclick="setStatsReset('${k}')">🔄 Сброс</button>`:''}</div>`;
  $('summaryBox').innerHTML=`<div class="card"><div class="h2">За сегодня</div>${_row('Принято',_s1.t)}${_row('Выполнено',_s1.dn)}${_row('Отменено',_s1.dc)}${_row('Выручка',_s1.rv+' ₽')}${_rst('day')}</div>`
@@ -4521,10 +4745,10 @@ function render(){
  +`<div class="card"><div class="h2">За всё время</div><div style="color:#8b93a7;font-size:12px;margin-bottom:4px">счёт с: ${(S.statsReset||0)?(fmtD(S.statsReset)+' '+fmtT(S.statsReset)):'самого начала'} · заказы в истории не удаляются</div>${_row('Принято',_sA.t)}${_row('Выполнено',_sA.dn)}${_row('Отменено',_sA.dc)}${_row('Выручка',_sA.rv+' ₽')}${_rst('all')}</div>`;
  $('sumsBox').innerHTML=(S.drivers.length?S.drivers.map(d=>{
   const hc=d.histClear||0;
-  const wk=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
-  const pay=wk.reduce((s,o)=>s+oTotal(o)-drvCommission(o,drvRateOf(d)),0);
-  const wsum=wk.reduce((s,o)=>s+(+o.waitFee||0),0);
-  const comm=wk.reduce((s,o)=>s+drvCommission(o,drvRateOf(d)),0);
+  const _agg=doneAgg[String(d.id)]||{pay:0,wsum:0,comm:0}; /* v156-fix12 (A2): агрегат из одного прохода выше (было filter+3 reduce на каждого водителя) */
+  const pay=_agg.pay;
+  const wsum=_agg.wsum;
+  const comm=_agg.comm;
   const paidC=(+d.paidComm||0);
   const restC=Math.max(0,comm-paidC);
   return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+drvRateOf(d)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${safeId(d.id)}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${safeId(d.id)}')">🔄 Сброс</button></div></div>`;
@@ -6612,7 +6836,10 @@ let GEO_DEBOUNCE_MS=700;
 let GEO_RATE_MS=1000;
 let GEO_TIMEOUT_MS=5000;
 let GEO_UA='TaxiRozhdestveno/156 (chistp007@mail.ru)';
-let geoLastReqAt=0, geoChain=Promise.resolve(), geoFailStreak=0, geoAlertSent=false;
+/* v156-fix12 (A6/AUD-47): дедупликация тревоги геокодера — не чаще одного раза в окно GEO_ALERT_DEDUP_MS;
+   geoAlertAt (время последней записи тревоги) НЕ сбрасывается geoFailReset — окно живёт между сериями ошибок. */
+const GEO_ALERT_DEDUP_MS=10*60*1000;
+let geoLastReqAt=0, geoChain=Promise.resolve(), geoFailStreak=0, geoAlertSent=false, geoAlertAt=0;
 let zoneAutoSeqNew=0, zoneAutoSeqEdit=0, zoneAutoTimerNew=null, zoneAutoTimerEdit=null, zoneEditAutoVal='';
 /* v156-fix10 (AUD-15): токен актуальности поднимается НА КАЖДЫЙ ввод/смену флага/очистку (до дебаунса),
    а pending-токен показывает, что актуальный авторасчёт ещё отложен/в полёте (сохранение блокируется). */
@@ -6623,7 +6850,7 @@ function zoneAutoBusyEdit(){return !zoneEditManual&&(zoneAutoTimerEdit!=null||!!
 const ZONE_NO_HINT='нет зоны — введи цену вручную';
 function geoNormKey(s){return String(s==null?'':s).toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();}
 function geoCacheRead(){try{const raw=(typeof localStorage!=='undefined')?localStorage.getItem(GEO_CACHE_KEY):null;const o=raw?JSON.parse(raw):{};return (o&&typeof o==='object'&&!Array.isArray(o))?o:{};}catch(e){return {};}}
-function geoCacheGet(addr){const k=geoNormKey(addr);if(!k)return null;const o=geoCacheRead();const v=o[k];if(Array.isArray(v)&&v.length>=2){const la=+v[0],lo=+v[1];if(isFinite(la)&&isFinite(lo))return [la,lo];}return null;}
+function geoCacheGet(addr){const k=geoNormKey(addr);if(!k)return null;const o=geoCacheRead();const v=o[k];if(Array.isArray(v)&&v.length>=2){const la=+v[0],lo=+v[1];if(isFinite(la)&&isFinite(lo)){geoFailReset();return [la,lo];}}return null;} /* v156-fix12 (A6/AUD-47): кэш-хит — осмысленный успешный ответ, сбрасываем серию ошибок */
 function geoCachePut(addr,coords){try{const k=geoNormKey(addr);if(!k||!coords||coords.length<2)return;const o=geoCacheRead();o[k]=[+coords[0],+coords[1]];const ks=Object.keys(o);if(ks.length>GEO_CACHE_MAX){for(let i=0;i<ks.length-GEO_CACHE_MAX;i++)delete o[ks[i]];}if(typeof localStorage!=='undefined')localStorage.setItem(GEO_CACHE_KEY,JSON.stringify(o));}catch(e){}}
 function geoBuildUrl(addr){const q=String(addr||'').trim()+', Рождествено, Самарская область';return 'https://nominatim.openstreetmap.org/search?format=jsonv2&q='+encodeURIComponent(q)+'&viewbox=49.95,53.30,50.15,53.19&bounded=1&limit=1&addressdetails=0&accept-language=ru';}
 function geoNominatimFetch(addr){
@@ -6650,11 +6877,16 @@ function geoNominatimFetch(addr){
 function geoFailReset(){geoFailStreak=0;geoAlertSent=false;}
 function geoFailNote(err){
  const e=String(err||'');
- if(e==='notfound'||e==='bad_json')return; /* пустой/непонятный ответ — не сетевая тревога */
+ /* v156-fix12 (A6/AUD-47): notfound/bad_json — не сетевая ошибка, а нормальный ответ геокодера:
+    сбрасываем серию (раньше streak оставался и «сеть, notfound, сеть, notfound, сеть» ложно давала тревогу). */
+ if(e==='notfound'||e==='bad_json'){geoFailReset();return;}
  geoFailStreak++;
  if(geoFailStreak>=3&&!geoAlertSent){
+  const _now=Date.now();
   geoAlertSent=true;
-  try{rootDb.child('orders/_alerts/geo').set({t:Date.now(),n:geoFailStreak,err:e.slice(0,120)});}catch(e2){}
+  if(geoAlertAt&&(_now-geoAlertAt)<GEO_ALERT_DEDUP_MS)return; /* окно дедупа: повторную тревогу не пишем */
+  geoAlertAt=_now;
+  try{rootDb.child('orders/_alerts/geo').set({t:_now,n:geoFailStreak,err:e.slice(0,120)});}catch(e2){}
  }
 }
 function geoRateWait(){
@@ -6681,12 +6913,13 @@ async function zoneSuggestPriceAsync(fromName,toName){
  const from=String(fromName==null?'':fromName).trim();
  if(!from)return {ok:false,reason:'empty'};
  let z=null;try{z=zoneFindForPoint(from);}catch(e){z=null;}
- if(z)return zoneResFrom(z,'point'); /* гео-точка найдена и в зоне -> запрос Nominatim НЕ делается */
+ if(z){geoFailReset();return zoneResFrom(z,'point');} /* гео-точка найдена и в зоне -> запрос Nominatim НЕ делается; v156-fix12 (A6): успех сбрасывает серию ошибок */
  let coords=null;try{coords=await zoneGeocode(from);}catch(e){coords=null;}
  if(coords){let zg=null;try{zg=zoneFindByCoords(coords);}catch(e){zg=null;}if(zg)return Object.assign(zoneResFrom(zg,'geocode'),{coords:coords});}
  return {ok:false,reason:'no_zone'};
 }
 function zoneScheduleAutoNew(){
+ try{geoFailReset();}catch(e){} /* v156-fix12 (A6/AUD-47): адрес изменил пользователь (input) — новая серия ошибок; retry того же адреса идёт через zoneAutoPriceNew и streak не сбрасывает */
  if(zoneAutoTimerNew){clearTimeout(zoneAutoTimerNew);zoneAutoTimerNew=null;}
  zoneAutoPendNew=++zoneAutoSeqNew; /* v156-fix10 AUD-15: старый ответ (геокод/зона) становится неактуальным сразу */
  if(!zoneNewManual){
@@ -6699,6 +6932,7 @@ function zoneScheduleAutoNew(){
  zoneAutoTimerNew=setTimeout(()=>{zoneAutoTimerNew=null;try{zoneAutoPriceNew();}catch(e){}},GEO_DEBOUNCE_MS);
 }
 function zoneScheduleAutoEdit(){
+ try{geoFailReset();}catch(e){} /* v156-fix12 (A6/AUD-47): смена адреса в форме редактирования — новая серия ошибок */
  if(zoneAutoTimerEdit){clearTimeout(zoneAutoTimerEdit);zoneAutoTimerEdit=null;}
  zoneAutoPendEdit=++zoneAutoSeqEdit; /* v156-fix10 AUD-15 */
  if(!zoneEditManual){
@@ -7024,8 +7258,8 @@ function zoneMapCardOpen(id){
    +'<div class="stat"><span>Цена</span><b>'+esc(zonePriceStr(z.price))+' ₽</b></div>'
    +'<div class="stat"><span>Тип</span><b>'+(z.type==='circle'?('Круг, радиус '+Math.round(z.r)+' м'):('Полигон, вершин '+z.pts.length))+'</b></div>';
   if(zoneIsChiefDisp()){
-   h+='<div class="btnrow"><button class="btn sm" onclick="zoneGotoEditFromMap(\''+esc(z.id)+'\')">✏️ Редактировать</button>'
-    +'<button class="btn sm red" onclick="zoneDeleteFromMapCard(\''+esc(z.id)+'\')">🗑 Удалить</button>'
+ h+='<div class="btnrow"><button class="btn sm" onclick="zoneGotoEditFromMap(\''+safeId(z.id)+'\')">✏️ Редактировать</button>'
+ +'<button class="btn sm red" onclick="zoneDeleteFromMapCard(\''+safeId(z.id)+'\')">🗑 Удалить</button>'
     +'<button class="btn sm gray" onclick="closeOvl()">Закрыть</button></div>';
   }else{
    h+='<div class="btnrow"><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>';
@@ -7036,6 +7270,7 @@ function zoneMapCardOpen(id){
 function zoneGotoEditFromMap(id){
  try{closeOvl();}catch(e){}
  if(!zoneIsChiefDisp())return;
+ id=safeId(id); /* v156-fix12 (C3): id зоны из onclick — только безопасный алфавит */
  let need=true;
  try{need=!(typeof mapEditMode!=='undefined'&&mapEditMode);}catch(e){}
  try{
@@ -7059,6 +7294,7 @@ function zoneEnterZoneEditorFor(id){
 }
 function zoneDeleteFromMapCard(id){
  try{
+  id=safeId(id); /* v156-fix12 (C3) */
   const r=zoneDeleteById(id);
   if(r&&typeof r.then==='function'){r.then(res=>{if(res&&res.ok){try{closeOvl();}catch(e){}}});}
   else if(r&&r.ok){try{closeOvl();}catch(e){}}
