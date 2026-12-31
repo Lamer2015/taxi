@@ -1,30 +1,207 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) + v156-fix10 (all-раздача через копии/offer, устойчивость очереди/моста, гонки eSave/eDrv, серверный wait-clamp, AUD-15/16/17/18/25/26) — 31.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) + v156-fix10 (all-раздача через копии/offer, устойчивость очереди/моста, гонки eSave/eDrv, серверный wait-clamp, AUD-15/16/17/18/25/26) + v156-fix11 (устойчивость/безопасность P1: FCM-гигиена выхода, увольнение вместо удаления, MAX fail-closed/привязки, TLS/webhook, ETag/кэш/ретенция, lease, FCM-ретраи, слушатели ≤8, A1-7, confirm отмены, сериализация) — 31.12.2026
 ====================================================
 
-СОСТАВ ПАРТИИ fix10 (файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
+СОСТАВ ПАРТИИ fix11 (файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
   Для GitHub (main) одной партией: index.html + max_bridge.py + этот RELEASE_NOTES.txt.
-  Render перезапустится сам после коммита max_bridge.py (проверить healthz). Правила v8 уже опубликованы и в fix10 НЕ менялись.
-  Для проверки/отчёта (не деплой): REPORT_FIX10.md, test_v156_fix10.js, bridge_test8.py, run_summary_fix10.log.
+  Render перезапустится сам после коммита max_bridge.py (проверить healthz и новые строки лога «Чтение: …» / «Раздача: …»).
+  Правила v8 уже опубликованы и в fix11 НЕ менялись; в партию не входят.
+  Для проверки/отчёта (не деплой): REPORT_FIX11.md, QA_FIX11.md, test_v156_fix11.js, bridge_test9.py, run_summary_fix11.log.
 
-  ВАЖНО (сверено с main 31.12.2026): на main сейчас fix9 — index.html 392253 / a844a9ad…; max_bridge.py 129015 / d680b262…;
-  fix10 в main НЕ залит. Эта партия — fix10 поверх fix9 (index и мост).
-  ДО КОММИТА/ДЕПЛОЯ ПРОВЕРИТЬ В RTDB: taxi_rozh/settings/dispatchMode = 'all' или 'queue'. Если узла/поля нет или значение
-  неверное — мост fix10 по AUD-10 ОСТАНОВИТ раздачу (цикл пропускается, очередь/предложения сохраняются; причина в логе «Раздача: …»).
-  Правила v8 и порядок «index → правила» из fix9 остаются в силе; v8 уже опубликованы, заново не заливать.
+  ВАЖНО (сверено с main 31.12.2026): на main сейчас fix10 (коммит 89b57bf): index.html 427031 / ddcebc97…; max_bridge.py 223757 / 44e8c028…;
+  RELEASE_NOTES.txt 173366 / 33bf22a7…; ver.json {"v":156}. Fix11 в main НЕ залит. Эта партия — fix11 поверх fix10.
+  ДО КОММИТА: убедиться, что taxi_rozh/settings/dispatchMode='all' или 'queue' по-прежнему есть (fix10 AUD-10; иначе раздача встанет).
+  Новые env НЕОБЯЗАТЕЛЬНЫ (дефолты): Q_CACHE_TTL_SEC=7, Q_RETENTION_DAYS=14 (0 — выключить), Q_LEASE=1 (0 — выключить), Q_LEASE_TTL_MS=30000,
+  WEBHOOK_RATE_LIMIT=30 (POST /webhook в минуту на TCP-peer), WEBHOOK_RATE_WINDOW=60, Q_USERS_SPLIT=0 (1 — читать taxi_users без bot-узла;
+  см. вопросы). Обязательных новых env нет; секреты/URL не менялись.
 
   файл              размер   sha256                                                             прим.
-  index.html        427031   ddcebc97d927c66c455c37faa73d4c9ba6c07089c86e5edd87b0bbc94e5934b8   APP_V=156; LF 6860, CR 0, без BOM, БЕЗ финального \n; 6861 строка; v156 + fix1..fix10
-  max_bridge.py     223757   44e8c02899eb5cd7ba08a804f49e0926e42fd4b140ca0a315ecb14a1cc2cd187   LF 4483, CR 0, без BOM, с финальным \n; 4484 строки; v156 + fix1..fix10; Render подхватит сам
-  RELEASE_NOTES.txt (этот файл) — обновлён; его паспорт (байты/sha256/LF/BOM/final NL) — в REPORT_FIX10.md.
+  index.html        474636   6f25f7eee660937716b1db20455d117685bb54755d6cbafdfd2006c81db344d5   APP_V=156; LF 7489, CR 0, без BOM, БЕЗ финального \n; 7490 строк; v156 + fix1..fix11
+  max_bridge.py     286709   afa3bd613e2488f07ba0dd775df8ee60a8015622bc8e038611074eef5e66d53e   LF 5467, CR 0, без BOM, с финальным \n; 5468 строк; v156 + fix1..fix11; Render подхватит сам
+  RELEASE_NOTES.txt (этот файл) — обновлён; его паспорт (байты/sha256/LF/BOM/final NL) — в REPORT_FIX11.md.
   ver.json           10   9e6cc8bcd826a77ca003f0180d591c4c958e23c75d83df388f3b23744310b5ba   {"v":156}\n — не менялся
-  fb_rules_v8.json   39532  24c62b52a21abb700c36a752a0b3daaf270547ebfc49cdadaef930e6ba4e4cb6   НЕ менялся, уже опубликован; в партию fix10 не входит
+  fb_rules_v8.json   39532  24c62b52a21abb700c36a752a0b3daaf270547ebfc49cdadaef930e6ba4e4cb6   НЕ менялся, уже опубликован; в партию fix11 не входит
 
   НЕ менялись (заливать НЕ нужно):
   sw.js 2361 2c44a51a…; config.json 540 41589708…; track.html 6193883a…; manifest.json b7b207f0…; roads.json c97ff720…;
-  ROUTES_RAW (B10), APP_V=156, FCM/VAPID, MAX-подписка/webhook, секреты/env Render — не трогались; новых env нет
-  (Q_ACTIVE_OFFERS_MAX — необязательный env, дефолт 10).
-  Защищённые блоки v153-fix1: 7/7 байт-в-байт с fix9 (money, mergeDrv — тело не менялось, фильтр обёрткой _mergeDrvOrig ВНЕ блока,
+  ROUTES_RAW (B10), APP_V=156, FCM/VAPID, MAX-подписка/webhook URL, секреты/env Render — не трогались.
+  Защищённые блоки v153-fix1: 7/7 байт-в-байт с fix10 (money, mergeDrv — тело не менялось, фильтр обёрткой _mergeDrvOrig ВНЕ блока,
   trackTgtOf..onTrackLive, ROUTES_RAW, ordersValToArr..ordersMapJson, loadDrv..dispSyncNow, parseOrderPrice..priceHintSet).
+
+ДОПОЛНЕНИЕ v156-fix11: устойчивость/безопасность P1 (AUD-20/21/27/28/29/30/33/34/35/36/44/45, админ-действия A1-7, confirm отмены, сериализация, lease, ретраи) — 31.12.2026:
+  БАЗА: fix10 (main: index 427031 ddcebc97…, bridge 223757 44e8c028…, notes 173366 33bf22a7…; коммит 89b57bf; правила v8 опубликованы).
+  Изменены index.html, max_bridge.py, RELEASE_NOTES.txt; добавлены test_v156_fix11.js (250 проверок), bridge_test9.py (94), REPORT_FIX11.md,
+  QA_FIX11.md (независимая приёмка). fb_rules_v8.json, sw.js, config.json, track.html, manifest.json, roads.json, ROUTES_RAW, APP_V=156,
+  ver.json, FCM/VAPID, MAX-подписка/webhook URL, секреты/env Render — не менялись.
+  ПРАВИЛА v8 НЕ МЕНЯЛИСЬ; новые пути проверены симулятором (100 фактов, 0 неожиданных): бот МОЖЕТ писать taxi_users/<BOT>/maxState/lease и
+  maxState/archive/<id> (maxState — свободное поддерево); taxi_rozh/orders_archive и taxi_rozh/queueState — DENY; бот может удалять
+  taxi_rozh/orders/<id> и drv-копии; водитель может удалять СВОИ fcmTokens/<key> (fcmDead self-write — DENY, клиент его не пишет);
+  taxi_users/<uid>/fired:true — DENY ($other), даже chief; non-chief disp читает только role/status/hasDocs поштучно.
+
+  A. ПРИЛОЖЕНИЕ (index.html): FCM-ГИГИЕНА, УВОЛЬНЕНИЕ, LEGACY+_alerts, СЛУШАТЕЛИ, XSS-ТЕСТЫ, A1-7, CONFIRM, СЕРИАЛИЗАЦИЯ
+  01. AUD-20 (FCM-токен и выход). Согласие теперь per-uid: taxiPushOn:<uid>; владелец локального токена — taxiPushUid/taxiPushTok
+      (старый глобальный taxiPushOn не читается и удаляется). При выходе (logoutAndReload → _logoutFlow, а также rejected/fired в
+      afterLogin, блокировки, удаление профиля, onUsersSelfErr, _dispSelfBlock, внешний onAuthStateChanged) pushLogoutCleanup():
+      удаляет ТЕКУЩИЙ токен устройства из taxi_users/<uid>/fcmTokens/<key> (и дубли с тем же token), best-effort вызывает
+      messaging.deleteToken() (таймаут 2.5 с), чистит локальные taxiPushUid/taxiPushTok и per-uid флаг; fcmDead НЕ пишется.
+      logoutAndReload: cleanup → await signOut → reload; при ошибке signOut — alert и БЕЗ reload. pushRegister пишет per-uid согласие;
+      pushAutoRefresh читает только taxiPushOn:<uid> и сохраняет токен лишь если он принадлежит текущему uid (taxiPushUid===uid
+      и/или токен уже есть в fcmTokens uid); чужой токен не сохраняется (foreign_token + warn). UI push не добавлялся.
+  02. AUD-21 (увольнение вместо удаления). Для uid-водителей «Удалить» заменено на «Уволить» (dismissUser/deleteUser): пишутся
+      status='fired' + firedAt + events (act «уволен»), профиль НЕ удаляется (usersDb.remove для uid не вызывается). Поле
+      fired:true в taxi_users записать нельзя (DENY правил v8) — отдельный вопрос Павлу. Confirm: «Уволить водителя «…»? Доступ
+      блокируется, вход невозможен. Данные профиля сохраняются.»; alert: «Водитель уволен: доступ блокируется, вход невозможен.
+      Данные профиля сохраняются». В «Отстранённых» только «Вернуть на линию» (кнопки «Удалить» нет); fireUser как функция сохранён,
+      но кнопка «Отстранить» из UI убрана. Ручные водители (uid=null) удаляются как раньше (карточка + архив drv/me). afterLogin
+      при fired/rejected показывает blocked/rejected, НЕ создаёт pending и делает signOut после чистки FCM (при возврате ok нужен
+      повторный вход). Уволенный может быть возвращён кнопкой «Вернуть на линию» (отдельного «навсегда» без правки правил нет).
+  03. AUD-33 (legacy + _alerts). _fmtOfRaw: объект без _meta с _-ключами (или только числовыми ключами) → 'legacy_obj'
+      (v2/locked/unknown сохранены). _dispSave для legacy_obj пишет per-order через rootDb.update(_v2OrderPaths/_v2DriverPaths)
+      (не legacy-транзакция), _alerts не трогает; при смене формата legacy→legacy_obj в _sendLegacyNode тоже update. _alerts
+      игнорируется ordersValToArr, legacy-записи показываются, запись диспетчера НЕ останавливается.
+  04. AUD-35 (слушатели диспетчера). Введён реестр _liveOn/_liveOff/_liveOffAll, listenerInventory()/listenerCount(),
+      window.__taxiListeners/__taxiListenerCount. .info/connected заменён на navigator.onLine + online/offline (netbar/refreshS);
+      .info/serverTimeOffset — once + период 60 с + online (без .on). Постоянные слушатели: taxi_users/<uid> (fix10 AUD-18 self),
+      taxi_users root — ТОЛЬКО chief; orders, drivers, drv, settings. Нет: всего track, statsReset*, geo, zones, safe-слушателей.
+      Non-chief safe-поля role/status/hasDocs — поштучные once (подключение/смена drivers/панель/таймер 45 с). statsReset* — once при
+      входе/открытии «Сумм»/online; geo/zones — once при входе/открытии карты/online/после действий. Track — точечные
+      track/<orderId>/<trackKey> только для acc/way с trackKey (syncTrackWatch), переподписка при смене набора/ключа; T_LIVE —
+      только активные поездки; detachLive снимает всё. ИТОГО: chief 6 (покой)/7 (1 поездка)/8 (2); non-chief 5/6/7; при 3+
+      активных поездках у chief 9 (1 на поездку); .info — 0; водитель — 2 (users/<uid>, drv/<uid>). Остаточное: вход диспетчера
+      по-прежнему делает один rootDb.once('value') (весь taxi_rozh) — не входило в лимит слушателей, кандидат в fix12.
+  05. AUD-36 (XSS-тесты, частично). Добавлен safeId() для id в onclick/option-атрибутах (orderCard, drvList/firedList/reqList,
+      lineBox, drvCardOpen, drvHist, sumsBox, drvInfo, селекторы, maxBindModal); showDocOne строит img через createElement/src.
+      Реальных дыр в экранировании полей не найдено. В test_v156_fix11.js — XSS-блок 128 проверок (12 payload × 10 функций/экранов)
+      + QA-зонд 30 payload (34 OK). Полный rules-unit-testing/эмулятор — fix12 (симулятор правил уже в прогоне).
+  06. A1-7 (админ-действия). approveUser, rejectUser, fireUser, hireUser, pauseUser, resumeUser, deleteUser/dismissUser, drvCardSave,
+      approvePend, rejectPend, resetDrv, setRate, markPaid, setStatsReset, addManualDrv, drvModalDo, toggleShift (диспетчер),
+      settingsWrite (busy по key), setDispatchMode (_modeBusy) — async-результат {ok,...} с busy-замком _adminLock, понятным alert
+      при сбое и откатом локального состояния. save()/_dispSave() возвращают промис {ok,failed}; собраны все записи (orders,
+      drivers, legacy-транзакции, drv-пути, stats). approveUser и dismissUser: сначала taxi_users, потом список водителей; при
+      сбое — откат + alert. oSave/eDel тоже ждут save(snap) с откатом. Остаточное: в старых оптимистичных fireUser/hireUser/
+      approvePend возможна частичная запись users+drivers (fireUser из UI убран; hireUser лечится live-снимком; approvePend —
+      остаточный риск). Полная атомарность — fix12.
+  07. Confirm отмены. Текст ровно «Отменить заказ №<id>?»: в eDel — после свежего чтения/проверок перед записью dec; в setStatus
+      при st==='dec' (водитель и диспетчер) и в decline. rejectOrder (отказ от предложения) confirm не показывает. Отказ в confirm →
+      ничего не пишется, форма остаётся; для done/dec confirm не показывается.
+  08. Сериализация быстрых водительских действий. _drvChainRun + _drvChainBusy/_drvEpoch; _drvBumpEpoch() при любом откате/
+      ошибке _drvHandleWrites — устаревшие queued-действия пропускаются, busy не уходит в минус. Свободная очередь — синхронное
+      выполнение/возвраты (waitStartStop/waitResumeStop → boolean, setStatus → промис), занятая — очередь. Гарды _statusAllowed:
+      acc только из new, way только из acc, done только из acc/way, dec из любого нетерминального; прочие переходы — no-op без
+      записей. Покрыты setStatus, markOnSite, acceptEta, waitStartStop/waitResumeStop, rejectOrder, toggleShift, decline, sSave/pend,
+      trackDeny. Закрыты два дефекта, найденных QA (way/wait после отката; busy-underflow после epoch-фикса).
+
+  B. МОСТ (max_bridge.py): MAX-ПРИВЯЗКИ, TLS, WEBHOOK
+  09. AUD-27/28 (MAX fail-closed). Валидная привязка = chats[chat]["uid"] есть в taxi_users, role='drv', status='ok', не fired.
+      max_link_skip fail-closed: unbound / users не прочитан / ручной m… / удалён / chief/disp / paused/fired/pending → пропуск.
+      _q_chat_onshift: нет uid или drv не прочитан → False; _q_filter_push_tokens без drv → []; _q_members — только валидные
+      drv/ok. Все рассылки (queue, all targets, legacy, broadcast-free, гео-приоритет) используют эти фильтры; при непрочитанных
+      users/drv заказ не помечается seen, ждёт. /start <uid> и bot_started.payload: только валидный uid водителя (role drv/status
+      ok); chief/disp/pending/fired/paused/неизвестный/ручной m… → отказ одним сообщением, старая привязка НЕ меняется (читается
+      только taxi_users/<uid>). Успех: старый uid чата снимается, дубли uid с других чатов снимаются, лог «MAX: чат X
+      перепривязан с A на B», одно сообщение об успехе. /start без кода и bot_started без payload: чат сохраняется как
+      «ожидает привязки» (без uid), получает одну строку «Отправь /start с кодом из приложения», заказов не получает; «начать»/
+      «привет»/«/help»/«помощь»/help — только инструкция, подписку не создают; троттлинг 60 с на чат. send_driver_notice — только
+      валидным водителям; ручные m…/paused/fired/chief → (0,0) + лог. Старые тесты (T27, T14, ручные MAX) обновлены намеренно.
+  10. AUD-29 (TLS). Ветка _ssl._create_unverified_context() удалена полностью. CERTIFICATE_VERIFY_FAILED (SSLCertVerificationError,
+      в т.ч. в URLError) → лог с точным текстом ошибки (без токена/заголовков), None, ровно 1 вызов urlopen, без повтора.
+      Ретраи max_call — только сетевые ошибки/таймауты (1 повтор, MAX_NET_PAUSE=1.0), сертификат проверяется; /updates не
+      ретраится; HTTP 5xx/429 в max_call не ретраятся (их повторяет SEND_RETRY уведомлений). Если у MAX на Render окажется
+      проблема с цепочкой — по промту вопрос Павлу (CA/пиннинг), сейчас отказ и лог.
+  11. AUD-30 (webhook/health). BridgeHTTPServer(ThreadingHTTPServer): daemon_threads, allow_reuse_address, request_queue_size=64;
+      Health.timeout=10 с. do_POST: путь → 404; rate-limit → 429; СЕКРЕТ ДО ТЕЛА (только X-Max-Bot-Api-Secret/X-Webhook-Secret и
+      ?secret=/?webhook_secret=; body-secret удалён) → 403 без чтения тела; затем Content-Length (невалидный → 400, >512 КБ → 413
+      без чтения); чтение тела (таймаут → 408, короткое/ошибка → 400); JSON → 400; enqueue → 200; внутренняя ошибка → 500.
+      Rate-limit: ≤30 POST /webhook за 60 с с TCP-peer (Lock+deque, скользящее окно), 429; X-Forwarded-For не доверяем; /healthz и /
+      не лимитируются; env WEBHOOK_RATE_LIMIT/WEBHOOK_RATE_WINDOW. do_GET: /healthz, /, /healthz?… → 200 «taxi bridge ok», прочее
+      → 404; POST не /webhook → 404. Логи: только имена (управляющие символы/переводы строк заменяются), значения/URL с секретом
+      не пишутся; 403/429/500 не светят секрет; 500 — только тип исключения.
+
+  C. МОСТ: ТРАФИК/КЭШ/РЕТЕНЦИЯ, LEASE, FCM-РЕТРАИ, ТРАНЗАКЦИОННОСТЬ
+  12. AUD-34/44 (чтение, кэш, бюджет). Инкрементальное чтение orders: node-wide Firebase ETag в реальном fb_get — X-Firebase-ETag:
+      true + If-None-Match; 304 → глубокая копия кэша (0 байт, GET=1), 200 → обновление кэша; подпути orders/<id> (fresh re-read)
+      читаются свежими без ETag/кэша; сигнатура fb_get(path) сохранена. TTL-кэш Q_CACHE_TTL_SEC=7 (env) для taxi_users,
+      taxi_rozh/drivers, taxi_rozh/drv: один GET на TTL, внутри цикла единый снимок; drv инвалидируется при записях моста под
+      taxi_rozh/drv; taxi_users не инвалидируется (bot-узел); ошибка чтения не подменяется устаревшим кэшем. _q_shift_counts — через
+      кэш. READ_STATS/read_stats_snapshot/read_stats_reset: GET и байты по категориям orders/order/users/drivers/drv/settings/other,
+      лог «Чтение: GET=…, X КБ …» раз в цикл. Замер на синтетике 300 done-заказов/3 водителя/all/lease: fix10-базовый снимок
+      61 498 Б/цикл; fix11 холодный 7 GET/61 613 Б; стабильный цикл 4 GET/123 Б (orders 1 GET/304/0 Б, settings 1, lease 2;
+      users/drivers/drv — 0) → −99.8 % объёма; TTL-истечение (8 с) — users/drivers/drv по 1 GET, orders 304; новый заказ — orders 200
+      + broadcast/копии/MAX. QA-замер: 7 GET/90.3 КБ → 6 GET/0.5 КБ (−99.4 %). Это синтетика, не замер прода.
+      Q_USERS_SPLIT=1 (opt-in, default 0): taxi_users читается shallow-ключами + профили по одному, БЕЗ bot-узла (архив не
+      скачивается): тест 99 Б вместо 22 КБ при 200 архивных. Решение о включении — за Павлом (см. вопросы).
+  13. Ретенция (AUD-34). Q_RETENTION_DAYS=14 (env; 0 — выключить), ≤20 переносов за цикл; момент закрытия = doneT (done) /
+      onCloseT (dec) / statusT / created. После wait-sweep, в конце цикла (all и queue): полная копия master в
+      taxi_users/<BOT_UID>/maxState/archive/<orderKey> (ключ percent-encoded; правила v8: maxState ALLOW, taxi_rozh/orders_archive
+      DENY — архив в bot-узел, правила не менялись) → удаление ВСЕХ drv-копий (снимок drv + drvId/offer.uid/offer.targets/asg/props,
+      включая не-назначенных) → удаление master; чистятся seen/asg/qst. Ошибка архива — master и копии остаются; ошибка копии —
+      master остаётся; ошибка master — повтор; всё идемпотентно. Open/свежие (≤14 дн.) и done без timestamp не трогаются.
+      ВАЖНО: приложение читает только taxi_rozh/orders → история старше 14 дней исчезнет из UI, «Суммы за всё время»/накопления/
+      комиссия изменятся; архив приложением не читается. Срок 14 дней — на согласование Павлу (см. вопросы).
+  14. Lease (мульти-инстанс). Узел taxi_users/<BOT_UID>/maxState/lease = {id,t(ms),ttl(30000)}; id = RENDER_INSTANCE_ID или
+      inst-<uuid12>; TTL 30 000 (env Q_LEASE_TTL_MS); heartbeat — PATCH подпути раз в цикл + read-back; Q_LEASE=0 — отключено
+      (всегда владелец); дефолт включён. Чужой живой lease → poll_orders не выполняется: нет offer/копий/queueState, orders не
+      читается, lease не перезаписывается; лог «lease: активен чужой инстанс …» (троттлинг 60 с); /healthz и webhook работают.
+      Просрочен/пуст → захват; heartbeat обновляет t; второй инстанс после TTL подхватывает; ошибка чтения/записи/read-back →
+      цикл пропущен (fail-closed). Lease/archive не попадают в ST; save_state PATCH (maxState) их сохраняет, load_state_fb
+      игнорирует. Нюансы: lease без fencing-token (узкая гонка), часы инстансов должны быть синхронны, ORDERS_SEC должен быть
+      <30 с (дефолт 8 с), новый инстанс подхватывает ≤ TTL + цикл.
+  15. AUD-45 (FCM-ретраи, MAX/push). fcm_send: FCM_RETRY_SLEEPS=(1,2) → 3 попытки с backoff на 5xx/429/сеть; 401 → сброс
+      access_token, переполучение, 1 повтор; 400 → 1 повтор без изменений, dead только при ПОВТОРНОМ 400 с явным UNREGISTERED/
+      INVALID_ARGUMENT (парсятся error.details[].errorCode/reason, error.errorCode/reason, body.errorCode/reason; общий
+      status=INVALID_ARGUMENT и текст «registration token» без кода dead НЕ делают); 404/410 — dead сразу; после исчерпания
+      ретраев 5xx/429/сеть — fail, не dead. Возврат {ok,dead,code,err,attempts}. MAX target-режим: SEND_RETRY=2 на чат +
+      сетевой повтор max_call (1, backoff 1 с); push — через fcm_send. При полном сбое доставки по каналу — тревога «ТРЕВОГА
+      доставка: заказ … канал MAX/push — не доставлено…» с троттлингом 60 с на (заказ, тип, канал). FCM dead не чистится;
+      частично неудавшиеся push не переотправляются на следующем цикле (остаток — fix12).
+  16. Транзакционность master-записей. _order_write(order_key, patch, merge_maps=False): скаляры + 6-ключевой queue-offer /
+      offer=None → один PATCH; broadcast-offer (targets/excluded/…) и waits/сокращающиеся карты → PUT подпути; merge_maps=True для
+      add-only rejectedBy/allExcluded при отказе/исключении → карта в общем PATCH. Применено: queue-отказы, all-отказы, all-«все
+      выбыли», all-manual-отказ, all-start. Осталось неатомарным: all-отказ/старт (PATCH карт + PUT broadcast-offer — 2 операции),
+      копия водителя + master, offer/props + queueState, ретенция (архив→копии→master); всё идемпотентно/с rollback/повтором.
+      Полная атомарность (multi-location PATCH/транзакции) — план fix12.
+
+  ТЕСТЫ v156-fix11: новые test_v156_fix11.js (250 OK) и bridge_test9.py (94 OK). Полный прогон 29 файлов: 1859 OK / 0 FAIL
+    (Python 660, Node 1199). Старые 27 файлов 1515 OK (Python 566, Node 949): Python — bridge_test..8 обновлены намеренно
+    (Q_LEASE=0/Q_CACHE_TTL_SEC=0/Q_RETENTION_DAYS=0 в стендах старых тестов; MAX fail-closed/ручные; webhook 403-до-тела/body-secret;
+    FCM 400-политика; T27; bridge_test5 переписан 32→38); Node — 11 старых файлов обновлены намеренно (test_v153_features,
+    test_v154_features 86→91, test_v154_fix1, test_v154_fix2, test_v154_fix2_t7, test_v155_features, test_v156_features,
+    test_v156_fix5, test_v156_fix7, test_v156_fix8, test_v156_fix10: per-uid FCM, «Уволить», safeId, сериализация, one-shot safe,
+    confirm, «Нельзя уволить»); test_v156_fix6/fix9 не менялись; остальные старые — без изменений ожиданий. Добавлены QA-зонды
+    (не входят в run_tests): qa_rules_facts 100 фактов/0 неожиданных, qa_listeners 26, qa_xss 34, qa_admin 140, qa_bridge 238 — 0 FAIL.
+    py_compile 10/10, node --check (3 inline + sw + track) OK, JSON 4/4; защищённые блоки 7/7 байт-в-байт с fix10; правила v8 не
+    менялись; sw/config/track/manifest/roads/ver/rules идентичны fix10.
+  Счётчики v156-fix11: index — _liveOn 10, _liveOff 10, listenerInventory 2, syncTrackWatch 7, pushLogoutCleanup 4, taxiPushOn: 2,
+    taxiPushUid 6, taxiPushTok 5, safeId 14, dismissUser 5, _adminLock 18, _drvChainRun 11, _drvEpoch 4, _drvBumpEpoch 3,
+    _statusAllowed 2, legacy_obj 6, _fmtOfRaw 17, _dispSave 4, pushAutoRefresh 3; добавлено 48 function-строк, заменено/удалено 9
+    (нетто +39 функций). max_bridge.py — lease_tick 2, RETENTION 14, Q_RETENTION_DAYS 10, Q_USERS_SPLIT 7, Q_CACHE_TTL_SEC 6,
+    READ_STATS 21, _fb_http_read 3, _retention_sweep 3, archive_path_for 2, _order_write 26, merge_maps 15, FCM_MAX_ATTEMPTS 3,
+    FCM_RETRY_SLEEPS 7, WEBHOOK_RATE_LIMIT 8, WEBHOOK_MAX_BODY 3, ThreadingHTTPServer 5, _bind_max_link_detail 4, _valid_drv_uid 4,
+    HINT_THROTTLE_SEC 5, MAX_CALL_ATTEMPTS 2; top-level def 174 (было 141; +40/−7). Diff: index fix10→fix11 hunks=163 +941 −312;
+    bridge fix10→fix11 hunks=119 +1217 −233.
+  ВОПРОСЫ/РИСКИ: (1) РЕТЕНЦИЯ 14 дней — согласовать: история >14 дн. исчезает из приложения, «Суммы за всё время»/накопления/
+    комиссия меняются, архив в bot-узле приложением не читается; возможно, нужен период больше/агрегаты/чтение архива. (2) Архив
+    лежит внутри taxi_users (maxState/archive) и скачивается при полном чтении taxi_users: оценка 200 старых заказов ≈22 КБ →
+    ~8 ГБ/мес, 1000 ≈110 КБ → ~40 ГБ/мес (может съесть выигрыш AUD-34). Митигация Q_USERS_SPLIT=1 (default 0; включить env?),
+    либо отдельный узел/правила/срок хранения архива (fix12). (3) Lease-узел — taxi_users/<BOT>/maxState/lease (taxi_rozh/queueState/lease
+    запрещён правилами); TTL 30 с, heartbeat раз в цикл, Q_LEASE=0; lease без fencing-token, ORDERS_SEC<30 с; подтвердить.
+    (4) Удаление Auth-аккаунта через Admin SDK на мосте (service account уже есть для FCM) — возможно как опция, по умолчанию
+    НЕ реализовано; нужна ли и какие права/триггер? (5) fired:true в taxi_users запрещён v8 → status='fired'+firedAt; уволенный
+    возвращается кнопкой «Вернуть на линию»; нужно ли отдельное «навсегда» (правка правил/поле)? (6) MAX: ручные m… больше не
+    получают MAX/push и не привязываются; unbound-чаты сохраняются без uid и получают только инструкцию; строгий role=drv/status=ok
+    (легаси-профили без role/status перестанут получать); body-secret удалён (внешние интеграции → 403), query ?secret= оставлен
+    (рекомендуется только заголовок). (7) Webhook rate-limit 30/мин считается по TCP-peer: на Render за прокси bucket может быть
+    общим на все вебхуки — мониторить 429/поднять WEBHOOK_RATE_LIMIT; ThreadingHTTPServer без верхнего предела потоков (fix12).
+    (8) Push: per-uid согласие; старый глобальный taxiPushOn игнорируется; UI включения push не возвращался — существующие
+    подписчики без нового opt-in авто-обновление не получат (push фактически выключится после выхода). Нужен ли UI/повторное
+    включение в fix12? (9) Слушатели: при 3+ активных поездках у chief 9 (6 базовых + по одному точечному на поездку); ≤8
+    выполнено для покоя/1–2 поездок; one-shot statsReset*/geo/zones/safe-поля могут отставать (до 45 с/до открытия панели);
+    вход диспетчера всё ещё делает rootDb.once('value') (весь taxi_rozh) — кандидат в fix12. (10) A1-7: частичная запись в
+    fireUser/hireUser/approvePend; полная атомарность — fix12. (11) FCM: fcmDead не чистится, частичные недоставки не
+    переотправляются; 3 попытки (1,2 с), при желании 1-2-4 с — 4 попытки. (12) MAX HTTP 5xx/429 в max_call не ретраятся (кроме
+    SEND_RETRY уведомлений); /updates без ретраев. (13) confirm добавлен и в водительскую отмену (setStatus dec) — подтвердить,
+    что это ожидаемо. (14) При увольнении/блокировке водитель разлогинивается после чистки FCM — при возврате ok нужен повторный
+    вход. (15) safeId вырезает символы вне [0-9A-Za-z_.-] в onclick/option id; нестандартные id могут не нажаться — валидация id
+    на запись в fix12. Полный rules-unit-testing и остальные P2 (AUD-38/39/40/41/42/43/46/47) — fix12.
 
 ДОПОЛНЕНИЕ v156-fix10: раздача/гонки/устойчивость (all-раздача через копии/offer, AUD-09/10/13/15/16/17/18/23/24/25/26/31/32/04, мелочи B-6/B-7/B-10/B-15) — 31.12.2026:
   БАЗА: fix9 (main: index 392253 / a844a9ad…, bridge 129015 / d680b262…; правила v8 опубликованы). Изменены index.html, max_bridge.py,
@@ -792,11 +969,11 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1504 OK / 0 FAIL; с учётом v156-fix1..v156-fix10):
-  Python (560): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 32, bridge_test6 33, bridge_test7 172 (+3 fix10; ранее 169; +25 групп T16, +10 fix2 T17/T18, +9 fix3 «торновое»/T19 таймаут из RTDB, +34 fix5 onShift/стоп/лог), bridge_test8 140 (НОВЫЙ fix10: all-копии/offer, N=10, wait-clamp, restore, режимы, ручные назначения).
-  Node (944): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
-    test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 86, test_v154_fix1 38,
-    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод), test_v156_fix7 44 (fix7: глазик пароля; статический счётчик полей обновлён под fix8), test_v156_fix8 68 (fix8: смена пароля в Настройках, спиннер/тост/очистка на authScr), test_v156_fix9 46 (fix9: P0-аудит, правила v8, XSS, safe-read; D5 в test_v154_features ожидает цену числом), test_v156_fix10 107 (НОВЫЙ fix10: AUD-13/15/16/17/18/25/26, all-режим, whitelist копий, mergeDrv).
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 1859 OK / 0 FAIL; с учётом v156-fix1..v156-fix11):
+  Python (660): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 38 (+6 fix11: fail-closed MAX/привязки/перепривязка/инструкция), bridge_test6 33, bridge_test7 172 (+3 fix10; ранее 169), bridge_test8 140 (fix10), bridge_test9 94 (НОВЫЙ fix11: MAX/TLS/webhook/ETag/кэш/ретенция/lease/FCM-ретраи/бюджет/транзакционность).
+  Node (1199): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
+    test_v153_scenario 22, test_v153_features 72, test_sw_v153 18, test_v154_features 91 (+5 fix11: увольнение FCM-выход A1-7), test_v154_fix1 38,
+    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (версии 156), test_v156_features 106 (+14 fix4), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод), test_v156_fix7 44 (fix7: глазик пароля; статический счётчик полей обновлён под fix8), test_v156_fix8 68 (fix8: смена пароля в Настройках, спиннер/тост/очистка на authScr), test_v156_fix9 46 (fix9: P0-аудит, правила v8, XSS, safe-read; D5 в test_v154_features ожидает цену числом), test_v156_fix10 107 (НОВЫЙ fix10: AUD-13/15/16/17/18/25/26, all-режим, whitelist копий, mergeDrv), test_v156_fix11 250 (НОВЫЙ fix11: AUD-20/21/33/35/36, A1-7, confirm, сериализация, слушатели ≤8).
   bridge_test7.py (172 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB» + T20-T27 fix5 «только на линии»/«стоп»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
     push всем, offer/queueState не пишутся); queue: предложение первому в списке (MAX+push только ему, текст «заказ предложен
     тебе», 60 сек), drvId+offer, копия в drv/u1/orders, queueState (lastDriver/lastIdx/proposals/expireAt), дедуп на повторе;
@@ -894,6 +1071,15 @@
     py_compile 9/9, node --check (3 inline + sw + track) OK, JSON 4/4 OK; защищённые блоки 7/7 байт-в-байт с fix9; правила v8 не менялись.
     diff index fix9->fix10: hunks=60 +615 -80; bridge fix9->fix10: hunks=118 +2173 -433 (см. ДОПОЛНЕНИЕ v156-fix10).
 
+  v156-fix11: новые test_v156_fix11.js (250 OK) и bridge_test9.py (94 OK); 29 файлов, 1859 OK / 0 FAIL (Python 660, Node 1199).
+    Обновлены намеренно: Python bridge_test.py..bridge_test8.py (Q_LEASE=0/Q_CACHE_TTL_SEC=0/Q_RETENTION_DAYS=0 в стендах старых тестов;
+    fail-closed MAX/ручные m…; webhook 403-до-тела/body-secret; FCM 400-dead; T27; bridge_test5 32→38); Node 11 файлов — test_v153_features,
+    test_v154_features (86→91), test_v154_fix1, test_v154_fix2, test_v154_fix2_t7, test_v155_features, test_v156_features, test_v156_fix5,
+    test_v156_fix7, test_v156_fix8, test_v156_fix10 (per-uid FCM, «Уволить», safeId, сериализация, one-shot safe, confirm); test_v156_fix6/fix9
+    не менялись. QA-зонды (не в run_tests): qa_rules_facts 100 фактов/0 неожиданных, qa_listeners 26, qa_xss 34, qa_admin 140, qa_bridge 238.
+    py_compile 10/10, node --check OK, JSON 4/4; защищённые блоки 7/7 байт-в-байт с fix10; правила v8 и sw/config/track/manifest/roads/ver не менялись.
+    diff index fix10->fix11: hunks=163 +941 -312; bridge fix10->fix11: hunks=119 +1217 -233 (см. ДОПОЛНЕНИЕ v156-fix11).
+
 ЧТО НЕ СДЕЛАНО / ОГРАНИЧЕНИЯ / ЧТО ИЗМЕНИЛОСЬ В ПОВЕДЕНИИ
   • Авто-назначение в приложении диспетчера (v154-fix2 T2) убрано: заказ без водителя всегда создаётся с drvId=null, раздачей
     управляет режим (all — рассылка всем активным, queue — карусель моста). Ручное назначение сохранено.
@@ -930,11 +1116,74 @@
     eSave без успешного свежего чтения не пишет; eDel перечитывает master до записи dec. eDel/openEdit асинхронные.
   • v156-fix10: target-режим MAX/push при сбое не ретраится (предложение уже в приложении); multi-instance Render без lease остаётся;
     быстрые серии водительских действий не сериализованы (редкий откат локального состояния) — кандидат в fix11.
+  • v156-fix11 (FCM/выход): согласие per-uid (taxiPushOn:<uid>), старый глобальный taxiPushOn не читается/удаляется; при выходе удаляется
+    текущий токен устройства из своих fcmTokens, вызывается deleteToken (best-effort), чистятся локальные taxiPushUid/taxiPushTok и флаг;
+    fcmDead клиент не пишет (правила v8 разрешают удаление своего fcmTokens/<key>, но не fcmDead). pushAutoRefresh сохраняет токен только
+    при владении им текущим uid; чужой токен не переносится. UI push не возвращался: существующие подписчики без нового opt-in
+    авто-обновление не получат (push фактически выключится после выхода) — вопрос о UI/повторе включения в fix12.
+  • v156-fix11 (увольнение): «Удалить» для uid-водителя = «Уволить»: status='fired'+firedAt+events, профиль сохраняется, usersDb.remove не
+    вызывается; fired:true в taxi_users записать нельзя (правила v8, $other). afterLogin для fired/rejected блокирует, pending не создаёт и
+    после чистки FCM разлогинивает (при возврате ok — повторный вход). Уволенный может быть возвращён «Вернуть на линию»; отдельного
+    «навсегда» без правки правил нет. Ручные водители (uid=null) удаляются как раньше.
+  • v156-fix11 (MAX): fail-closed — заказы получают только чаты с валидной привязкой uid (taxi_users role='drv', status='ok', не fired);
+    unbound/ручные m…/chief/disp/paused/fired/pending не получают; ручные m… больше не привязываются и не получают MAX/push; старые
+    привязки к m… не работают. /start и payload — только валидный водитель; неудачная попытка старую привязку не меняет; успешная
+    перепривязка снимает старый uid чата и дубли uid с других чатов. Unbound-чаты сохраняются в maxSubs без uid и получают только
+    инструкцию (троттлинг 60 с). Body-secret webhook удалён (403), query ?secret= оставлен (рекомендуется только заголовок).
+  • v156-fix11 (TLS/webhook): небезопасный TLS-контекст удалён; CERTIFICATE_VERIFY_FAILED → лог и отказ (1 вызов, без повтора);
+    ретраи max_call только сетевые (1 повтор); HTTP 5xx/429 в max_call и /updates не ретраятся. Webhook: ThreadingHTTPServer + timeout 10 с;
+    секрет проверяется ДО чтения тела (заголовки/query); 403 без чтения; тело ≤512 КБ; rate-limit 30 POST/мин на TCP-peer (X-Forwarded-For
+    не доверяем; на Render за прокси bucket может быть общим — мониторить 429/поднять WEBHOOK_RATE_LIMIT); /healthz и / — 200, прочее 404;
+    внутренняя ошибка 500; логи без значений секретов. Потоки не ограничены сверху (fix12).
+  • v156-fix11 (трафик/кэш): orders — node-wide ETag (X-Firebase-ETag/If-None-Match, 304 → кэш, 0 байт); taxi_users/drivers/drv — TTL-кэш 7 с
+    (Q_CACHE_TTL_SEC); свежесть onShift/статусов может отставать до TTL; READ_STATS/лог «Чтение: …». Q_USERS_SPLIT=1 (default 0) читает
+    taxi_users без bot-узла (архив не скачивается). Синтетика: стабильный цикл fix11 4 GET/123 Б против 61 498 Б fix10 (−99.8 %).
+  • v156-fix11 (ретенция): done/dec старше 14 дней (Q_RETENTION_DAYS) переносятся в taxi_users/<BOT>/maxState/archive/<id> (правила v8:
+    taxi_rozh/orders_archive DENY), затем удаляются master и все drv-копии; ≤20/цикл; ошибки не теряют заказ; без timestamp не трогаются.
+    СЛЕДСТВИЕ: история старше 14 дней исчезает из приложения (оно читает только orders), «Суммы за всё время»/накопления/комиссия меняются;
+    архив приложением не читается. Срок и политика архива — на согласование Павлу. Архив растёт и лежит внутри taxi_users: полное чтение
+    taxi_users скачивает его (оценка 200 старых ≈22 КБ → ~8 ГБ/мес; 1000 ≈110 КБ → ~40 ГБ/мес) — Q_USERS_SPLIT=1/отдельный узел/срок.
+  • v156-fix11 (lease): узел taxi_users/<BOT>/maxState/lease {id,t,ttl}, TTL 30 с, heartbeat PATCH раз в цикл + read-back, Q_LEASE=0 отключает;
+    чужой живой lease → poll_orders спит (нет offer/копий/queueState/чтения orders), healthz/webhook работают; ошибки lease → цикл пропущен.
+    Lease без fencing-token (узкая гонка), часы инстансов должны быть синхронны, ORDERS_SEC<30 с; новый инстанс подхватывает ≤TTL+цикл.
+  • v156-fix11 (слушатели/индекс): chief 6/7/8 слушателей (покой/1/2 поездки), non-chief 5/6/7; при 3+ поездках chief 9; .info — 0, весь track/
+    statsReset*/geo/zones/safe-слушатели — 0; track точечный с переподпиской; self users/<uid> сохранён; safe/geo/zones/stats — one-shot
+    (возможна задержка до 45 с/до открытия панели). Вход диспетчера по-прежнему делает rootDb.once('value') (весь taxi_rozh) — остаточный
+    трафик, кандидат в fix12. XSS: safeId для onclick/option id; тесты esc/safe* (128 в test_v156_fix11 + QA 30 payload).
+  • v156-fix11 (A1-7/confirm/сериализация): админ-действия async с busy/alert/откатом; approveUser/dismissUser пишут сначала taxi_users,
+    потом drivers; save/_dispSave возвращают промис; остаточная частичная запись в старых fireUser/hireUser/approvePend. Confirm
+    «Отменить заказ №N?» в eDel, setStatus('dec') и decline; rejectOrder без confirm. Водительские серии сериализованы (очередь/эпоха);
+    гарды переходов acc←new, way←acc, done←acc/way, dec←нетерминальный; waitStartStop/waitResumeStop сохраняют boolean при свободной очереди.
+  • v156-fix11 (FCM-ретраи): 3 попытки (backoff 1,2 с) на 5xx/429/сеть; 401 — refresh+1 повтор; 400 — 1 повтор, dead только при повторном
+    явном UNREGISTERED/INVALID_ARGUMENT; 404/410 — dead; после ретраев fail, не dead. MAX target: SEND_RETRY=2 + сетевой повтор; тревога
+    при полном сбое (троттлинг 60 с). fcmDead не чистится; частичные недоставки не переотправляются на след. цикле — остаток B-13/fix12.
+  • v156-fix11 (транзакционность): queue/скаляры+offer — один PATCH; add-only карты (rejectedBy/allExcluded) — merge_maps в PATCH;
+    broadcast-offer/waits/сокращающиеся карты — PUT подпути. Полная атомарность (all-отказ PATCH+PUT, копия+master, offer+queueState,
+    ретенция архив→копии→master) — план fix12 (multi-location PATCH/транзакции с проверкой правил v8).
   • Firebase Rules: на момент fix1..fix5 fb_rules не менялись; в fix9 выпущены fb_rules_v8 (см. ДОПОЛНЕНИЕ v156-fix9):
     root taxi_rozh для водителя закрыт (читает только свой drv/<uid>), «чужие заказы» отфильтрованы в UI; non-chief диспетчер
     читает taxi_users только safe-полями role/status/hasDocs; legacy-disp — только по allowlist legacyOk. Заливка v8 — отдельно.
 
-ЗАЛИВКА (Павлу/Алисе) для fix10: на GitHub (main) одной партией — index.html + max_bridge.py + RELEASE_NOTES.txt.
+ЗАЛИВКА (Павлу/Алисе) для fix11: на GitHub (main) одной партией — index.html + max_bridge.py + RELEASE_NOTES.txt.
+  На main сейчас fix10 (коммит 89b57bf): index 427031 ddcebc97…, bridge 223757 44e8c028…, notes 173366 33bf22a7…; залить из этой папки.
+  index.html — без финальной пустой строки, max_bridge.py и RELEASE_NOTES.txt — с финальным \n; ver.json ровно {"v":156} (не менялся);
+  fb_rules_v8.json не менялся и в партию НЕ входит (уже опубликован). Render после коммита max_bridge.py перезапустится сам — проверить
+  healthz, строки «Раздача: …», «Чтение: …», отсутствие PERMISSION_DENIED. Новые env необязательны (дефолты); при желании заранее задать
+  Q_USERS_SPLIT=1 (см. вопрос об архиве), Q_LEASE=0 только для отладки.
+  ДО КОММИТА: убедиться, что taxi_rozh/settings/dispatchMode='all'|'queue' есть (fix10 AUD-10); проверить, что у водителей в taxi_users
+  заполнены role='drv' и status='ok' (иначе MAX fail-closed перестанет им слать).
+  v156-fix11 (проверка в бою): выход водителя/диспетчера удаляет токен устройства (в taxi_users/<uid>/fcmTokens не остаётся текущего token,
+  в Firebase Auth/браузере токен отозван; вход другого пользователя не подхватывает чужой токен); «Уволить» водителя → status=fired,
+  профиль на месте, вход блокируется, новый pending не появляется; в списке «Отстранённые» нет «Удалить»; MAX: чат без привязки/ручной m…
+  не получает заказов, /start с кодом chief/pending/fired → отказ, перепривязка снимает старую привязку (лог); заказы в MAX приходят
+  только водителям role=drv/status=ok/onShift; webhook: /healthz отвечает при медленном POST, чужой путь → 404, неверный секрет → 403
+  без чтения тела, при >30 POST/мин с IP → 429; в логах нет секрета; TLS-ошибка MAX → запрос отклонён с логом (без небезопасного повтора);
+  в логе Render «Чтение: GET=…, … КБ» (orders 304 в покое), старые заказы done/dec >14 дн. уходят в архив (в логе число/ключи), в UI
+  история старше 14 дн. пропадает (согласовать с Павлом!); lease: второй инстанс при живом lease пишет «lease: активен чужой инстанс…»
+  и не трогает очередь/копии; FCM-ошибки 429/5xx повторяются, 400 без кода не помечает токен мёртвым; у диспетчера в консоли/QA
+  слушателей ≤8 (6/7/8 chief, 5/6/7 non-chief); отмена заказа спрашивает «Отменить заказ №N?»; быстрые «Принять → На месте → Ждать»
+  не теряют статусы; при отказе записи админ-действия — alert и откат; done/dec-заказ нельзя отменить/воскресить.
+  Исторические инструкции fix10 (fix10 уже в main; заново не заливать): на GitHub (main) одной партией — index.html + max_bridge.py + RELEASE_NOTES.txt.
   На main сейчас fix9 (index 392253 a844…, bridge 129015 d680…); залить из этой папки. index.html — без финальной пустой строки,
   max_bridge.py и RELEASE_NOTES.txt — с финальным \n; ver.json ровно {"v":156} (не менялся); fb_rules_v8.json не менялся и в партию
   НЕ входит (уже опубликован). Render после коммита max_bridge.py перезапустится сам — проверить healthz и лог «Раздача: …».

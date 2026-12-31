@@ -43,6 +43,36 @@
      переживает рестарт/деплой/сон Render Free. state.json — локальный кэш/fallback.
   5. Поднимает HTTP-сервер: GET /healthz (пингеры) и POST /webhook (MAX).
 
+v156-fix11 (устойчивость/безопасность, AUD-27..30/34/44/45 + lease + ретенция):
+  * MAX-рассылка FAIL-CLOSED: заказы/личные уведомления — только чатам, привязанным к валидному водителю
+    (taxi_users: role='drv', status='ok', не fired) и только на смене (onShift===true); /start <uid> принимает
+    только такого водителя (ручные m…, chief/disp/pending/fired/paused — отказ); один чат = один uid, дубли uid
+    снимаются; /start без кода и «начать»/«привет»/help — инструкция «Отправь /start с кодом из приложения»
+    (троттлинг 60 с). Непривязанные чаты заказов не получают.
+  * TLS: небезопасный повтор при CERTIFICATE_VERIFY_FAILED удалён; ошибка сертификата -> лог + отказ, без повтора;
+    max_call повторяет только сетевые ошибки/таймауты (1 повтор, проверка сертификата сохраняется).
+  * Webhook/health: ThreadingHTTPServer + socket timeout 10 с; секрет проверяется ДО тела (только заголовки
+    X-Max-Bot-Api-Secret/X-Webhook-Secret и query ?secret=/?webhook_secret=; body-secret не принимается);
+    тело <= 512 КБ; rate-limit <=30 POST/мин с IP (TCP peer, X-Forwarded-For не доверяем) -> 429; /healthz и /
+    -> 200, чужие GET/POST -> 404, внутренняя ошибка -> 500; имена в логах санитизируются, значения не пишутся.
+  * Трафик: orders читается инкрементально через Firebase ETag (X-Firebase-ETag: true + If-None-Match -> 304 ->
+    кэш, 0 байт); taxi_users/taxi_rozh/drivers/taxi_rozh/drv — TTL-кэш Q_CACHE_TTL_SEC (7 с, внутри цикла единый
+    снимок; drv инвалидируется при записях моста); READ_STATS/read_stats_snapshot + компактный лог «Чтение:» раз
+    в цикл. ВАЖНО: архив ретенции лежит в taxi_users/<BOT_UID>/maxState/archive, поэтому полное чтение taxi_users
+    (TTL 7 с) тянет и архив; opt-in Q_USERS_SPLIT=1 читает taxi_users как shallow-ключи + профили по одному (без
+    bot-узла) — включать после решения Павла (см. риски в отчёте; по умолчанию 0 = один GET taxi_users).
+    Ретенция: done/dec старше Q_RETENTION_DAYS (14) дней -> полная копия в
+    taxi_users/<BOT_UID>/maxState/archive/<orderKey> (taxi_rozh/orders_archive правилами v8 запрещён), затем
+    удаление всех drv-копий и master; <=20/цикл; при сбое архива/копий/master заказ остаётся и переносится
+    на следующий цикл. Lease: taxi_users/<BOT_UID>/maxState/lease {id,t,ttl} — heartbeat раз в цикл, TTL 30 с;
+    при живом чужом lease poll_orders спит (healthz/webhook работают); Q_LEASE=0 отключает.
+  * FCM: 3 попытки с backoff 1-2 с на 5xx/429/сеть; 401 — сброс access_token, переполучение и 1 повтор; 400 —
+    один повтор без изменений, dead только при повторном 400 с явным UNREGISTERED/INVALID_ARGUMENT; 404/410 — dead
+    сразу; после исчерпания ретраев — fail, не dead. При полном сбое доставки MAX/push — тревожный лог (троттлинг
+    60 с на заказ/тип/канал). Master-записи: скаляры + 6-ключевой offer = один PATCH; add-only карты
+    (rejectedBy/allExcluded при отказе) — merge_maps=True (PATCH); сокращающиеся карты/waits и broadcast-offer —
+    PUT подпути (полная атомарность multi-map действий — план fix12).
+
 Секреты берутся из переменных окружения (если заданы), иначе из config.json:
   MAX_TOKEN, FB_BOT_EMAIL, FB_BOT_PASSWORD, FB_BOT_UID,
   FB_SERVICE_ACCOUNT_B64 (base64 JSON service-account Firebase для FCM),
@@ -55,7 +85,8 @@
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
 import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math, copy as _copy
-from http.server import BaseHTTPRequestHandler, HTTPServer
+import socket, uuid, collections
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import urllib.request, urllib.parse, urllib.error
 import ssl as _ssl
 try:
@@ -107,6 +138,48 @@ STATE_LOCK = threading.RLock()   # ST меняют и main-поток (зака�
 SEND_RETRY = 2          # попыток отправить одному подписчику
 SEND_PAUSE = 0.5        # пауза между диалогами (лимит MAX: 2 msg/сек)
 SEEN_LIMIT = 200        # сколько последних ключей заказов хранить
+
+# ---- v156-fix11 (AUD-27..30/34/44/45 + lease + ретенция): устойчивость/безопасность ----
+FCM_RETRY_SLEEPS = (1, 2)   # AUD-45: 3 попытки; паузы 1 и 2 с (backoff 1-2-4: 4 с после 3-й уже не нужна)
+FCM_MAX_ATTEMPTS = 3
+FCM_400_RETRY_SLEEP = 0.5   # один повтор 400 «без изменений» (AUD-45: 400 не dead сразу)
+FCM_DEAD_CODES = (404, 410)  # только эти HTTP-коды dead сразу
+MAX_CALL_ATTEMPTS = 2       # AUD-29/45: 1 повтор только на сетевые/5xx/429; CERTIFICATE_VERIFY_FAILED — без повтора
+MAX_NET_PAUSE = 1.0
+DELIVERY_ALERT_THROTTLE_SEC = 60   # AUD-45: тревога «полный сбой доставки» не чаще раза в 60 с на (заказ, тип, канал)
+WEBHOOK_MAX_BODY = 512 * 1024      # AUD-30: тело webhook <= 512 КБ (было 2 МБ)
+try:
+    WEBHOOK_RATE_LIMIT = int(env("WEBHOOK_RATE_LIMIT", "30"))
+except Exception:
+    WEBHOOK_RATE_LIMIT = 30
+try:
+    WEBHOOK_RATE_WINDOW = float(env("WEBHOOK_RATE_WINDOW", "60"))
+except Exception:
+    WEBHOOK_RATE_WINDOW = 60.0
+WEBHOOK_SOCK_TIMEOUT = 10.0        # AUD-30: socket timeout на соединение (медленный POST не держит поток вечно)
+WEBHOOK_RATE_MAX_IPS = 4096
+HINT_THROTTLE_SEC = 60             # AUD-27: ответ-инструкция на чат не чаще раза в 60 с
+try:
+    Q_CACHE_TTL_SEC = float(env("Q_CACHE_TTL_SEC", "7"))   # AUD-34: TTL кэша taxi_users/drivers/drv (0 = выключен)
+except Exception:
+    Q_CACHE_TTL_SEC = 7.0
+# Q_USERS_SPLIT=1 (opt-in): снимок taxi_users = shallow-ключи + профили по одному, БЕЗ bot-узла. Нужен, чтобы
+# тяжёлый taxi_users/<BOT_UID>/maxState/archive (ретенция) не попадал в каждое полное чтение taxi_users (TTL 7 с).
+# По умолчанию 0 — один GET taxi_users (как в задании); включать после решения Павла (см. отчёт/риски fix11).
+Q_USERS_SPLIT = str(env("Q_USERS_SPLIT", "0")).strip().lower() in ("1", "true", "yes", "on")
+try:
+    Q_RETENTION_DAYS = float(env("Q_RETENTION_DAYS", "14"))  # AUD-34: ретенция done/dec старше N дней (0 = выключена)
+except Exception:
+    Q_RETENTION_DAYS = 14.0
+Q_RETENTION_MAX = 20               # AUD-34: не более 20 переносов в архив за цикл
+Q_LEASE = str(env("Q_LEASE", "1")).strip().lower() not in ("0", "false", "off", "no", "нет")  # мульти-инстанс lease
+try:
+    LEASE_TTL_MS = int(env("Q_LEASE_TTL_MS", "30000"))   # TTL аренды 30 с (heartbeat — раз в цикл)
+except Exception:
+    LEASE_TTL_MS = 30000
+INSTANCE_ID = str(env("RENDER_INSTANCE_ID", "") or "").strip() or ("inst-" + uuid.uuid4().hex[:12])
+ARCHIVE_SUBDIR = "archive"         # taxi_users/<BOT_UID>/maxState/archive/<orderKey> (правила v8: ALLOW)
+LEASE_SUBDIR = "lease"             # taxi_users/<BOT_UID>/maxState/lease            (правила v8: ALLOW)
 
 STATE_PATH = os.path.join(BASE_DIR, "state.json")
 
@@ -172,25 +245,248 @@ def bot_uid():
 class FbError(Exception):
     pass
 
-def fb_get(path):
-    """Читает узел RTDB. None — только пустой узел (HTTP 200 null/{}); при ошибке чтения бросает FbError."""
+# ---------------- v156-fix11 (AUD-34/44): инвентарь чтения, ETag для orders, TTL-кэш ----------------
+_READ_CATS = ("orders", "order", "users", "drivers", "drv", "settings", "other")
+_READ_LOCK = threading.RLock()
+
+def _read_empty():
+    return {"get": 0, "bytes": 0, "by_cat": {c: {"get": 0, "bytes": 0} for c in _READ_CATS}}
+
+# READ_STATS: cycle — текущий цикл poll_orders (сбрасывается в начале), last — последний завершённый цикл,
+# total — накопленно с запуска. Считаются только реальные HTTP-чтения (fb_get); попадания в TTL-кэш и 304 — без байт.
+READ_STATS = {"cycle": _read_empty(), "last": _read_empty(), "total": _read_empty(), "cycles": 0}
+_ORDERS_ETAG = {"etag": None, "value": None, "cached": False}
+
+def _read_cat(path):
+    p = str(path or "").strip("/")
+    if p == "taxi_rozh/orders":
+        return "orders"
+    if p.startswith("taxi_rozh/orders/"):
+        return "order"
+    if p == "taxi_users":
+        return "users"
+    if p.startswith("taxi_users/"):
+        seg = p.split("/", 1)[1]
+        bu = ""
+        try:
+            bu = bot_uid()
+        except Exception:
+            bu = ""
+        if "/" not in seg and (not bu or seg != str(bu)):
+            return "users"      # профиль водителя taxi_users/<uid> (в т.ч. opt-in split-чтение)
+        return "other"          # bot-узел: maxState/archive/lease/fcmDead/maxSubs/queueState
+    if p == "taxi_rozh/drivers":
+        return "drivers"
+    if p == "taxi_rozh/drv":
+        return "drv"
+    if p == "taxi_rozh/settings":
+        return "settings"
+    return "other"
+
+def _read_note(path, nbytes):
+    cat = _read_cat(path)
+    n = int(nbytes or 0)
+    with _READ_LOCK:
+        for d in (READ_STATS["cycle"], READ_STATS["total"]):
+            d["get"] += 1
+            d["bytes"] += n
+            c = d["by_cat"].setdefault(cat, {"get": 0, "bytes": 0})
+            c["get"] += 1
+            c["bytes"] += n
+
+def _read_stats_format(d):
+    parts = []
+    for c in _READ_CATS:
+        x = (d.get("by_cat") or {}).get(c) or {}
+        if x.get("get"):
+            parts.append(f"{c} {x['get']}/{x['bytes'] / 1024.0:.1f}КБ")
+    return (f"GET={d.get('get', 0)}, {d.get('bytes', 0) / 1024.0:.1f} КБ"
+            + (" [" + ", ".join(parts) + "]" if parts else ""))
+
+def read_stats_snapshot():
+    """Снимок счётчиков чтения для тестов/диагностики: {cycle, last, total, cycles}."""
+    with _READ_LOCK:
+        return _copy.deepcopy({"cycle": READ_STATS["cycle"], "last": READ_STATS["last"],
+                               "total": READ_STATS["total"], "cycles": READ_STATS["cycles"]})
+
+def read_stats_reset():
+    with _READ_LOCK:
+        READ_STATS["cycle"] = _read_empty()
+        READ_STATS["last"] = _read_empty()
+        READ_STATS["total"] = _read_empty()
+        READ_STATS["cycles"] = 0
+
+def _read_stats_begin():
+    with _READ_LOCK:
+        READ_STATS["cycle"] = _read_empty()
+
+def _read_stats_end():
+    with _READ_LOCK:
+        READ_STATS["last"] = _copy.deepcopy(READ_STATS["cycle"])
+        READ_STATS["cycles"] += 1
+        tot = READ_STATS["total"]
+        cur = READ_STATS["cycle"]
+        tot["get"] += cur.get("get", 0)
+        tot["bytes"] += cur.get("bytes", 0)
+        for c, x in (cur.get("by_cat") or {}).items():
+            t = tot["by_cat"].setdefault(c, {"get": 0, "bytes": 0})
+            t["get"] += x.get("get", 0)
+            t["bytes"] += x.get("bytes", 0)
+        line = _read_stats_format(READ_STATS["last"])
     try:
-        url = f"{DB_URL}/{path.lstrip('/')}.json?auth={fb_idtoken()}"
-        raw = urllib.request.urlopen(url, timeout=25, context=_SSL_CTX).read().decode()
+        log("Чтение: " + line)
+    except Exception:
+        pass
+
+# TTL-кэш тяжёлых узлов: taxi_users / taxi_rozh/drivers / taxi_rozh/drv (AUD-34).
+# Внутри одного цикла poll_orders — единый снимок (даже при Q_CACHE_TTL_SEC=0); между циклами — TTL (по умолчанию 7 с).
+# Ошибка чтения не подменяется устаревшим кэшем: FbError пробрасывается, вызывающий код решает (fail-closed).
+_READ_CACHE = {}
+_CACHE_LOCK = threading.RLock()
+_CYCLE = {"id": 0, "active": False}
+
+def _cache_now():
+    return time.time()
+
+def cache_begin_cycle():
+    with _CACHE_LOCK:
+        _CYCLE["id"] += 1
+        _CYCLE["active"] = True
+
+def cache_end_cycle():
+    with _CACHE_LOCK:
+        _CYCLE["active"] = False
+
+def invalidate_read_cache(*paths):
+    """Сброс TTL-кэша: без аргументов — весь; с путями — указанные узлы. Вызывается после записей моста в taxi_rozh/drv."""
+    with _CACHE_LOCK:
+        if not paths:
+            _READ_CACHE.clear()
+        else:
+            for p in paths:
+                _READ_CACHE.pop(str(p), None)
+
+def read_cache_get(path):
+    """Чтение taxi_users/taxi_rozh/drivers/taxi_rozh/drv через TTL-кэш (см. AUD-34). FbError — как у fb_get."""
+    ttl = Q_CACHE_TTL_SEC
+    now = _cache_now()
+    with _CACHE_LOCK:
+        ent = _READ_CACHE.get(path)
+        if ent is not None:
+            if _CYCLE["active"] and ent.get("cycle") == _CYCLE["id"]:
+                return _copy.deepcopy(ent["v"])
+            if ttl > 0 and (now - ent.get("t", 0)) < ttl:
+                return _copy.deepcopy(ent["v"])
+    # Q_USERS_SPLIT=1: taxi_users собираем из shallow-ключей и профилей (без bot-узла с архивом). FbError пробрасываем.
+    v = _load_users_split() if (path == "taxi_users" and Q_USERS_SPLIT) else fb_get(path)
+    with _CACHE_LOCK:
+        _READ_CACHE[path] = {"t": now, "v": _copy.deepcopy(v), "cycle": _CYCLE["id"] if _CYCLE["active"] else None}
+    return _copy.deepcopy(v)
+
+def _fb_http_read(path, etag=False, if_none_match=None, extra_query=""):
+    """Одно HTTP-чтение RTDB -> (text, nbytes, etag_header, status). 304 -> ("", 0, None, 304).
+    Для orders (etag=True) шлём X-Firebase-ETag: true и If-None-Match — Firebase REST отвечает 304 без тела."""
+    try:
+        url = f"{DB_URL}/{path.lstrip('/')}.json?auth={fb_idtoken()}{extra_query}"
+    except Exception as e:
+        log(f"fb_get {path}: {e!r}")
+        raise FbError(f"fb_get {path}: {e!r}")
+    headers = {}
+    if etag:
+        headers["X-Firebase-ETag"] = "true"
+        if if_none_match:
+            headers["If-None-Match"] = if_none_match
+    req = urllib.request.Request(url, headers=headers)
+    try:
+        resp = urllib.request.urlopen(req, timeout=25, context=_SSL_CTX)
     except urllib.error.HTTPError as e:
-        log(f"fb_get {path}: HTTP {e.code} {e.read()[:150]}")
+        if etag and e.code == 304:
+            return "", 0, None, 304
+        try:
+            eb = e.read()[:150]
+        except Exception:
+            eb = b""
+        log(f"fb_get {path}: HTTP {e.code} {eb}")
         raise FbError(f"fb_get {path}: HTTP {e.code}")
     except Exception as e:
         log(f"fb_get {path}: {e!r}")
         raise FbError(f"fb_get {path}: {e!r}")
+    try:
+        data = resp.read()
+    except Exception as e:
+        log(f"fb_get {path}: {e!r}")
+        raise FbError(f"fb_get {path}: {e!r}")
+    et_hdr = None
+    try:
+        hdrs = getattr(resp, "headers", None)
+        if hdrs is not None:
+            et_hdr = hdrs.get("ETag") or hdrs.get("etag")
+    except Exception:
+        et_hdr = None
+    return data.decode("utf-8", "replace"), len(data), et_hdr, 200
+
+def fb_get(path):
+    """Читает узел RTDB. None — только пустой узел (HTTP 200 null/{}); при ошибке чтения бросает FbError.
+    v156-fix11 (AUD-34): для taxi_rozh/orders — инкрементально через Firebase ETag: X-Firebase-ETag: true +
+    If-None-Match; 304 (не изменилось) -> возвращаем кэш, байты не читаются (0); 200 -> обновляем кэш.
+    Сигнатура fb_get(path) сохранена; тесты, подменяющие fb_get целиком, работают по-старому."""
+    p = str(path)
+    etag_mode = (p.strip("/") == "taxi_rozh/orders")
+    cached_etag = None
+    if etag_mode:
+        with _READ_LOCK:
+            if _ORDERS_ETAG.get("cached") and _ORDERS_ETAG.get("etag"):
+                cached_etag = _ORDERS_ETAG["etag"]
+    raw, nbytes, et_hdr, status = _fb_http_read(p, etag=etag_mode, if_none_match=cached_etag)
+    if etag_mode and status == 304 and cached_etag:
+        with _READ_LOCK:
+            v = _copy.deepcopy(_ORDERS_ETAG.get("value"))
+        _read_note(p, 0)
+        return v
+    _read_note(p, nbytes)
     raw = raw.strip()
     if raw in ("", "null", "{}"):
-        return None
+        v = None
+    else:
+        try:
+            v = json.loads(raw)
+        except Exception as e:
+            log(f"fb_get {path}: bad json {e!r}")
+            raise FbError(f"fb_get {path}: bad json {e!r}")
+    if etag_mode and status == 200 and et_hdr:
+        with _READ_LOCK:
+            _ORDERS_ETAG.update(etag=et_hdr, value=_copy.deepcopy(v), cached=True)
+    return v
+
+def _load_users_split():
+    """Opt-in Q_USERS_SPLIT=1: снимок taxi_users без bot-узла. GET taxi_users?shallow=true (ключи) + по одному
+    taxi_users/<uid> (профили). Тяжёлый taxi_users/<BOT_UID>/maxState/archive (ретенция) не читается.
+    Возвращает dict профилей (как полный taxi_users, но без BOT). FbError пробрасывает (кэш не подменяем)."""
+    raw, nbytes, _et, _st = _fb_http_read("taxi_users", extra_query="&shallow=true")
+    _read_note("taxi_users", nbytes)
+    raw = raw.strip()
+    keys = []
+    if raw not in ("", "null", "{}"):
+        try:
+            j = json.loads(raw)
+        except Exception as e:
+            log(f"taxi_users(shallow): bad json {e!r}")
+            raise FbError(f"taxi_users(shallow): bad json {e!r}")
+        if isinstance(j, dict):
+            keys = [str(k) for k in j.keys()]
+    bu = ""
     try:
-        return json.loads(raw)
-    except Exception as e:
-        log(f"fb_get {path}: bad json {e!r}")
-        raise FbError(f"fb_get {path}: bad json {e!r}")
+        bu = bot_uid()
+    except Exception:
+        bu = ""
+    out = {}
+    for k in keys:
+        if not k or (bu and k == str(bu)):
+            continue
+        v = fb_get(f"taxi_users/{k}")
+        if isinstance(v, dict):
+            out[k] = v
+    return out
 
 def _fb_write(method, path, obj):
     try:
@@ -199,6 +495,8 @@ def _fb_write(method, path, obj):
         req = urllib.request.Request(url, data=data, method=method,
                                      headers={"Content-Type": "application/json"})
         urllib.request.urlopen(req, timeout=25, context=_SSL_CTX).read()
+        if str(path).startswith("taxi_rozh/drv/"):
+            invalidate_read_cache("taxi_rozh/drv")   # AUD-34: копии/rej изменились — снимок drv больше не актуален
         return True
     except urllib.error.HTTPError as e:
         log(f"fb_{method.lower()} {path}: HTTP {e.code} {e.read()[:150]}")
@@ -288,32 +586,53 @@ def load_state_fb():
     return True
 
 # ---------------- MAX Bot API ----------------
+def _is_cert_verify_error(exc):
+    """AUD-29: ошибка проверки TLS-сертификата (не сетевой таймаут). Такие запросы НЕ повторяем и проверку не отключаем."""
+    if isinstance(exc, _ssl.SSLCertVerificationError):
+        return True
+    if isinstance(exc, urllib.error.URLError):
+        r = exc.reason
+        if isinstance(r, _ssl.SSLCertVerificationError):
+            return True
+        if "CERTIFICATE_VERIFY_FAILED" in repr(r):
+            return True
+    return "CERTIFICATE_VERIFY_FAILED" in repr(exc)
+
 def max_call(method, path, payload=None, timeout=20):
-    req = urllib.request.Request(
-        API_BASE + path,
-        data=json.dumps(payload).encode("utf-8") if payload is not None else None,
-        headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
-        method=method)
-    try:
+    """Вызов MAX Bot API. v156-fix11 (AUD-29): TLS-проверка ВСЕГДА включена — ветка с небезопасным контекстом
+    удалена полностью. CERTIFICATE_VERIFY_FAILED -> точный текст ошибки в лог (без токена) и отказ (None), без
+    повтора. Ретраи (1 повтор, пауза MAX_NET_PAUSE) — ТОЛЬКО на сетевые ошибки/таймауты (URLError/OSError), с
+    проверкой сертификата; HTTP-ошибки не ретраятся здесь (их повторяет SEND_RETRY на уровне уведомлений)."""
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    # long-poll /updates не ретраим (иначе таймаут 28 с × 2 задерживает цикл); повтор — на следующей итерации main
+    attempts = 1 if str(path).startswith("/updates") else max(1, int(MAX_CALL_ATTEMPTS))
+    for i in range(attempts):
+        req = urllib.request.Request(
+            API_BASE + path, data=body,
+            headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
+            method=method)
         try:
             return json.loads(urllib.request.urlopen(req, timeout=timeout, context=_SSL_CTX).read().decode())
-        except Exception as ssl_err:
-            if "CERTIFICATE_VERIFY_FAILED" not in repr(ssl_err):
-                raise
-            log(f"MAX {path}: SSL-сертификат MAX не в certifi, повторяю без строгой проверки")
-            ctx = _ssl._create_unverified_context()
-            req2 = urllib.request.Request(
-                API_BASE + path,
-                data=json.dumps(payload).encode("utf-8") if payload is not None else None,
-                headers={"Authorization": MAX_TOKEN, "Content-Type": "application/json"},
-                method=method)
-            return json.loads(urllib.request.urlopen(req2, timeout=timeout, context=ctx).read().decode())
-    except urllib.error.HTTPError as e:
-        log(f"MAX {path}: HTTP {e.code} {e.read()[:200]}")
-        return None
-    except Exception as e:
-        log(f"MAX {path}: {e!r}")
-        return None
+        except urllib.error.HTTPError as e:
+            try:
+                eb = e.read()[:200]
+            except Exception:
+                eb = b""
+            log(f"MAX {path}: HTTP {e.code} {eb}")
+            return None
+        except Exception as e:
+            if _is_cert_verify_error(e):
+                # точный текст ошибки (имя хоста/цепочка), без заголовков и токена; повтор без проверки ЗАПРЕЩЁН
+                log(f"MAX {path}: TLS-сертификат не проверен ({type(e).__name__}: {e}) — запрос отклонён, "
+                    f"повтор с отключённой проверкой запрещён; разбираться с CA/цепочкой (вопрос Павлу)")
+                return None
+            if i + 1 < attempts:
+                log(f"MAX {path}: сетевая ошибка ({type(e).__name__}: {e}) — повтор через {MAX_NET_PAUSE:g} с")
+                time.sleep(MAX_NET_PAUSE)
+                continue
+            log(f"MAX {path}: {e!r}")
+            return None
+    return None
 
 def max_me():
     return max_call("GET", "/me")
@@ -496,48 +815,82 @@ def _drv_paused_map(raw_drivers):
         res[str(did)] = bool(d.get("paused"))
     return res
 
-def max_link_skip(chats, chat_key, taxi_users, drv_paused):
-    """v154-fix1 (T1): привязан ли MAX-чат к водителю (chats[chat_key]["uid"]) и надо ли его пропустить.
-    -> (skip: bool, reason: str). Нет привязки -> (False, "") — fail-open, заказ уходит (как в push).
-    target в taxi_users: paused/fired -> skip, иначе шлём.
-    target не в taxi_users (ручной водитель): drv_paused[target] True -> skip, False -> шлём;
-    target отсутствует и в drivers (профиль удалён) -> skip; если drivers не прочитан (drv_paused None) -> шлём (fail-open)."""
+def _valid_drv_uid(taxi_users, uid):
+    """AUD-28 (fix11): uid — валидный водитель для MAX-привязки/рассылки: ключ taxi_users, role=='drv',
+    status=='ok', не fired. Ручные водители (id m… из taxi_rozh/drivers) в taxi_users отсутствуют -> невалидны.
+    Нет снимка taxi_users (ошибка чтения) -> False (fail-closed)."""
+    if not isinstance(taxi_users, dict) or uid in (None, ""):
+        return False
+    u = taxi_users.get(str(uid))
+    if not isinstance(u, dict):
+        return False
+    if str(u.get("role") or "").strip().lower() != "drv":
+        return False
+    if u.get("fired"):
+        return False
+    return _drv_status_of(u) == "ok"
+
+def max_link_skip(chats, chat_key, taxi_users, drv_paused=None):
+    """AUD-27/28 (fix11): можно ли слать заказ в MAX-чат. FAIL-CLOSED: шлём ТОЛЬКО чатам с валидной привязкой
+    владения — chats[chat_key]["uid"] существует в taxi_users, role=='drv', status=='ok', не fired.
+    -> (skip: bool, reason: str).
+      нет привязки (uid отсутствует)              -> (True, "unbound")
+      taxi_users не прочитан (None/не словарь)    -> (True, "no-users")
+      uid не найден в taxi_users (ручной m…, удалён, чужой) -> (True, "not-driver")
+      role != 'drv' (chief/disp/pending…)         -> (True, "role:<role>"|"role")
+      status paused/fired/pending/пусто, fired=true -> (True, <статус>|"no-status"|"fired")
+      валидный водитель                            -> (False, "ok")
+    Параметр drv_paused оставлен для совместимости сигнатуры и больше НЕ даёт доступа (ручные водители MAX не подключают)."""
     rec = chats.get(chat_key) if isinstance(chats, dict) else None
     target = str(rec.get("uid") or "").strip() if isinstance(rec, dict) else ""
     if not target:
-        return False, ""
-    tu = taxi_users if isinstance(taxi_users, dict) else {}
-    if target in tu:
-        stt = _drv_status_of(tu.get(target))
-        if stt in DRV_SKIP_STATUS:
-            return True, stt
-        return False, stt or "ok"
-    if isinstance(drv_paused, dict):
-        if target in drv_paused:
-            return (True, "paused") if drv_paused.get(target) else (False, "ok")
-        return True, "deleted"
-    return False, "no-drivers"
+        return True, "unbound"
+    if not isinstance(taxi_users, dict):
+        return True, "no-users"
+    u = taxi_users.get(target)
+    if not isinstance(u, dict):
+        return True, "not-driver"
+    role = str(u.get("role") or "").strip().lower()
+    if role != "drv":
+        return True, ("role:" + role) if role else "role"
+    stt = _drv_status_of(u)
+    if stt in DRV_SKIP_STATUS:
+        return True, stt
+    if u.get("fired"):
+        return True, "fired"
+    if stt != "ok":
+        return True, stt or "no-status"
+    return False, "ok"
 
-def _bind_max_link(payload):
-    """v154-fix1 (T1): проверить payload диплинка (?start=<id>): это существующий водитель?
-    Принимаем ключ taxi_users (auth-водитель) или id из taxi_rozh/drivers (в т.ч. ручной водитель).
-    -> id цели привязки или "" (не распознан)."""
+def _bind_max_link_detail(payload):
+    """AUD-28 (fix11): проверка кода /start <payload> для привязки MAX-чата. Принимаем ТОЛЬКО uid водителя:
+    ключ taxi_users с role=='drv', status=='ok', не fired. chief/disp/pending/fired/paused/неизвестный/ручной m…
+    отклоняются. -> (uid|"", reason_code, detail)."""
     p = str(payload or "").strip()
     if not (4 <= len(p) <= 64) or any(not (ch.isalnum() or ch in "_-") for ch in p):
-        return ""
+        return "", "format", "неверный формат кода"
     try:
-        tu = fb_get("taxi_users")
-        if isinstance(tu, dict) and p in tu:
-            return p
+        # читаем ТОЛЬКО профиль кандидата (taxi_users/<uid>), а не весь taxi_users: свежее и не тянет bot-узел
+        # (maxState/archive/lease) в чтение при каждой попытке привязки
+        u = fb_get(f"taxi_users/{p}")
     except FbError as e:
         log(f"привязка MAX: taxi_users не прочитан: {e}")
-    try:
-        dm = _drv_paused_map(fb_get("taxi_rozh/drivers"))
-        if p in dm:
-            return p
-    except FbError as e:
-        log(f"привязка MAX: drivers не прочитан: {e}")
-    return ""
+        return "", "read", "не удалось проверить код (taxi_users не прочитан)"
+    if not isinstance(u, dict):
+        return "", "unknown", "код не найден в taxi_users (ручные водители MAX не подключают)"
+    role = str(u.get("role") or "").strip().lower()
+    stt = _drv_status_of(u)
+    if role != "drv":
+        return "", "role", f"role={role or '—'}"
+    if u.get("fired") or stt in DRV_SKIP_STATUS:
+        return "", "status", f"status={stt or '—'}"
+    if stt != "ok":
+        return "", "status", f"status={stt or '—'}"
+    return p, "ok", ""
+
+def _bind_max_link(payload):
+    """AUD-28 (fix11): uid цели привязки или "" (не распознан/не водитель). См. _bind_max_link_detail."""
+    return _bind_max_link_detail(payload)[0]
 
 def collect_push_tokens(users=_UNSET):
     """Токены из taxi_users/<uid>/fcmTokens (ключ -> {token,t,ua}): [(uid,key,token,hash)] без мёртвых и дублей.
@@ -600,55 +953,129 @@ def push_body_for(o):
         s += f", {price} ₽"
     return s
 
-def _fcm_dead_from_error(code, err_text):
-    """Признак неактивного токена: 410/404, NOT_FOUND/UNREGISTERED/INVALID_ARGUMENT, невалидный registration token."""
-    if code in (404, 410):
-        return True
+FCM_DEAD_EXPLICIT_CODES = ("UNREGISTERED", "INVALID_ARGUMENT")
+
+def _fcm_err_codes(err_text):
+    """v156-fix11 (AUD-45): явные коды ошибки FCM. Смотрим error.details[].errorCode/reason, error.errorCode/reason,
+    body.errorCode/reason; error.status учитываем только NOT_FOUND/UNREGISTERED. Общий status=INVALID_ARGUMENT —
+    НЕ признак мёртвого токена (его даёт и ошибка payload). -> (set кодов, status, message_lower)."""
+    codes = set()
+    status = ""
+    msg = ""
     try:
         j = json.loads(err_text)
-        err = j.get("error") or {}
-        if str(err.get("status", "")).upper() in ("NOT_FOUND", "UNREGISTERED", "INVALID_ARGUMENT"):
-            return True
-        for det in (err.get("details") or []):
-            if isinstance(det, dict) and str(det.get("errorCode", "")).upper() in ("UNREGISTERED", "INVALID_ARGUMENT"):
-                return True
-        msg_ = str(err.get("message", "")).lower()
-        if code == 400 and ("registration token" in msg_ or "not a valid" in msg_):
-            return True
     except Exception:
-        pass
-    return False
+        return codes, status, msg
+    if not isinstance(j, dict):
+        return codes, status, msg
+    err = j.get("error") if isinstance(j.get("error"), dict) else {}
+    status = str(err.get("status") or "").upper()
+    msg = str(err.get("message") or "").lower()
+    for src in (j, err):
+        if not isinstance(src, dict):
+            continue
+        for f in ("reason", "errorCode"):
+            v = src.get(f)
+            if isinstance(v, str) and v.strip():
+                codes.add(v.strip().upper())
+    for det in (err.get("details") or []):
+        if isinstance(det, dict):
+            for f in ("errorCode", "reason"):
+                v = det.get(f)
+                if isinstance(v, str) and v.strip():
+                    codes.add(v.strip().upper())
+    if status in ("NOT_FOUND", "UNREGISTERED"):
+        codes.add(status)
+    return codes, status, msg
+
+def _fcm_dead_from_error(code, err_text):
+    """v156-fix11 (AUD-45): dead только 404/410 или ЯВНЫЙ код UNREGISTERED/INVALID_ARGUMENT (details[].errorCode,
+    error.errorCode/reason, body.errorCode/reason). Текст «registration token» без кода и общий status=INVALID_ARGUMENT
+    dead НЕ делают (fix10 ошибочно терял валидные токены при ошибке payload)."""
+    if code in FCM_DEAD_CODES:
+        return True
+    if code != 400:
+        return False
+    codes, _st, _msg = _fcm_err_codes(err_text)
+    return any(c in FCM_DEAD_EXPLICIT_CODES for c in codes)
 
 def fcm_send(token, title, body, data=None):
-    """FCM HTTP v1, data-only (уведомление показывает sw.js). -> {ok, dead, code?, err?}"""
+    """FCM HTTP v1, data-only (уведомление показывает sw.js). -> {ok, dead, code?, err?, attempts}
+    v156-fix11 (AUD-45): 3 попытки с backoff FCM_RETRY_SLEEPS=(1,2) на 5xx/429/сеть; 401 — сброс access_token,
+    переполучение и 1 повтор; 400 — один повтор без изменений, dead только при ПОВТОРНОМ 400 с явным кодом;
+    404/410 — dead сразу; после исчерпания ретраев 5xx/429/сеть — fail, не dead."""
     at, sa = fcm_access_token()
     if not at or not sa:
-        return {"ok": False, "dead": False, "err": "no-service-account"}
+        return {"ok": False, "dead": False, "code": 0, "err": "no-service-account", "attempts": 0}
     project = sa.get("project_id") or ""
     if not project:
-        return {"ok": False, "dead": False, "err": "no-project-id"}
+        return {"ok": False, "dead": False, "code": 0, "err": "no-project-id", "attempts": 0}
     d = {str(k): str(v) for k, v in (data or {}).items()}
     d.setdefault("title", title); d.setdefault("body", body)
     payload = {"message": {"token": token, "data": d,
                            "android": {"priority": "high"},
                            "webpush": {"headers": {"Urgency": "high", "TTL": "600"}}}}
-    req = urllib.request.Request(
-        f"https://fcm.googleapis.com/v1/projects/{project}/messages:send",
-        data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
-        headers={"Authorization": "Bearer " + at, "Content-Type": "application/json"}, method="POST")
-    try:
-        urllib.request.urlopen(req, timeout=20, context=_SSL_CTX).read()
-        return {"ok": True, "dead": False}
-    except urllib.error.HTTPError as e:
+    url = f"https://fcm.googleapis.com/v1/projects/{project}/messages:send"
+    attempts = 0
+    refreshed = False
+    four_retry_used = False
+    retry_idx = 0   # сколько ретраев 5xx/429/сети уже сделано (паузы FCM_RETRY_SLEEPS)
+    while True:
+        attempts += 1
+        req = urllib.request.Request(
+            url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
+            headers={"Authorization": "Bearer " + at, "Content-Type": "application/json"}, method="POST")
         try:
-            eb = e.read().decode("utf-8", "replace")
-        except Exception:
-            eb = ""
-        if e.code == 401:
-            _fcm_tok["value"] = None
-        return {"ok": False, "dead": _fcm_dead_from_error(e.code, eb), "code": e.code, "err": eb[:300]}
-    except Exception as e:
-        return {"ok": False, "dead": False, "err": repr(e)[:300]}
+            urllib.request.urlopen(req, timeout=20, context=_SSL_CTX).read()
+            if attempts > 1:
+                log(f"FCM: отправка успешна с попытки {attempts} (ретраи)")
+            return {"ok": True, "dead": False, "code": 200, "err": "", "attempts": attempts}
+        except urllib.error.HTTPError as e:
+            try:
+                eb = e.read().decode("utf-8", "replace")
+            except Exception:
+                eb = ""
+            code = e.code
+            dead = _fcm_dead_from_error(code, eb)
+            last = {"ok": False, "dead": bool(dead), "code": code, "err": eb[:300], "attempts": attempts}
+            if code == 401 and not refreshed:
+                refreshed = True
+                _fcm_tok["value"] = None
+                nat, nsa = fcm_access_token()
+                if nat and nsa:
+                    at = nat
+                    log("FCM: 401 — access_token сброшен и получен заново, повтор запроса (1 раз)")
+                    continue
+                log("FCM: 401 — access_token обновить не удалось, повтор невозможен")
+                return last
+            if code == 400 and not four_retry_used:
+                four_retry_used = True
+                codes, _st, _msg = _fcm_err_codes(eb)
+                log("FCM: 400 — повтор без изменений ("
+                    + ("явный код: " + ",".join(sorted(c for c in codes if c in FCM_DEAD_EXPLICIT_CODES)) if dead
+                       else "явного кода UNREGISTERED/INVALID_ARGUMENT нет — dead НЕ помечаю")
+                    + ")")
+                time.sleep(FCM_400_RETRY_SLEEP)
+                continue
+            if code == 400:
+                return last   # dead только если повторный 400 с явным кодом (уже в last)
+            if code in (429, 500, 502, 503, 504) and retry_idx < len(FCM_RETRY_SLEEPS):
+                delay = FCM_RETRY_SLEEPS[retry_idx]
+                retry_idx += 1
+                log(f"FCM: HTTP {code} — повтор через {delay} с (попытка {attempts + 1}/{FCM_MAX_ATTEMPTS})")
+                time.sleep(delay)
+                continue
+            return last
+        except Exception as e:
+            last = {"ok": False, "dead": False, "code": 0, "err": repr(e)[:300], "attempts": attempts}
+            if retry_idx < len(FCM_RETRY_SLEEPS):
+                delay = FCM_RETRY_SLEEPS[retry_idx]
+                retry_idx += 1
+                log(f"FCM: сетевая ошибка ({type(e).__name__}: {e}) — повтор через {delay} с "
+                    f"(попытка {attempts + 1}/{FCM_MAX_ATTEMPTS})")
+                time.sleep(delay)
+                continue
+            return last
 
 def _mark_fcm_dead(uid_, key, h):
     """Неактивный токен (410/UNREGISTERED/INVALID_ARGUMENT): чужой профиль НЕ трогаем (бот не chief, правила не меняем);
@@ -709,20 +1136,52 @@ def unassign_body_for(o):
     route = (str(a) + " → " + str(b)) if (a or b) else "—"
     return "С вас сняли заказ: " + route
 
-def _send_driver_notice_raw(target, text, typ, order_key, tokens=None):
-    """v154-fix2 (T5): личное уведомление ТОЛЬКО водителю target (Firebase uid или id ручного водителя):
+_delivery_alert_last = {}
+
+def _delivery_fail_alert(order_key, typ, channel, detail=""):
+    """AUD-45: тревожный лог при ПОЛНОМ сбое доставки по каналу (MAX/push) для заказа/типа. Троттлинг 60 с на
+    (order, typ, channel) — не спамим каждый цикл. -> True, если строка реально записана."""
+    now = time.time()
+    key = (str(order_key), str(typ), str(channel))
+    last = _delivery_alert_last.get(key)
+    if last is not None and (now - last) < DELIVERY_ALERT_THROTTLE_SEC:
+        return False
+    _delivery_alert_last[key] = now
+    if len(_delivery_alert_last) > 2048:
+        for k in list(_delivery_alert_last.keys())[:512]:
+            _delivery_alert_last.pop(k, None)
+    log(f"ТРЕВОГА доставка: заказ {order_key} ({typ}) канал {channel} — не доставлено ни одному получателю"
+        + (f" ({detail})" if detail else ""))
+    return True
+
+def _send_driver_notice_raw(target, text, typ, order_key, tokens=None, taxi_users=_UNSET):
+    """v154-fix2 (T5) + fix11 (AUD-27/28): личное уведомление ТОЛЬКО валидному водителю target (Firebase uid):
     MAX — во все привязанные к нему чаты (chats[chat]["uid"] == target, не muted); FCM push — по его токенам.
-    Другим водителям о чужом назначении — ничего. -> (sent, failed).
+    fix11: target обязан быть валидным водителем (taxi_users: role='drv', status='ok', не fired; ручные m… и
+    paused/fired/pending/chief/disp — НЕ уведомляем, fail-closed). taxi_users — снимок цикла (если не передан,
+    берётся из TTL-кэша; ошибка чтения -> fail-closed). Другим водителям о чужом назначении — ничего. -> (sent, failed).
     sent — сколько каналов доставлено (MAX-чаты + push-токены); failed — временные ошибки доставки."""
     t = str(target)
+    if taxi_users is _UNSET:
+        try:
+            taxi_users = read_cache_get("taxi_users")
+        except FbError as e:
+            log(f"уведомление {t} ({typ}) {order_key}: taxi_users не прочитан ({e}) — не отправляю (fail-closed)")
+            return 0, 0
+    if not _valid_drv_uid(taxi_users, t):
+        log(f"Заказ {order_key}: уведомление {t} ({typ}) не отправлено — получатель не валидный водитель "
+            f"(нужен taxi_users role=drv/status=ok, не ручной m…); fail-closed")
+        return 0, 0
     chats = ST.get("chats") or {}
     max_sent = 0
+    max_targets = 0
     failed = 0
     for chat_id, c in chats.items():
         if not isinstance(c, dict) or c.get("muted"):
             continue
         if str(c.get("uid") or "") != t:
             continue
+        max_targets += 1
         ok_sent = False
         for attempt in range(SEND_RETRY):
             r = max_send(chat_id, text)
@@ -740,6 +1199,7 @@ def _send_driver_notice_raw(target, text, typ, order_key, tokens=None):
     title = "Такси Рождествено"
     data = {"type": str(typ), "orderId": str(order_key), "title": title, "body": text}
     toks = [x for x in (tokens or []) if str(x[0]) == t and x[3] not in (ST.get("fcmDead") or {})]
+    push_targets = len(toks)
     for _uid, _key, tok, h in toks:
         if h in (ST.get("fcmDead") or {}):
             continue
@@ -752,15 +1212,19 @@ def _send_driver_notice_raw(target, text, typ, order_key, tokens=None):
             failed += 1
             log(f"push {_uid}/{_key}: ошибка отправки: {r.get('err')}")
     sent = max_sent + push_sent
+    if max_targets and max_sent == 0:
+        _delivery_fail_alert(order_key, typ, "MAX", f"чатов {max_targets}, попыток на чат {SEND_RETRY}")
+    if push_targets and push_sent == 0:
+        _delivery_fail_alert(order_key, typ, "push", f"токенов {push_targets}")
     log(f"Заказ {order_key}: уведомление водителю {t} ({typ}) — доставлено {sent} (MAX {max_sent}, push {push_sent})" + (f", ошибок {failed}" if failed else ""))
     return sent, failed
 
 
-def send_driver_notice(target, text, typ, order_key, tokens=None):
+def send_driver_notice(target, text, typ, order_key, tokens=None, taxi_users=_UNSET):
     """v156-fix10: безопасная обёртка — неожиданная ошибка MAX/push не должна ронять цикл раздачи,
     терять состояние/копии (оффер уже записан) или мешать сохранению queueState. -> (sent, failed)."""
     try:
-        return _send_driver_notice_raw(target, text, typ, order_key, tokens=tokens)
+        return _send_driver_notice_raw(target, text, typ, order_key, tokens=tokens, taxi_users=taxi_users)
     except Exception as e:
         log(f"уведомление {target} ({typ}) {order_key}: ошибка {e!r}")
         return 0, 1
@@ -831,12 +1295,15 @@ def _q_now_ms():
 # AUD-04 wait-clamp, AUD-09 all-копии, AUD-31 лимит, AUD-32 смены режима)
 # =====================================================================================================
 def _fb_retry(kind, path, obj, tries=None):
-    """Проверяемая запись с повторами (2–3 попытки). kind: 'put'|'patch'. -> bool."""
+    """Проверяемая запись с повторами (2–3 попытки). kind: 'put'|'patch'. -> bool.
+    v156-fix11 (AUD-34): успешная запись в taxi_rozh/drv инвалидирует TTL-кэш drv (копии/rej изменились)."""
     fn = fb_put if kind == "put" else fb_patch
     n = max(1, int(tries or Q_WRITE_RETRY))
     for i in range(n):
         try:
             if fn(path, obj):
+                if str(path).startswith("taxi_rozh/drv/"):
+                    invalidate_read_cache("taxi_rozh/drv")
                 return True
         except Exception as e:
             log(f"запись {kind} {path}: исключение {e!r}")
@@ -854,18 +1321,27 @@ def _patch_retry(path, obj, tries=None):
     return _fb_retry("patch", path, obj, tries)
 
 
-def _order_write(order_key, patch):
-    """v156-fix10: запись полей master-заказа с учётом RTDB PATCH-merge.
+def _order_write(order_key, patch, merge_maps=False):
+    """v156-fix10/fix11: запись полей master-заказа с учётом RTDB PATCH-merge.
     Списки/карты (waits/rejectedBy/allExcluded) и offer заменяем через PUT подпути: PATCH бы слил старые
     индексы/ключи (например, waits[2] или rejectedBy[u1] остались бы при сокращении). Скаляры — PATCH.
+    v156-fix11 (п.8): merge_maps=True — ТОЛЬКО для карт, которые действие лишь ДОБАВЛЯЕТ/удаляет целиком
+    (rejectedBy/allExcluded при отказе/исключении): тогда карта уходит в общий PATCH (рекурсивный merge = добавление
+    ключей), и действие укладывается в один PATCH (+ отдельный PUT offer, если дескриптор broadcast меняет targets).
+    Для карт, которые могут СОКРАЩАТЬСЯ (waits, очистка rejectedBy/allExcluded в _clear_target_rejection, смена
+    режимов) — по-прежнему PUT подпути. Полная атомарность multi-map действий (несколько PUT + PATCH не атомарны
+    между собой) — план fix12 (multi-location update на корне / транзакции RTDB); границы описаны в отчёте.
     order_key — ключ или полный путь taxi_rozh/orders/<k>. -> bool (все записи успешны)."""
     pth = str(order_key)
     if not pth.startswith("taxi_rozh/orders/"):
         pth = f"taxi_rozh/orders/{pth}"
     p = dict(patch) if isinstance(patch, dict) else {}
-    # 1) списки/карты — только PUT подпути (PATCH бы слил старые индексы/ключи); при сбое — не двигаем остальное
+    # 1) списки/карты — PUT подпути (PATCH бы слил старые индексы/ключи); при сбое — не двигаем остальное.
+    #    merge_maps=True: add-only карты/удаление узла целиком оставляем в общем PATCH.
     for f in ("waits", "rejectedBy", "allExcluded"):
         if f in p:
+            if merge_maps and f in ("rejectedBy", "allExcluded"):
+                continue
             v = p.pop(f)
             vv = v if v else None
             if not _put_retry(f"{pth}/{f}", vv):
@@ -1860,8 +2336,8 @@ def _q_members(taxi_users, drivers_raw, drv_raw=None, only_shift=True):
             continue
         if d.get("paused"):
             continue
-        prof = taxi_users.get(str(uidv)) or taxi_users.get(did)
-        if _drv_status_of(prof) != "ok":
+        # AUD-28 (fix11): в очередь/рассылку — только валидный водитель (role='drv', status='ok', не fired)
+        if not (_valid_drv_uid(taxi_users, str(uidv)) or _valid_drv_uid(taxi_users, did)):
             continue
         if only_shift:
             if drv_raw is None:
@@ -1906,36 +2382,268 @@ def _q_onshift_ok_count(taxi_users, drv_raw):
 
 
 def _q_chat_onshift(chats, chat_key, drv_raw):
-    """v156-fix5 (P7): можно ли слать предложение в MAX-чат по onShift. drv_raw не прочитан (None) — fail-open
-    (как раньше); чат без привязки uid — fail-open; привязанный — только если drv/<uid>/me/onShift === true."""
-    if not _q_drv_has_me(drv_raw):
-        return True
+    """v156-fix5 (P7) + fix11 (AUD-27/28): можно ли слать в MAX-чат по onShift. FAIL-CLOSED:
+    чат без привязки uid -> False; taxi_rozh/drv не прочитан (нет me-записей) -> False (onShift не подтверждён);
+    привязанный — только если drv/<uid>/me/onShift === true. Привязка/роль/статус проверяются отдельно
+    (max_link_skip) до этого вызова."""
     rec = chats.get(chat_key) if isinstance(chats, dict) else None
     target = str(rec.get("uid") or "").strip() if isinstance(rec, dict) else ""
     if not target:
-        return True
+        return False
+    if not _q_drv_has_me(drv_raw):
+        return False
     return _q_onshift(drv_raw, target)
 
 
 def _q_filter_push_tokens(tokens, drv_raw):
-    """v156-fix5 (P7): push-токены только водителям на линии (если drv прочитан; None — fail-open как раньше)."""
+    """v156-fix5 (P7) + fix11: push-токены только водителям на линии. FAIL-CLOSED: drv не прочитан
+    (нет me-записей) -> [] — не шлём push непроверенным/непривязанным."""
     if not _q_drv_has_me(drv_raw):
-        return list(tokens or [])
+        return []
     return [t for t in (tokens or []) if _q_onshift(drv_raw, t[0])]
 
 
 def _q_shift_counts():
     """v156-fix5 (P5): (на линии M, всего ok N) для строки лога «Раздача: …»; None при ошибке чтения."""
     try:
-        tu = fb_get("taxi_users")
-        dr = fb_get("taxi_rozh/drivers")
-        drv = fb_get("taxi_rozh/drv")
+        tu = read_cache_get("taxi_users")
+        dr = read_cache_get("taxi_rozh/drivers")
+        drv = read_cache_get("taxi_rozh/drv")
     except FbError:
         return None
     drv = drv if _q_drv_has_me(drv) else None
     ok = _q_members(tu, dr, drv, only_shift=False)
     on = _q_members(tu, dr, drv, only_shift=True)
     return (len(on), len(ok))
+
+
+# =====================================================================================================
+# v156-fix11: мульти-инстанс lease (Render может поднять второй инстанс при деплое)
+# Узел: taxi_users/<BOT_UID>/maxState/lease = {id, t (ms), ttl (ms)} — правила v8: maxState — свободное поддерево (ALLOW).
+# taxi_rozh/queueState/lease и taxi_rozh/orders_archive — DENY (проверено QA/симулятором), поэтому lease/archive
+# живут в maxState. save_state делает PATCH на taxi_users/<BOT_UID> с полем maxState (рекурсивный merge) и НЕ включает
+# lease/archive в _fb_state_obj -> Firebase сохраняет их (закреплено тестом bridge_test9).
+# =====================================================================================================
+_lease_log = {"t": {}}
+
+def _lease_log_throttled(key, msg, sec=60):
+    """Троттлинг логов lease/ретенции (не спамим каждый цикл). -> True, если строка записана."""
+    now = time.time()
+    last = _lease_log["t"].get(key)
+    if last is not None and (now - last) < sec:
+        return False
+    _lease_log["t"][key] = now
+    if len(_lease_log["t"]) > 256:
+        _lease_log["t"].clear()
+    log(msg)
+    return True
+
+def lease_path():
+    """Путь узла аренды taxi_users/<BOT_UID>/maxState/lease ('' если BOT_UID неизвестен)."""
+    bu = ""
+    try:
+        bu = bot_uid()
+    except Exception:
+        bu = ""
+    if not bu:
+        return ""
+    return f"taxi_users/{bu}/maxState/{LEASE_SUBDIR}"
+
+def lease_tick(now_ms=None):
+    """Heartbeat/захват lease раз в цикл раздачи. -> True, если этот инстанс владелец и может выполнять poll_orders.
+    Q_LEASE=0 (или false/off/no) — аренда отключена, всегда владелец (без чтений/записей).
+    Логика: чужой lease жив (now - t < ttl) -> спим (False), ничего не пишем; пусто/просрочен/свой -> PATCH lease
+    (id, t, ttl) и read-back для проверки гонки; чужая запись после нашей -> False (fail-closed).
+    Ошибка чтения/записи lease -> False (цикл раздачи пропущен; healthz/webhook работают)."""
+    if not Q_LEASE:
+        return True
+    now = int(now_ms if now_ms is not None else _q_now_ms())
+    path = lease_path()
+    if not path:
+        _lease_log_throttled("lease:no-uid", "lease: BOT_UID неизвестен — аренда недоступна, цикл раздачи пропущен (fail-closed)")
+        return False
+    try:
+        cur = fb_get(path)
+    except FbError as e:
+        _lease_log_throttled("lease:read-err", f"lease: не прочитан ({e}) — цикл раздачи пропущен (fail-closed)")
+        return False
+    cid = ""
+    if isinstance(cur, dict):
+        cid = str(cur.get("id") or "")
+        ct = _int_or_none(cur.get("t")) or 0
+        cttl = _int_or_none(cur.get("ttl")) or LEASE_TTL_MS
+        if cid and cid != INSTANCE_ID and (now - ct) < cttl:
+            left = max(0, cttl - (now - ct))
+            _lease_log_throttled("lease:other:" + cid,
+                                 f"lease: активен чужой инстанс {cid} (t={ct}, ttl={cttl} мс, осталось ~{left} мс) — "
+                                 f"этот инстанс ({INSTANCE_ID}) цикл раздачи не выполняет; healthz/webhook работают")
+            return False
+    lease = {"id": INSTANCE_ID, "t": now, "ttl": int(LEASE_TTL_MS)}
+    if not _patch_retry(path, lease):
+        _lease_log_throttled("lease:write-err", "lease: не удалось записать/продлить аренду — цикл раздачи пропущен (fail-closed)")
+        return False
+    # read-back: если параллельный инстанс перезаписал lease своим id, этот цикл не выполняем
+    try:
+        back = fb_get(path)
+    except FbError as e:
+        _lease_log_throttled("lease:verify-err", f"lease: подтверждение аренды не прочитано ({e}) — цикл пропущен (fail-closed)")
+        return False
+    if not (isinstance(back, dict) and str(back.get("id") or "") == INSTANCE_ID):
+        _lease_log_throttled("lease:lost", f"lease: аренду перехватил другой инстанс ({str((back or {}).get('id') if isinstance(back, dict) else '?')}) — цикл раздачи пропущен")
+        return False
+    _lease_log_throttled("lease:own", f"lease: аренда у инстанса {INSTANCE_ID} (ttl {LEASE_TTL_MS} мс, heartbeat раз в цикл)")
+    return True
+
+
+# ---------------- v156-fix11: ретенция done/dec старше Q_RETENTION_DAYS -> архив в bot-узле (AUD-34) ----------------
+# Правила v8: taxi_rozh/orders_archive — DENY; taxi_users/<BOT_UID>/maxState/archive/<orderKey> — ALLOW (QA подтвердил).
+# Порядок (идемпотентно, заказ не теряется): запись архива (подтверждаем) -> удаление ВСЕХ drv-копий -> удаление master.
+# При сбое любого шага master остаётся и переносится на следующий цикл; лимит Q_RETENTION_MAX=20 за цикл.
+def _order_close_ts(o, st=None):
+    """Момент закрытия заказа: doneT (done) / onCloseT (dec) / statusT / fallback created. -> int ms | None."""
+    if not isinstance(o, dict):
+        return None
+    st = str(st if st is not None else (o.get("status") or ""))
+    for f in (("doneT" if st == "done" else "onCloseT"), "statusT", "created"):
+        v = _int_or_none(o.get(f))
+        if v is not None and v > 0:
+            return int(v)
+    return None
+
+def archive_path_for(order_key):
+    """Путь архива заказа: taxi_users/<BOT_UID>/maxState/archive/<orderKey> ('' если BOT_UID неизвестен).
+    Ключ заказа экранируется percent-encoding (обычные числовые/буквенные ключи не меняются): в ключах RTDB
+    запрещены . $ # [ ] / — иначе PUT архива падал бы и заказ вечно оставался в очереди ретенции."""
+    bu = ""
+    try:
+        bu = bot_uid()
+    except Exception:
+        bu = ""
+    if not bu or order_key in (None, ""):
+        return ""
+    return f"taxi_users/{bu}/maxState/{ARCHIVE_SUBDIR}/{urllib.parse.quote(str(order_key), safe='')}"
+
+def _retention_sweep(orders, keys, cycle_now, drv_raw, seen=None, asg=None):
+    """v156-fix11 (AUD-34): перенос done/dec старше Q_RETENTION_DAYS дней в архив (bot-узел) и удаление из
+    taxi_rozh/orders + ВСЕХ drv-копий (по снимку drv + известные цели/назначения) + чистка seen/asg/state.
+    Вызывается ПОСЛЕ wait-sweep в конце цикла раздачи (в all и queue). -> список удалённых ключей.
+    Не трогает open/свежие; при ошибке архива/копий/master заказ остаётся (повтор на след. цикле)."""
+    if not (Q_RETENTION_DAYS and Q_RETENTION_DAYS > 0):
+        return []
+    now = int(cycle_now)
+    cut = now - int(Q_RETENTION_DAYS * 86400000)
+    cands = []
+    for k in sorted((orders or {}).keys()):
+        kk = str(k)
+        if kk.startswith("_"):
+            continue
+        o = orders.get(k)
+        if not isinstance(o, dict):
+            continue
+        st = str(o.get("status") or "")
+        if st not in ("done", "dec"):
+            continue
+        closed = _order_close_ts(o, st)
+        if closed is None or closed <= 0:
+            continue
+        if closed >= cut:
+            continue                       # свежий/не старше N дней — не трогаем
+        if closed > now + Q_COPY_MAX_FUTURE_MS:
+            continue                       # «закрыт в будущем» — подозрительно, не архивируем
+        cands.append((closed, kk))
+    if not cands:
+        return []
+    cands.sort(key=lambda x: (x[0], x[1]))   # сначала самые старые
+    bu = ""
+    try:
+        bu = bot_uid()
+    except Exception:
+        bu = ""
+    if not bu:
+        _lease_log_throttled("ret:no-uid", "ретенция: BOT_UID неизвестен — архив невозможен, заказы не удаляю (fail-closed)")
+        return []
+    removed = []
+    qst_changed = False
+    for closed, kk in cands[:Q_RETENTION_MAX]:
+        o = orders.get(kk)
+        if not isinstance(o, dict):
+            continue
+        apath = archive_path_for(kk)
+        # 1) архив: полная копия master; без подтверждённой записи НЕ удаляем ничего
+        if not _put_retry(apath, _copy.deepcopy(o)):
+            log(f"ретенция: заказ {kk} — архив не записан ({apath}); заказ и копии оставлены, повтор на следующем цикле")
+            continue
+        # 2) все drv-копии заказа: по снимку drv + известные назначения/цели (включая не-назначенных)
+        offer = o.get("offer") if isinstance(o.get("offer"), dict) else {}
+        extra = []
+        for x in (o.get("drvId"), offer.get("uid"), (asg or {}).get(kk) if isinstance(asg, dict) else None):
+            if x not in (None, ""):
+                extra.append(str(x))
+        if isinstance(offer.get("targets"), list):
+            extra.extend(str(x) for x in offer["targets"] if x not in (None, ""))
+        try:
+            _pr = (ST.get("qst") or {}).get("proposals") or {}
+            if isinstance(_pr.get(kk), dict) and _pr[kk].get("uid"):
+                extra.append(str(_pr[kk]["uid"]))
+        except Exception:
+            pass
+        uids = set()
+        if isinstance(drv_raw, dict):
+            for uid_, ent in drv_raw.items():
+                if str(uid_).startswith("_") or not isinstance(ent, dict):
+                    continue
+                oo = ent.get("orders")
+                if isinstance(oo, dict) and kk in oo:
+                    uids.add(str(uid_))
+        uids.update(x for x in extra if x)
+        failed = []
+        n_copies = 0
+        for u in sorted(uids):
+            if _put_retry(f"taxi_rozh/drv/{u}/orders/{kk}", None):
+                n_copies += 1
+            else:
+                failed.append(u)
+        if failed:
+            log(f"ретенция: заказ {kk} — архив записан, но drv-копии не удалены ({','.join(failed[:10])}); "
+                f"master оставлен, повтор на следующем цикле")
+            continue
+        # 3) master: только после архива и чистки копий
+        if not _put_retry(f"taxi_rozh/orders/{kk}", None):
+            log(f"ретенция: заказ {kk} — архив и копии удалены, но master не удалён; повтор на следующем цикле")
+            continue
+        orders.pop(kk, None)
+        try:
+            keys.discard(kk)
+        except Exception:
+            pass
+        if seen is not None:
+            try:
+                seen.discard(kk)
+            except Exception:
+                pass
+        if isinstance(asg, dict):
+            asg.pop(kk, None)
+        try:
+            _q = ST.get("qst")
+            if isinstance(_q, dict) and isinstance(_q.get("proposals"), dict) and kk in _q["proposals"]:
+                _q["proposals"].pop(kk, None)
+                qst_changed = True
+        except Exception:
+            pass
+        removed.append(kk)
+        log(f"ретенция: заказ {kk} ({o.get('status')}, закрыт {closed}) — архив {apath}; удалены master и копий {n_copies}"
+            + (f" (водители: {','.join(sorted(uids))})" if uids else " (копий не было)"))
+    if qst_changed:
+        try:
+            save_qstate(now)
+        except Exception:
+            pass
+    if removed:
+        log(f"ретенция: перенесено в архив {len(removed)} заказ(ов) за цикл (лимит {Q_RETENTION_MAX}): {', '.join(removed[:20])}"
+            + (f"; ещё осталось {max(0, len(cands) - len(removed))} — в следующих циклах" if len(cands) > len(removed) else ""))
+    else:
+        log(f"ретенция: кандидатов {len(cands)}, но переносов нет (ошибки записи) — повтор на следующем цикле")
+    return removed
 
 
 def _q_next_by_circle(q, members, rejected=None):
@@ -2130,6 +2838,10 @@ def _q_broadcast_free(k, o, exclude_uid, push_tokens, tu, drv_by_uid, drv_by_max
             push_sent = send_order_pushes(k, o, toks)[0]
         except Exception as e:
             log(f"push {k}: ошибка: {e!r}")
+    if kept and sent == 0:
+        _delivery_fail_alert(k, "order_all", "MAX", f"чатов {len(kept)}, попыток на чат {SEND_RETRY}")
+    if toks and push_sent == 0:
+        _delivery_fail_alert(k, "order_all", "push", f"токенов {len(toks)}")
     if sent + push_sent == 0 and _q_drv_has_me(drv_all) and _q_onshift_ok_count(tu, drv_all) == 0:
         log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {_q_ok_user_count(tu)})")
         return 0
@@ -2385,22 +3097,23 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
         return str(o_.get("status") or "") if isinstance(o_, dict) else ""
 
     # --- 1) taxi_users + drivers + drv: состав очереди, фильтры paused/fired, push-токены ---
+    # v156-fix11 (AUD-34): читаем через TTL-кэш (внутри цикла — единый снимок; TTL 7 с между циклами)
     try:
-        tu = fb_get("taxi_users")
+        tu = read_cache_get("taxi_users")
     except FbError as e:
         log(f"очередь: taxi_users не прочитан — цикл пропущен: {e}")
         return
     if not isinstance(tu, dict):
         tu = {}
     try:
-        drivers_raw = fb_get("taxi_rozh/drivers")
+        drivers_raw = read_cache_get("taxi_rozh/drivers")
     except FbError as e:
         log(f"очередь: drivers не прочитан — цикл пропущен: {e}")
         return
     if drivers_raw is None:
         drivers_raw = {}
     try:
-        drv_raw = fb_get("taxi_rozh/drv")
+        drv_raw = read_cache_get("taxi_rozh/drv")
     except FbError as e:
         log(f"очередь: drv не прочитан — цикл пропущен: {e}")
         return
@@ -2569,9 +3282,9 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
             _clear_target_rejection(k, o, nd, drv_raw, now_ms)
             _ensure_manual_copy(k, o, nd, drv_raw, now_ms, offer_none=True)
         if nd and not _paused(nd):
-            send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+            send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens, taxi_users=tu)
         if od and od != nd and not _paused(od):
-            send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens)
+            send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens, taxi_users=tu)
         if had_offer:
             _delete_copies_for_order(k, drv_raw, keep_uid=nd or None)
         log(f"Заказ {k}: ручное назначение {od or '—'} -> {nd or '—'} (вне очереди)")
@@ -2707,7 +3420,7 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
                 pass
         text = forced_body_for(fresh) if forced else offer_body_for(fresh, timeout, kind)
         typ = "order_forced" if forced else "order_offered"
-        sent, failed = send_driver_notice(uid_, text, typ, order_key, tokens=push_tokens)
+        sent, failed = send_driver_notice(uid_, text, typ, order_key, tokens=push_tokens, taxi_users=tu)
         log(f"Заказ {order_key}: предложен водителю {uid_} ({kind}{', принудительно' if forced else ''}); уведомлено каналов: {sent}"
             + (f", ошибок {failed}" if failed else ""))
         return sent, failed
@@ -2875,7 +3588,8 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
                 continue
             rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
             rb[uid_] = rej_ts
-            if not _order_write(f"taxi_rozh/orders/{order_key}", {"rejectedBy": rb}):
+            # rejectedBy только добавляет ключ -> merge_maps=True: один PATCH на действие (fix11 п.8)
+            if not _order_write(f"taxi_rozh/orders/{order_key}", {"rejectedBy": rb}, merge_maps=True):
                 log(f"Заказ {order_key}: отказ {uid_} не записан в master — повтор на следующем цикле")
                 continue
             o2 = dict(o)
@@ -2944,7 +3658,7 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
             continue
         rb = dict(o.get("rejectedBy")) if isinstance(o.get("rejectedBy"), dict) else {}
         rb[d_] = rej_ts
-        if not _order_write(f"taxi_rozh/orders/{k}", {"rejectedBy": rb}):
+        if not _order_write(f"taxi_rozh/orders/{k}", {"rejectedBy": rb}, merge_maps=True):
             continue
         o2 = dict(o)
         o2["rejectedBy"] = rb
@@ -3038,7 +3752,7 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
                     wm = max(wm, min(int(created), now_ms))
                 state_changed = True
                 continue
-            sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+            sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens, taxi_users=tu)
             if sent1 > 0 or failed1 == 0:
                 seen.add(k)
                 asg[str(k)] = d_
@@ -3104,6 +3818,11 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
     # --- 9) wait-clamp по terminal-master (переход open->done/dec + недавние ≤24ч; идемпотентно waitSrvAt) ---
     _wait_sweep(orders, keys, now_ms, closed_keys)
 
+    # --- 9b) v156-fix11 (AUD-34): ретенция done/dec старше Q_RETENTION_DAYS -> архив (bot-узел) + удаление ---
+    # ПОСЛЕ wait-clamp (ретенция не должна мешать пересчёту ожиданий); лимит 20/цикл; при сбое заказ остаётся.
+    if _retention_sweep(orders, keys, now_ms, drv_raw, seen=seen, asg=asg):
+        state_changed = True
+
     # --- 10) финализация: asg только по открытым заказам; сохраняем состояние ---
     fin = {}
     for k in keys:
@@ -3154,14 +3873,25 @@ def _created(o):
         return None
 
 def poll_orders():
+    """Один цикл раздачи под STATE_LOCK. v156-fix11: cycle-scope для TTL-кэша и инвентаря чтения (READ_STATS);
+    lease проверяется в начале _poll_orders_locked (если чужой жив — цикл не выполняется, но healthz/webhook работают)."""
     with STATE_LOCK:
-        _poll_orders_locked()
+        cache_begin_cycle()
+        _read_stats_begin()
+        try:
+            _poll_orders_locked()
+        finally:
+            cache_end_cycle()
+            _read_stats_end()
 
 
 def _poll_orders_locked():
     """v156 + fix10: один цикл раздачи. Одна точка now (cycle_now) на весь цикл; строгий settings (AUD-10);
-    смена режима all<->queue (AUD-32); qstat-переходы для гео/wait-clamp; wm не скрывает open-заказы (AUD-25/26)."""
+    смена режима all<->queue (AUD-32); qstat-переходы для гео/wait-clamp; wm не скрывает open-заказы (AUD-25/26).
+    v156-fix11: сначала lease (мульти-инстанс; Q_LEASE=0 — отключён); при чужом живом lease цикл не выполняется."""
     cycle_now = _q_now_ms()
+    if not lease_tick(cycle_now):
+        return
     try:
         orders = fb_get("taxi_rozh/orders")
     except FbError as e:
@@ -3287,7 +4017,7 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
             return tu_box["v"] if tu_box["ok"] else None
         tu_box["tried"] = True
         try:
-            tu_box["v"] = fb_get("taxi_users")
+            tu_box["v"] = read_cache_get("taxi_users")   # v156-fix11: TTL-кэш (AUD-34)
             tu_box["ok"] = True
         except FbError as e:
             log(f"рассылка: taxi_users не прочитан (статусы водителей не проверены): {e}")
@@ -3296,12 +4026,12 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
         return tu_box["v"] if tu_box["ok"] else None
 
     try:
-        drivers_raw = fb_get("taxi_rozh/drivers")
+        drivers_raw = read_cache_get("taxi_rozh/drivers")
     except FbError as e:
         log(f"рассылка: drivers не прочитан (цели all не определены / статусы ручных водителей не проверены): {e}")
         drivers_raw = None
     try:
-        drv_raw = fb_get("taxi_rozh/drv")
+        drv_raw = read_cache_get("taxi_rozh/drv")
     except FbError as e:
         log(f"рассылка: drv не прочитан (onShift/копии не проверены): {e}")
         drv_raw = None
@@ -3314,6 +4044,9 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
     members_ok = _q_members(tu0, drivers_raw, drv_src, only_shift=False)
     n_ok = len(members_ok)
     drv_all_ok = bool(drv_src is not None)
+    # fix11 (AUD-27/28): target-режим (в drivers есть uid-водители) требует проверенных taxi_users И taxi_rozh/drv:
+    # без любого из снимков не создаём/не двигаем broadcast и не шлём (fail-closed), заказ ждёт следующий цикл.
+    targets_unverified = bool(cand_uids) and (not drv_all_ok or not tu_box["ok"])
     tu = tu0
     drv_by_uid, drv_by_max = drv_status_skip(tu0) if tu_box["ok"] else ({}, {})
     drv_paused = _drv_paused_map(drivers_raw) if drivers_raw is not None else None
@@ -3428,13 +4161,20 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
                 ps = send_order_pushes(k, o, ptok)[0]
             except Exception as e:
                 log(f"push {k}: ошибка: {e!r}")
+        if keep and ms == 0:
+            _delivery_fail_alert(k, "order_all", "MAX", f"targets-чатов {len(keep)}, попыток на чат {SEND_RETRY}")
+        if ptok and ps == 0:
+            _delivery_fail_alert(k, "order_all", "push", f"токенов {len(ptok)}")
         log(f"Заказ {k}: all-рассылка MAX {ms}/{len(keep)}" + (f", push {ps}" if ptok else "")
             + f" (только targets: {','.join(sorted(tset))}; чатов без привязки/не в targets не уведомляем)")
         return ms, ps
 
     def _legacy_broadcast(k, o, exclude_uid=None):
-        """Легаси all-рассылка (когда нет целей-приложений: drivers/drv не прочитаны или нет uid).
-        MAX/push по подписчикам с прежними фильтрами; возвращает (sent, push_sent, nkeep, noshift, ptok)."""
+        """Легаси all-рассылка (когда в drivers нет uid-водителей — нет «целей-приложений»).
+        v156-fix11 (AUD-27/28): MAX — ТОЛЬКО чатам с валидной привязкой владения (max_link_skip fail-closed) и
+        onShift=true (drv прочитан; _q_chat_onshift fail-closed, чат без uid — не шлём); push — только onShift-
+        водителям (drv прочитан; без drv — fail-closed). Возвращает (sent, push_sent, nkeep, noshift, ptok, n_unverified);
+        n_unverified — сколько чатов не удалось проверить (taxi_users/drv не прочитаны) -> заказ не помечаем seen."""
         nonlocal delivered
         chats_all_src = ST.get("chats") or {}
         active = {u: c for u, c in chats_all_src.items() if not (isinstance(c, dict) and c.get("muted"))}
@@ -3445,24 +4185,34 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
         by_uid, by_max = drv_status_skip(tu2) if tu_box["ok"] else ({}, {})
         noshift = bool(drv_all_ok and tu_box["ok"] and _q_onshift_ok_count(tu2, drv_raw) == 0)
         keep = {}
-        n_link = n_shift = 0
+        n_link = n_shift = n_unverified = 0
         for u_, c_ in active.items():
             if exclude_uid is not None and (str(u_) == str(exclude_uid) or str((c_ or {}).get("uid") or "") == str(exclude_uid)):
                 continue
             if drv_chat_skipped(u_, by_uid, by_max):
+                continue
+            if not tu_box["ok"] and isinstance(c_, dict) and c_.get("uid"):
+                n_unverified += 1        # taxi_users не прочитан — привязку проверить нельзя (fail-closed)
                 continue
             sk, _why = max_link_skip(chats_all_src, u_, tu2, drv_paused)
             if sk:
                 n_link += 1
                 continue
             if not _q_chat_onshift(chats_all_src, u_, drv_raw):
-                n_shift += 1
+                if _q_drv_has_me(drv_raw):
+                    n_shift += 1
+                else:
+                    n_unverified += 1    # drv не прочитан/без me — onShift не подтверждён (fail-closed)
                 continue
             keep[u_] = c_
         if exclude_uid is None and len(keep) < len(active):
-            log(f"Заказ {k}: снятые с линии/отстранённые пропущены: {len(active) - len(keep)}"
-                + (f" (по привязке MAX: {n_link})" if n_link else "")
-                + (f" (не на смене: {n_shift})" if n_shift else ""))
+            log(f"Заказ {k}: снятые с линии/отстранённые/без валидной привязки пропущены: {len(active) - len(keep)}"
+                + (f" (по привязке MAX/статусу: {n_link})" if n_link else "")
+                + (f" (не на смене: {n_shift})" if n_shift else "")
+                + (f" (не проверено: {n_unverified})" if n_unverified else ""))
+        if (not tu_box["ok"] and fcm_enabled()) or ((push_tokens or []) and drv_src is None):
+            # push-получателей проверить нельзя (taxi_users или taxi_rozh/drv не прочитаны) -> заказ не теряем
+            n_unverified += 1
         if noshift:
             keep = {}
         text = fmt_order(k, o)
@@ -3495,10 +4245,14 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
                 log(f"push {k}: ошибка: {e!r}")
         delivered += ms + ps
         if exclude_uid is None:
-            log(f"Заказ {k}: разослан {ms}/{len(keep)} водителям")
+            log(f"Заказ {k}: разослан {ms}/{len(keep)} водителям" + (f" (push {ps})" if ps else ""))
         else:
             log(f"Заказ {k}: после отказа {exclude_uid} разослан заново: MAX {ms}/{len(keep)}, push {ps}")
-        return ms, ps, len(keep), noshift, ptok
+        if ms == 0 and keep and not noshift:
+            _delivery_fail_alert(k, "order_all", "MAX", f"чатов {len(keep)}, попыток на чат {SEND_RETRY}")
+        if ptok and ps == 0 and not noshift:
+            _delivery_fail_alert(k, "order_all", "push", f"токенов {len(ptok)}")
+        return ms, ps, len(keep), noshift, ptok, n_unverified
 
     # ---------------- 3) активные broadcast-заказы: принятие/отказ/выбывшие/сверка/новые onShift ----------------
     broadcast_keys = []
@@ -3507,6 +4261,14 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
         off = o.get("offer") if isinstance(o, dict) else None
         if _is_open_order(o) and isinstance(off, dict) and str(off.get("kind") or "") == Q_ALL_KIND:
             broadcast_keys.append(k)
+    if broadcast_keys and (not drv_all_ok or targets_unverified):
+        # fix11 (AUD-27): target-режим, а onShift/копии или валидность привязок не проверены (taxi_rozh/drv или
+        # taxi_users не прочитан) — активные broadcast не трогаем (не снимаем цели/копии и не рассылаем) до
+        # восстановления чтения; fail-closed.
+        _lease_log_throttled("all:no-drv-active",
+                             f"all: taxi_rozh/drv или taxi_users не прочитан — onShift/привязки не проверены; активные "
+                             f"broadcast-заказы ({len(broadcast_keys)}) не обрабатываю до восстановления чтения (fail-closed)")
+        broadcast_keys = []
     for k in broadcast_keys:
         o = orders.get(k)
         off0 = o.get("offer") if isinstance(o, dict) else None
@@ -3634,7 +4396,9 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
             desc2["excluded"] = sorted(excluded)
             patch = {"rejectedBy": rb, "allExcluded": excl_map if excl_map else None,
                      "offer": desc2 if new_targets else None}
-            if not _order_write(f"taxi_rozh/orders/{k}", patch):
+            # rejectedBy/allExcluded только растут -> merge_maps: они уходят в общий PATCH; broadcast-offer
+            # (targets/excluded) — отдельный PUT. Без новых targets (offer=None) вся операция = один PATCH.
+            if not _order_write(f"taxi_rozh/orders/{k}", patch, merge_maps=True):
                 log(f"Заказ {k}: отказ(ы) {[u for u, _ in rej_new]} не записаны в master — повтор на следующем цикле")
                 continue
             f2 = dict(fresh)
@@ -3754,7 +4518,7 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
             patch = {"offer": None}
             if excl_map:
                 patch["allExcluded"] = excl_map
-            if not _order_write(f"taxi_rozh/orders/{k}", patch):
+            if not _order_write(f"taxi_rozh/orders/{k}", patch, merge_maps=True):
                 continue
             f2 = dict(fresh)
             f2.pop("offer", None)
@@ -3835,7 +4599,9 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
         rb[d_] = ts
         ae = dict(fresh.get("allExcluded") or {}) if isinstance(fresh.get("allExcluded"), dict) else {}
         ae[d_] = ts
-        if not _order_write(f"taxi_rozh/orders/{k}", {"rejectedBy": rb, "allExcluded": ae, "drvId": None, "offer": None}):
+        # rejectedBy/allExcluded здесь только ДОБАВЛЯЮТ ключ -> merge_maps: один PATCH на действие (fix11 п.8)
+        if not _order_write(f"taxi_rozh/orders/{k}", {"rejectedBy": rb, "allExcluded": ae, "drvId": None, "offer": None},
+                            merge_maps=True):
             log(f"Заказ {k}: отказ ручного назначения {d_} не записан — повтор на следующем цикле")
             continue
         _put_retry(f"taxi_rozh/drv/{d_}/rej/{k}", None)
@@ -3863,6 +4629,11 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
         Копии пишутся ДО master patch; при сбое любой копии/патча — rollback и состояние не двигаем.
         Лимит Q_ACTIVE_OFFERS_MAX. -> True (создан) | 'exists' (уже активен) | None (не создан/ждёт)"""
         nonlocal state_changed, delivered
+        if not drv_all_ok or targets_unverified:
+            # AUD-27 (fix11): target-режим без проверенного onShift/привязок — не создаём копии/offer и не шлём
+            # (fail-closed); заказ не помечается seen/wm -> повторим, когда taxi_rozh/drv и taxi_users прочитаются.
+            _lease_log_throttled("all:start-no-drv", f"all: taxi_rozh/drv или taxi_users не прочитан — onShift/привязки не проверены, broadcast заказа {k} отложен (fail-closed)")
+            return None
         fresh = _read_order_fresh(k)
         if fresh is _UNSET:
             return None
@@ -3907,7 +4678,8 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
         patch = {"offer": desc}
         if excl:
             patch["allExcluded"] = excl
-        if not _order_write(f"taxi_rozh/orders/{k}", patch):
+        # allExcluded — только добавление ключей -> merge_maps (PATCH); broadcast-offer — отдельный PUT (targets/excluded)
+        if not _order_write(f"taxi_rozh/orders/{k}", patch, merge_maps=True):
             for uu in created:
                 _put_retry(f"taxi_rozh/drv/{uu}/orders/{k}", None)
             log(f"all: заказ {k} — master.offer не записан; broadcast отменён (копии откатаны)")
@@ -3935,12 +4707,18 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
     def _legacy_new_order(k, o, created):
         """Легаси-ветка нового заказа (нет целей-приложений): старые правила seen/wm/повторов."""
         nonlocal state_changed, wm_blocked, wm
-        sent, push_sent, nkeep, noshift, ptok = _legacy_broadcast(k, o)
+        sent, push_sent, nkeep, noshift, ptok, n_unverified = _legacy_broadcast(k, o)
         if sent + push_sent > 0:
             seen.add(k)
             if not wm_blocked and created is not None:
                 wm = max(wm, min(int(created), now_ms))
             state_changed = True
+        elif targets_unverified or n_unverified > 0:
+            # fix11: привязка/onShift не проверены (taxi_users или taxi_rozh/drv не прочитаны) — fail-closed,
+            # заказ не теряем: не помечаем seen/wm, повторим на следующем цикле
+            log(f"Заказ {k}: привязка/onShift не проверены (нет данных; чатов без проверки: {n_unverified}; "
+                f"target-режим: {bool(cand_uids)}) — рассылка отложена (fail-closed), повтор на следующем цикле")
+            wm_blocked = True
         elif noshift:
             log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {_q_ok_user_count(tu0)})")
             wm_blocked = True
@@ -3979,7 +4757,7 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
                     wm = max(wm, min(int(created), now_ms))
                 state_changed = True
                 continue
-            sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+            sent1, failed1 = send_driver_notice(d_, assign_body_for(o), "order_assigned", k, tokens=push_tokens, taxi_users=tu)
             if sent1 > 0 or failed1 == 0:
                 delivered += sent1
                 seen.add(k)
@@ -4018,7 +4796,7 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
             if _paused(nd):
                 log(f"Заказ {k}: переназначен водителю {nd}, но он снят с линии/отстранён — уведомление не шлём")
             else:
-                sent1, failed1 = send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens)
+                sent1, failed1 = send_driver_notice(nd, assign_body_for(o), "order_assigned", k, tokens=push_tokens, taxi_users=tu)
                 delivered += sent1
                 if sent1 == 0 and failed1 > 0:
                     committed = False
@@ -4026,7 +4804,7 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
             if _paused(od):
                 pass
             else:
-                sent2, failed2 = send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens)
+                sent2, failed2 = send_driver_notice(od, unassign_body_for(o), "order_unassigned", k, tokens=push_tokens, taxi_users=tu)
                 delivered += sent2
                 if sent2 == 0 and failed2 > 0:
                     committed = False
@@ -4061,6 +4839,10 @@ def _all_poll_locked(orders, keys, seen, wm, new_keys, cycle_now, done_events=No
     # ---------------- 9) wait-clamp terminal-master (переход + недавние) ----------------
     _wait_sweep(orders, keys, now_ms, closed_keys)
 
+    # ---------------- 9b) v156-fix11 (AUD-34): ретенция done/dec -> архив (bot-узел) + удаление (≤20/цикл) ----------------
+    if _retention_sweep(orders, keys, now_ms, drv_raw, seen=seen, asg=asg):
+        state_changed = True
+
     # ---------------- 10) финализация asg/seen/wm ----------------
     fin = {}
     for k in keys:
@@ -4090,37 +4872,116 @@ def _remember_mid(mid):
     while len(_seen_mids) > 200:
         _seen_mids.pop(0)
 
+# v156-fix11 (AUD-27/28): тексты ответов MAX и троттлинг инструкции
+START_HINT_TEXT = "Отправь /start с кодом из приложения"
+WELCOME_BOUND_TEXT = "Готово: MAX привязан к водителю. О новых заказах сообщу здесь 🚕"
+ALREADY_BOUND_TEXT = "Этот чат уже привязан к этому водителю. О новых заказах сообщу здесь 🚕"
+BIND_REFUSAL_TEXT = ("Не удалось привязать: код не подходит (нужен водитель со статусом ok). "
+                     "Привязка не изменена. Отправь /start с кодом из приложения.")
+BIND_RETRY_TEXT = ("Не удалось привязать: не удалось проверить код (база временно недоступна). "
+                   "Старая привязка не изменена — попробуй /start ещё раз позже.")
+HELP_TEXTS = ("начать", "привет", "/help", "помощь", "help")   # без uid: ответ-инструкция, подписку не создаём
+_hint_last = {}   # чат -> time.time() последней инструкции (троттлинг HINT_THROTTLE_SEC)
+
+def _send_start_hint(uid, source=""):
+    """AUD-27: ответ-инструкция одной строкой «Отправь /start с кодом из приложения»; троттлинг HINT_THROTTLE_SEC
+    на чат (не спамим). -> True, если сообщение отправлено."""
+    if not uid:
+        return False
+    u = str(uid)
+    now = time.time()
+    last = _hint_last.get(u)
+    if last is not None and (now - last) < HINT_THROTTLE_SEC:
+        log(f"MAX инструкция {u}: троттлинг ({int(now - last)} с < {HINT_THROTTLE_SEC}) — не повторяю")
+        return False
+    _hint_last[u] = now
+    if len(_hint_last) > 2048:
+        for k in list(_hint_last.keys())[:512]:
+            _hint_last.pop(k, None)
+    r = max_send(u, START_HINT_TEXT)
+    if not isinstance(r, dict):
+        log(f"MAX инструкция до {u} не дошла (ответ пуст)")
+    log(f"MAX инструкция ({source or 'hint'}) -> {u}: «{START_HINT_TEXT}»")
+    return True
+
+def _send_bind_result(uid, text):
+    """Отправка сообщения об успехе/отказе привязки (явное действие пользователя — без троттлинга)."""
+    r = max_send(uid, text)
+    if not isinstance(r, dict):
+        log(f"MAX: сообщение привязки до {uid} не дошло (ответ пуст)")
+        return False
+    return True
+
+def _apply_bind(chat_id, target):
+    """AUD-28: привязать чат к валидному uid. «Один чат = один uid»: старая привязка чата заменяется;
+    «один uid = один чат»: с других чатов этот uid снимается (без удаления подписки). -> (old_uid, removed_chats)."""
+    chats = ST.setdefault("chats", {})
+    ch = chats.setdefault(str(chat_id), {"t": int(time.time()), "muted": 0})
+    old = str(ch.get("uid") or "")
+    if old != target:
+        ch["uid"] = target
+    removed = []
+    for ck, c in list(chats.items()):
+        if str(ck) == str(chat_id):
+            continue
+        if isinstance(c, dict) and str(c.get("uid") or "") == target:
+            c.pop("uid", None)
+            removed.append(str(ck))
+    return old, removed
+
 def _subscribe(uid, source, payload=None):
+    """Старт/привязка MAX-чата (AUD-27/28).
+    - без payload: чат сохраняется как «ожидает привязки» (заказы НЕ получает — max_link_skip fail-closed),
+      ответ — инструкция «Отправь /start с кодом из приложения» (троттлинг 60 с; /start без кода — всегда, но без повторов);
+    - payload: принимается только uid водителя (role='drv', status='ok', не fired; ручные m… — отказ).
+      Успех: старый uid чата снимается, дубли uid на других чатах снимаются, лог «чат X перепривязан с A на B»,
+      ответ — одно сообщение об успехе (welcome не дублируется). Отказ: старая привязка НЕ меняется, ответ — отказ."""
     if not uid:
         return
     uid = str(uid)
-    ch = ST["chats"].get(uid)
-    if not ch or not isinstance(ch, dict):
-        ST["chats"][uid] = {"t": int(time.time()), "muted": 0}
-        if payload:
-            _lk = _bind_max_link(payload)   # v154-fix1 (T1): deep link ?start=<id> -> привязка MAX user_id к водителю
-            if _lk:
-                ST["chats"][uid]["uid"] = _lk
-                log(f"MAX привязан: {uid} -> {_lk}")
+    chats = ST.setdefault("chats", {})
+    ch = chats.get(uid)
+    is_new = not isinstance(ch, dict)
+    if is_new:
+        chats[uid] = {"t": int(time.time()), "muted": 0}
+        ch = chats[uid]
+    elif ch.get("muted"):
+        ch["muted"] = 0
         save_state(ST)
-        r = max_send(uid, "Вы подписаны на уведомления Такси Рождествено. "
-                          "О новых заказах сообщу здесь 🚕")
-        if not isinstance(r, dict):
-            log(f"welcome до {uid} не дошёл (ответ пуст)")
-        log(f"Новый подписчик ({source}): {uid}")
-    else:
-        if ch.get("muted"):
-            ch["muted"] = 0
+    if not payload:
+        if is_new:
             save_state(ST)
-        if payload:
-            _lk = _bind_max_link(payload)
-            if _lk and ch.get("uid") != _lk:
-                ch["uid"] = _lk
-                save_state(ST)
-                log(f"MAX привязан: {uid} -> {_lk}")
-            elif not _lk:
-                log(f"MAX привязка: payload не распознан как водитель ({source}) — без изменений")
-        log(f"Повторный «Старт» от {uid} — уже подписан")
+            log(f"Новый подписчик ({source}): {uid} (без привязки — ожидает /start с кодом; заказы не получает)")
+        else:
+            log(f"Повторный «Старт» от {uid} — уже подписан" + ("" if ch.get("uid") else " (без привязки; инструкция)"))
+        _send_start_hint(uid, source)
+        return
+    target, reason, why = _bind_max_link_detail(payload)
+    if not target:
+        # неудачная попытка: старую привязку НЕ меняем; понятный отказ (это явное действие — отвечаем всегда)
+        if is_new:
+            save_state(ST)
+            log(f"Новый подписчик ({source}): {uid} (привязка отклонена: {reason}: {why}; без uid)")
+        else:
+            log(f"MAX привязка отклонена ({source}): чат {uid}, причина {reason} ({why}); старая привязка "
+                f"{ch.get('uid') or '—'} сохранена; payload не распознан как водитель")
+        _send_bind_result(uid, BIND_RETRY_TEXT if reason == "read" else BIND_REFUSAL_TEXT)
+        return
+    old, removed_other = _apply_bind(uid, target)
+    save_state(ST)
+    if old and old != target:
+        log(f"MAX: чат {uid} перепривязан с {old} на {target}"
+            + (f"; сняты дубли uid с чатов: {','.join(removed_other)}" if removed_other else ""))
+    elif removed_other:
+        log(f"MAX: чат {uid} привязан к {target}; сняты дубли uid с чатов: {','.join(removed_other)}")
+    else:
+        log(f"MAX привязан: {uid} -> {target}")
+    if is_new:
+        log(f"Новый подписчик ({source}): {uid} (привязан к водителю {target})")
+    if old != target:
+        _send_bind_result(uid, WELCOME_BOUND_TEXT)
+    else:
+        _send_bind_result(uid, ALREADY_BOUND_TEXT)
 
 def _unsubscribe(uid, source):
     if not uid:
@@ -4171,6 +5032,10 @@ def handle_update(upd):
                 _subscribe(uid, "message_created")
             elif uid and text.startswith("/start "):
                 _subscribe(uid, "message_created", raw_text[7:].strip())   # v154-fix1 (T1): /start <payload> (регистр сохранён)
+            elif uid and text in HELP_TEXTS:
+                # v156-fix11 (AUD-27): «начать»/«привет»/«/help»/«помощь»/«help» — ответ-инструкция, без подписки (троттлинг)
+                _send_start_hint(uid, "help")
+                log(f"MAX: команда «{text[:20]}» от {uid} — ответ-инструкция (подписку не меняю)")
             elif uid and text in ("стоп", "/стоп", "/stop", "stop"):
                 # v156-fix5 (P8): отписка текстом «стоп» (/стоп, /stop, stop, регистр любой) — только в своём чате
                 _cid = msg.get("chat_id")
@@ -4211,15 +5076,17 @@ def poll_updates():
 WEBHOOK_Q = queue.Queue()
 WEBHOOK_WORKER_STARTED = {"v": False}
 STATE_READY = {"v": False}   # True после успешной загрузки состояния из Firebase (до этого webhook-апдейты ждут в очереди)
-WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "bad_json": 0}
+WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "bad_json": 0,
+                 "rate_limited": 0, "too_large": 0, "timeouts": 0, "internal": 0}
 
 # v153-fix1 (F1): по документации MAX (dev.max.ru/docs-api/methods/POST/subscriptions, поле secret)
 # секрет подписки передаётся в заголовке X-Max-Bot-Api-Secret каждого Webhook-запроса.
-# Дополнительно (толерантно) принимаем X-Webhook-Secret, query ?secret=/?webhook_secret= и поля тела
-# secret/webhook_secret — любое совпадение (hmac.compare_digest) принимается; все несовпавшие — 403 с диагностикой.
+# v156-fix11 (AUD-30): секрет проверяется ДО чтения тела; источники — ТОЛЬКО заголовки X-Max-Bot-Api-Secret /
+# X-Webhook-Secret и query ?secret=/?webhook_secret=. Поля тела secret/webhook_secret БОЛЬШЕ НЕ принимаются
+# (тело при неверном/отсутствующем секрете не читается вообще). Любое совпадение (hmac.compare_digest) — 200.
 WEBHOOK_SECRET_HEADERS = ("X-Max-Bot-Api-Secret", "X-Webhook-Secret")
 WEBHOOK_SECRET_QUERY_KEYS = ("secret", "webhook_secret")
-WEBHOOK_SECRET_BODY_KEYS = ("secret", "webhook_secret")
+WEBHOOK_SECRET_BODY_KEYS = ()   # fix11: секрет из тела не принимаем (body-secret удалён)
 
 def _webhook_hget(headers, name):
     """Значение заголовка без учёта регистра имени (http.client.HTTPMessage или обычный dict)."""
@@ -4265,8 +5132,9 @@ def webhook_secret_from_path(path):
 
 def webhook_secret_candidates(headers, path, body):
     """Все места, откуда толерантно принимаем секрет: [(источник, значение)] — значения НЕ логируются.
-    (а) заголовок X-Max-Bot-Api-Secret (документировано MAX) и X-Webhook-Secret (типовой альтернативный),
-    (б) query ?secret= / ?webhook_secret=, (в) поля тела события secret / webhook_secret."""
+    v156-fix11 (AUD-30): только (а) заголовок X-Max-Bot-Api-Secret (документировано MAX) / X-Webhook-Secret
+    и (б) query ?secret= / ?webhook_secret=. Параметр body оставлен для совместимости и ИГНОРИРУЕТСЯ:
+    секрет из тела не принимается (иначе тело пришлось бы читать до проверки секрета)."""
     res = []
     for hn in WEBHOOK_SECRET_HEADERS:
         v = _webhook_hget(headers, hn)
@@ -4275,16 +5143,11 @@ def webhook_secret_candidates(headers, path, body):
     qv = webhook_secret_from_path(path)
     if qv:
         res.append(("query secret", qv))
-    if isinstance(body, dict):
-        for bk in WEBHOOK_SECRET_BODY_KEYS:
-            bv = body.get(bk)
-            if isinstance(bv, str) and bv.strip():
-                res.append(("тело " + bk, bv.strip()))
     return res
 
 def webhook_secret_match(headers, path, body):
     """-> (ok, [источники, где секрет вообще передан], источник совпавшего секрета или None).
-    Любой совпавший кандидат (hmac.compare_digest) — принимаем; все несовпавшие — 403 с диагностикой."""
+    fix11: body не используется (см. webhook_secret_candidates) — вызывать ДО чтения тела."""
     srcs = []
     hit = None
     for src, val in webhook_secret_candidates(headers, path, body):
@@ -4293,20 +5156,37 @@ def webhook_secret_match(headers, path, body):
             hit = src
     return (hit is not None), srcs, hit
 
+def _sanitize_log_name(v, limit=60):
+    """AUD-30: безопасное имя заголовка/query-ключа/JSON-ключа для лога: без управляющих символов и переводов
+    строк (log injection), не длиннее limit. Значения не логируются никогда."""
+    try:
+        s = str(v)[:limit]
+    except Exception:
+        return "?"
+    out = []
+    for ch in s:
+        o = ord(ch)
+        if ch in "\r\n\t" or o < 32 or o == 127:
+            out.append("?")
+        else:
+            out.append(ch)
+    return "".join(out)
+
 def webhook_diag(headers, path, body=None, raw_present=False, json_ok=False):
     """Безопасная диагностика отклонённого webhook: только ИМЕНА заголовков, query-параметров и верхнеуровневых
-    ключей JSON-тела. Значения (секреты, токены, тексты, id) не логируются никогда."""
+    ключей JSON-тела (имена санитизируются от переводов строк/управляющих символов). Значения (секреты, токены,
+    тексты, id) не логируются никогда; URL с query-секретом не логируется."""
     try:
-        hnames = [str(k)[:60] for k in (headers.keys() if headers is not None else [])][:40]
+        hnames = [_sanitize_log_name(k, 60) for k in (headers.keys() if headers is not None else [])][:40]
     except Exception:
         hnames = []
     try:
         qs = (path or "").split("?", 1)[1] if "?" in (path or "") else ""
-        qnames = [str(k)[:60] for k in urllib.parse.parse_qs(qs, keep_blank_values=True).keys()][:20]
+        qnames = [_sanitize_log_name(k, 60) for k in urllib.parse.parse_qs(qs, keep_blank_values=True).keys()][:20]
     except Exception:
         qnames = []
     if isinstance(body, dict):
-        bkeys = [str(k)[:60] for k in body.keys()][:40]
+        bkeys = [_sanitize_log_name(k, 60) for k in body.keys()][:40]
     elif raw_present and not json_ok:
         bkeys = ["<не JSON>"]
     elif raw_present and json_ok:
@@ -4314,6 +5194,59 @@ def webhook_diag(headers, path, body=None, raw_present=False, json_ok=False):
     else:
         bkeys = []
     return "заголовки: %s, query: %s, тело-ключи: %s" % (hnames, qnames, bkeys)
+
+# ---- v156-fix11 (AUD-30): rate-limit POST /webhook (<= WEBHOOK_RATE_LIMIT за WEBHOOK_RATE_WINDOW с одного IP) ----
+_RATE_LOCK = threading.Lock()
+_RATE_HITS = {}
+
+def webhook_rate_reset():
+    """Сброс счётчиков rate-limit (тесты/диагностика)."""
+    with _RATE_LOCK:
+        _RATE_HITS.clear()
+
+def _webhook_client_ip(handler):
+    """IP клиента = TCP peer (client_address[0]). X-Forwarded-For НЕ доверяем: заголовок подделывается клиентом,
+    иначе rate-limit обходится его сменой. На Render peer — прокси, значит bucket общий на прокси; при массовых
+    легитимных вебхуках лимит поднимается env WEBHOOK_RATE_LIMIT (вопрос эксплуатации, см. отчёт)."""
+    try:
+        return str(handler.client_address[0])
+    except Exception:
+        return "?"
+
+def webhook_rate_allow(ip, now=None):
+    """Потокобезопасный rate-limit (Lock + deque на IP): True — запрос разрешён; False -> 429.
+    WEBHOOK_RATE_LIMIT<=0 — выключен. Окно скользящее WEBHOOK_RATE_WINDOW секунд."""
+    try:
+        limit = int(WEBHOOK_RATE_LIMIT)
+        win = max(1.0, float(WEBHOOK_RATE_WINDOW))
+    except Exception:
+        limit, win = 30, 60.0
+    if limit <= 0:
+        return True
+    t = time.time() if now is None else float(now)
+    key = str(ip or "?")
+    with _RATE_LOCK:
+        dq = _RATE_HITS.get(key)
+        if dq is None:
+            dq = collections.deque()
+            _RATE_HITS[key] = dq
+        while dq and (t - dq[0]) >= win:
+            dq.popleft()
+        if len(dq) >= limit:
+            return False
+        dq.append(t)
+        if len(_RATE_HITS) > WEBHOOK_RATE_MAX_IPS:
+            for k in list(_RATE_HITS.keys()):
+                if k == key:
+                    continue
+                d = _RATE_HITS.get(k)
+                while d and (t - d[0]) >= win:
+                    d.popleft()
+                if not d:
+                    _RATE_HITS.pop(k, None)
+                if len(_RATE_HITS) <= WEBHOOK_RATE_MAX_IPS // 2:
+                    break
+        return True
 
 def _webhook_worker():
     while True:
@@ -4345,6 +5278,12 @@ def webhook_enqueue(upd):
     WEBHOOK_Q.put(upd)
 
 class Health(BaseHTTPRequestHandler):
+    """HTTP-обработчик моста (AUD-30, fix11). ThreadingHTTPServer + socket timeout WEBHOOK_SOCK_TIMEOUT (10 с):
+    медленный POST не блокирует /healthz. Порядок do_POST: путь -> rate-limit (429) -> СЕКРЕТ (403, тело НЕ читаем)
+    -> Content-Length (400/413) -> чтение тела (408 при таймауте, 400 при невалидном/коротком) -> JSON (400)
+    -> enqueue (200 сразу; обработка в webhook-воркере). Внутренняя ошибка -> 500 (не 200)."""
+    timeout = WEBHOOK_SOCK_TIMEOUT
+
     def _send(self, code, body=b""):
         try:
             self.send_response(code)
@@ -4355,36 +5294,37 @@ class Health(BaseHTTPRequestHandler):
                 self.wfile.write(body)
         except Exception:
             pass
+
     def do_GET(self):
-        self._send(200, b"taxi bridge ok")
+        """AUD-30: /healthz (и / для Render health-check) -> 200 «taxi bridge ok»; любой другой путь -> 404.
+        Rate-limit на GET не распространяется (health-check не должен получать 429)."""
+        try:
+            p = urllib.parse.urlsplit(self.path or "").path.rstrip("/") or "/"
+            if p in ("/healthz", "/"):
+                self._send(200, b"taxi bridge ok")
+            else:
+                self._send(404, b"not found")
+        except Exception:
+            try:
+                self._send(500, b"internal error")
+            except Exception:
+                pass
+
     def do_POST(self):
         try:
             if not webhook_path_ok(self.path):
                 self._send(404, b"not found")
                 return
             WEBHOOK_STATS["received"] += 1
-            # v153-fix1: тело читаем ДО проверки секрета — секрет может прийти в query/теле (толерантные источники),
-            # а для диагностики 403 нужны имена верхнеуровневых ключей JSON-тела (значения не логируются).
-            try:
-                n = int(self.headers.get("Content-Length") or "0")
-            except Exception:
-                n = 0
-            raw = None
-            len_ok = False
-            if 0 < n <= 2 * 1024 * 1024:
-                raw = self.rfile.read(n)
-                len_ok = True
-            upd = None
-            parsed_ok = False
-            if raw is not None:
-                try:
-                    parsed = json.loads(raw.decode("utf-8"))
-                    parsed_ok = True
-                    if isinstance(parsed, dict):
-                        upd = parsed
-                except Exception:
-                    parsed_ok = False
-            sec_ok, sec_srcs, sec_hit = webhook_secret_match(self.headers, self.path, upd)
+            ip = _webhook_client_ip(self)
+            if not webhook_rate_allow(ip):
+                WEBHOOK_STATS["rate_limited"] += 1
+                log(f"webhook 429: IP {ip} — превышен лимит {WEBHOOK_RATE_LIMIT} запросов/{WEBHOOK_RATE_WINDOW:g} с")
+                self._send(429, b"too many requests")
+                return
+            # 1) СЕКРЕТ — ДО ТЕЛА: только заголовки X-Max-Bot-Api-Secret/X-Webhook-Secret и query ?secret=/?webhook_secret=.
+            #    Невалидный/отсутствующий -> 403 сразу; тело не читается (body-secret больше не принимается).
+            sec_ok, sec_srcs, sec_hit = webhook_secret_match(self.headers, self.path, None)
             if not sec_ok:
                 WEBHOOK_STATS["bad_secret"] += 1
                 if not WEBHOOK_SECRET:
@@ -4392,40 +5332,84 @@ class Health(BaseHTTPRequestHandler):
                 elif sec_srcs:
                     why = "секрет не совпал (передан: " + ", ".join(sec_srcs) + ")"
                 else:
-                    why = "секрет не передан (нет ни в заголовках, ни в query, ни в теле)"
-                log("webhook 403: " + why + "; " + webhook_diag(self.headers, self.path, upd, raw is not None, parsed_ok))
+                    why = "секрет не передан (нет в заголовках/query)"
+                log("webhook 403: " + why + "; " + webhook_diag(self.headers, self.path, None))
                 self._send(403, b"forbidden")
                 return
-            if not len_ok:
+            # 2) Content-Length проверяем ДО чтения тела: невалидный/отрицательный -> 400, > 512 КБ -> 413
+            cl_raw = self.headers.get("Content-Length")
+            try:
+                n = int(str(cl_raw).strip()) if cl_raw is not None else 0
+            except Exception:
+                log("webhook 400: невалидный Content-Length")
                 self._send(400, b"bad length")
                 return
-            if not parsed_ok:
+            if n < 0:
+                log("webhook 400: отрицательный Content-Length")
+                self._send(400, b"bad length")
+                return
+            if n > WEBHOOK_MAX_BODY:
+                WEBHOOK_STATS["too_large"] += 1
+                log(f"webhook 413: Content-Length {n} > {WEBHOOK_MAX_BODY} — тело не читаю")
+                self._send(413, b"payload too large")
+                return
+            raw = b""
+            if n > 0:
+                try:
+                    raw = self.rfile.read(n)
+                except (socket.timeout, TimeoutError):
+                    WEBHOOK_STATS["timeouts"] += 1
+                    log(f"webhook 408: таймаут чтения тела (>{WEBHOOK_SOCK_TIMEOUT:g} с)")
+                    self._send(408, b"request timeout")
+                    return
+                except Exception:
+                    log("webhook 400: ошибка чтения тела")
+                    self._send(400, b"bad body")
+                    return
+                if len(raw) != n:
+                    log(f"webhook 400: тело короче Content-Length ({len(raw)} < {n})")
+                    self._send(400, b"bad body")
+                    return
+            try:
+                parsed = json.loads(raw.decode("utf-8")) if raw else None
+            except Exception:
+                parsed = None
                 WEBHOOK_STATS["bad_json"] += 1
                 self._send(400, b"bad json")
                 return
-            if upd is None:
+            if not isinstance(parsed, dict):
+                WEBHOOK_STATS["bad_json"] += 1
                 self._send(400, b"bad update")
                 return
             if sec_hit and sec_hit != ("заголовок " + WEBHOOK_SECRET_HEADERS[0]):
                 # видно в логах, каким толерантным источником принят секрет (значение не логируется)
                 log("webhook: секрет принят (источник: " + sec_hit + ")")
-                if sec_hit.startswith("тело "):
-                    try:
-                        upd.pop(sec_hit[5:], None)   # служебное поле секрета в Update не передаём
-                    except Exception:
-                        pass
-            webhook_enqueue(upd)
+            webhook_enqueue(parsed)
             self._send(200, b"ok")
         except Exception as e:
-            log(f"webhook: сбой в do_POST: {e!r}")
-            self._send(200, b"ok")
+            WEBHOOK_STATS["internal"] += 1
+            # не логируем текст исключения целиком (может содержать фрагменты запроса/секрет) — только тип
+            log(f"webhook: сбой в do_POST: {type(e).__name__}")
+            try:
+                self._send(500, b"internal error")
+            except Exception:
+                pass
+
     def log_message(self, *a):
         pass
 
+class BridgeHTTPServer(ThreadingHTTPServer):
+    """v156-fix11 (AUD-30): многопоточный HTTP-сервер (каждый запрос — свой daemon-поток), сокет-таймаут на
+    соединение задаётся в Health.timeout (10 с). Медленный POST не блокирует /healthz и другие запросы."""
+    daemon_threads = True
+    allow_reuse_address = True
+    request_queue_size = 64
+
 def start_health():
-    srv = HTTPServer(("0.0.0.0", PORT), Health)
+    srv = BridgeHTTPServer(("0.0.0.0", PORT), Health)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    log(f"HTTP-сервер (health + POST /webhook) на порту {PORT}")
+    log(f"HTTP-сервер (ThreadingHTTPServer: health + POST /webhook) на порту {PORT}")
+    return srv
 
 # ---------------- Лог ----------------
 def log(msg):

@@ -350,15 +350,48 @@ const auth=firebase.auth();
 const rootDb=firebase.database().ref('taxi_rozh');
 const usersDb=firebase.database().ref('taxi_users');
 const docsDb=firebase.database().ref('taxi_docs');
-const connDb=firebase.database().ref('.info/connected');
-connDb.on('value',snap=>{
- const v=!!snap.val(),nb=$('netbar');
- if(!nb)return;
- nb.classList.toggle('net-on',v);
- nb.classList.toggle('net-off',!v);
- nb.textContent=v?'✅ Подключено':'⛔ Нет связи с сервером…';
- if(v&&S&&typeof refreshS==='function')refreshS();/* при переподключении обновляем данные */
-});
+/* ---- v156-fix11 (AUD-35): реестр live-слушателей .on('value') и сеть БЕЗ .info/connected ----
+   Аудит считает ВСЕ .on('value'), включая .info; поэтому connected — только navigator.onLine + online/offline,
+   serverTimeOffset — одноразовое чтение + период (см. ниже). Реестр нужен для инвентаря/тестов. */
+let _liveSeq=0,_liveReg={};
+function _liveOn(ref,path,cb,errCb,tag){
+ const p=String(path);const t=String(tag||p);
+ Object.keys(_liveReg).forEach(k=>{const e=_liveReg[k];if(e&&e.path===p&&e.tag===t)_liveOff(k);});
+ const id='L'+(++_liveSeq);
+ try{ if(typeof errCb==='function')ref.on('value',cb,errCb); else ref.on('value',cb); }
+ catch(e){try{console.warn('[live on]',p,e);}catch(e2){}throw e;}
+ _liveReg[id]={id:id,path:p,tag:t,ref:ref,cb:cb,hasErr:typeof errCb==='function'};
+ return id;
+}
+function _liveOff(id){
+ const e=_liveReg[id];if(!e)return;
+ try{e.ref.off('value',e.cb);}catch(e2){}
+ delete _liveReg[id];
+}
+function _liveOffTag(tag){
+ Object.keys(_liveReg).forEach(k=>{if(_liveReg[k]&&_liveReg[k].tag===tag)_liveOff(k);});
+}
+function _liveOffAll(){Object.keys(_liveReg).forEach(k=>_liveOff(k));}
+function listenerInventory(){const out=[];Object.keys(_liveReg).forEach(k=>{const e=_liveReg[k];if(e)out.push({id:e.id,path:e.path,tag:e.tag,hasErr:!!e.hasErr});});return out;}
+function listenerCount(){return Object.keys(_liveReg).length;}
+try{window.__taxiListeners=listenerInventory;window.__taxiListenerCount=listenerCount;}catch(e){}
+let _netOn=(typeof navigator==='undefined'||navigator.onLine!==false);
+function _netSync(){
+ const nb=$('netbar');if(!nb)return;
+ nb.classList.toggle('net-on',_netOn);
+ nb.classList.toggle('net-off',!_netOn);
+ nb.textContent=_netOn?'✅ Подключено':'⛔ Нет связи с сервером…';
+}
+try{_netSync();}catch(e){}
+try{
+ window.addEventListener('online',()=>{
+  _netOn=true;try{_netSync();}catch(e){}
+  try{if(S&&typeof refreshS==='function')refreshS();}catch(e){}
+  try{if(typeof _srvTimeOnce==='function')_srvTimeOnce();}catch(e){}
+  try{if(S&&role==='disp'){loadStatsOnce();loadGeoOnce();loadZonesOnce();}}catch(e){}
+ });
+ window.addEventListener('offline',()=>{_netOn=false;try{_netSync();}catch(e){}});
+}catch(e){}
 
 /* ---- запасной канал: чтение открытых точек карты по REST (geo) ---- */
 
@@ -367,6 +400,9 @@ function restGet(path){return fetch(FB_DEFAULT.databaseURL+'/'+path+'.json').the
 
 
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+/* v156-fix11 (AUD-36): идентификаторы (uid/orderId/manual id) в onclick/option-атрибутах — только безопасный алфавит;
+   служебные символы вырезаются, поэтому id из БД не может внедрить HTML/JS в разметку. */
+function safeId(v){return String(v==null?'':v).replace(/[^0-9A-Za-z_.\-]/g,'');}
 /* ---- v156-fix9: безопасные примитивы для XSS-границ ---- */
 function safePhone(v){const s=String(v==null?'':v).trim();return /^\+?\d{6,15}$/.test(s)?s:'';}
 function normPhone(v){return String(v==null?'':v).trim().replace(/[\s()\-]/g,'');}
@@ -586,19 +622,83 @@ function _drvHandleWrites(tasks,snap){
   tryalert(parts.join(' '));
   try{render();syncNotifs();updTrackWatch();}catch(e){}
   try{console.warn('[drv-write]',failedCopies,failedMe);}catch(e){}
+  _drvBumpEpoch(); /* v156-fix11: откат — устаревшие queued-действия водителя не выполняем */
   return {ok:false,failedCopies:failedCopies,failedMe:failedMe};
- }).catch(()=>{tryalert('Не удалось сохранить изменения — проверьте связь и попробуйте ещё раз.');return {ok:false};});
+ }).catch(()=>{_drvBumpEpoch();tryalert('Не удалось сохранить изменения — проверьте связь и попробуйте ещё раз.');return {ok:false};});
 }
-function save(rollbackSnap){
- if(!S)return;norm();
+/* v156-fix11 (сериализация водительских действий): локальная promise-цепочка.
+   Свободная очередь — действие выполняется СИНХРОННО (сохраняем синхронное локальное состояние и возвраты:
+   waitStartStop/waitResumeStop → boolean, setStatus → промис записи); если очередь занята — действие встаёт в очередь
+   и возвращает промис. Так «принять → на месте → ждать» идут последовательно, а откат при ошибке не применяется
+   поверх более нового действия (снимок берётся в момент выполнения). */
+let _drvChainP=Promise.resolve(),_drvChainBusy=0,_drvEpoch=0;
+function _drvBumpEpoch(){try{_drvEpoch++;}catch(e){}} /* v156-fix11: откат действия инвалидирует уже поставленные в очередь устаревшие действия */
+function _drvChainRun(fn){
+ const _ep=_drvEpoch;
+ if(_drvChainBusy===0){
+  _drvChainBusy++;
+  let r;
+  try{r=fn();}catch(e){_drvChainBusy--;try{console.warn('[drv-seq]',e);}catch(e2){}return Promise.resolve(undefined);}
+  const p=Promise.resolve(r).then(v=>{_drvChainBusy--;return v;},e=>{_drvChainBusy--;try{console.warn('[drv-seq]',e);}catch(e2){}return undefined;});
+  _drvChainP=p.then(()=>{},()=>{});
+  return r;
+ }
+ let _ran=false;
+ const p=_drvChainP.then(()=>{
+  if(_ep!==_drvEpoch)return undefined; /* более раннее действие откатилось (ошибка записи) — это действие устарело, пропускаем */
+  _ran=true;_drvChainBusy++;let r;try{r=fn();}catch(e){throw e;}return Promise.resolve(r);
+ }).then(v=>{if(_ran)_drvChainBusy--;return v;},e=>{if(_ran)_drvChainBusy--;try{console.warn('[drv-seq]',e);}catch(e2){}return undefined;});
+ _drvChainP=p.then(()=>{},()=>{});
+ return p;
+}
+function _drvChainIdle(){return _drvChainBusy===0;}
+/* v156-fix11 (A1-7): save()/_dispSave() теперь возвращают промис результата {ok,failed}; админ-операции ждут запись
+   и при ошибке откатывают локальное состояние из снимка (_dispSnapState/_dispRollback). Fire-and-forget вызовы не ломаются. */
+function save(rollbackSnap,opts){
+ if(!S)return Promise.resolve({ok:true});
+ norm();
  if(role==='drv'){
   let tasks=[];try{tasks=_drvTasks();}catch(e){}
   render();
   return _drvHandleWrites(tasks,rollbackSnap||null);
  }
- try{_dispSave();}catch(e){}
- render();
+ let p;
+ try{p=_dispSave();}catch(e){p=Promise.resolve({ok:false,failed:[{scope:'disp',err:e}]});}
+ try{render();}catch(e){}
+ return Promise.resolve(p).then(res=>{
+  res=res||{ok:false};
+  try{syncTrackWatch();}catch(e){}
+  if(!res.ok){
+   if(rollbackSnap)_dispRollback(rollbackSnap);
+   if(rollbackSnap&&!(opts&&opts.noAlert))tryalert('Не удалось сохранить изменения на сервере — изменения отменены. Проверьте связь и попробуйте ещё раз.');
+   try{console.warn('[disp-write]',res.failed||res.reason||res.skipped);}catch(e){}
+  }
+  return res;
+ }).catch(e=>({ok:false,failed:[{scope:'disp',err:e}]}));
 }
+function _dispSnapState(){
+ try{return {orders:JSON.parse(JSON.stringify(S.orders||[])),drivers:JSON.parse(JSON.stringify(S.drivers||[])),drvRaw:JSON.parse(JSON.stringify(S.drvRaw||{})),statsReset:S.statsReset||0,statsResetDay:S.statsResetDay||0,statsResetMon:S.statsResetMon||0,USERS:JSON.parse(JSON.stringify(USERS||{})),SYNC:{orders:Object.assign({},SYNC.orders),drivers:Object.assign({},SYNC.drivers)},FMT:{orders:FMT.orders,drivers:FMT.drivers}};}catch(e){return null;}
+}
+function _restoreUsers(snap){try{if(snap&&snap.USERS)USERS=JSON.parse(JSON.stringify(snap.USERS));}catch(e){}}
+function _dispRollback(snap){
+ if(!snap)return;
+ try{
+  S.orders=JSON.parse(JSON.stringify(snap.orders||[]));
+  S.drivers=JSON.parse(JSON.stringify(snap.drivers||[]));
+  S.drvRaw=JSON.parse(JSON.stringify(snap.drvRaw||{}));
+  S.statsReset=snap.statsReset||0;S.statsResetDay=snap.statsResetDay||0;S.statsResetMon=snap.statsResetMon||0;
+  USERS=JSON.parse(JSON.stringify(snap.USERS||{}));
+  SYNC.orders=Object.assign({},(snap.SYNC&&snap.SYNC.orders)||{});
+  SYNC.drivers=Object.assign({},(snap.SYNC&&snap.SYNC.drivers)||{});
+  if(snap.FMT){FMT.orders=snap.FMT.orders;FMT.drivers=snap.FMT.drivers;}
+  norm();
+ }catch(e){}
+ try{render();}catch(e){}
+}
+const ADMIN_BUSY={};
+function _adminLock(k){if(ADMIN_BUSY[k])return false;ADMIN_BUSY[k]=1;return true;}
+function _adminUnlock(k){try{delete ADMIN_BUSY[k];}catch(e){}}
+function _adminAlerts(a){tryalert(a);}
 function mergeDrv(orders,drivers,drv){
  if(!drv)return false;let ch=false;
  const _stOk={new:1,acc:1,way:1,done:1,dec:1};
@@ -699,6 +799,13 @@ function _fmtOfRaw(v){
   const f=(m&&typeof m==='object')?(+m.fmt||0):0;
   if(f===3)return 'locked';
   if(f===2)return 'v2';
+  if(f)return 'unknown'; /* неизвестная версия _meta.fmt — не пишем */
+  /* v156-fix11 (AUD-33): объект без _meta, но со служебными «_»-ключами (например orders/_alerts/geo) — это legacy-формат,
+     а не unknown: _alerts игнорируется парсером (_arrFromVal/ordersValToArr), записи показываются, _dispSave пишет
+     per-order изменения через rootDb.update(_v2OrderPaths/_v2DriverPaths) и НЕ трогает _alerts. */
+  const keys=Object.keys(v);
+  if(keys.some(k=>k.charAt(0)==='_'))return 'legacy_obj';
+  if(keys.length&&keys.every(k=>/^\d+$/.test(k)))return 'legacy_obj'; /* разреженный legacy-массив пришёл объектом */
   return 'unknown';
  }
  return 'unknown';
@@ -745,10 +852,14 @@ function syncSnapAll(){syncSnapOrders();syncSnapDrivers();}
 function _applyRootData(r){
  FMT.orders=_fmtOfRaw(r.orders);FMT.drivers=_fmtOfRaw(r.drivers);
  S.drivers=driversValToArr(r.drivers);S.orders=ordersValToArr(r.orders);S.drvRaw=r.drv||{};S.settings=r.settings||{}; /* v156: настройки раздачи */
+ S.statsReset=r.statsReset||0;S.statsResetDay=r.statsResetDay||0;S.statsResetMon=r.statsResetMon||0; /* v156-fix11: stats — из once-чтения, не из слушателей */
+ if(r.geo&&typeof r.geo==='object')S.geo=r.geo;
+ try{if(typeof r.zones!=='undefined'&&typeof zoneInitFromRaw==='function'&&!(typeof zoneDraft!=='undefined'&&zoneDraft))zoneInitFromRaw(r.zones);}catch(e){}
  const _fd=dropFiredDrivers();
  if(_fd.length&&profile&&profile.chief){const p={};_fd.forEach(id=>{p['drivers/'+id]=null;});try{rootDb.update(p).catch(()=>{});}catch(e){}}
  syncSnapAll();
- if(mergeDrv(S.orders,S.drivers,r.drv))save();
+ if(mergeDrv(S.orders,S.drivers,r.drv)){try{const _p=save();if(_p&&_p.catch)_p.catch(()=>{});}catch(e){}}
+ try{syncTrackWatch();}catch(e){}
  norm();render();syncNotifs();
 }
 function _collectOrderChanges(){
@@ -896,45 +1007,50 @@ function _missingDrvPaths(){
 function _sendLegacyNode(node,ch,applyFn,v2PathsFn){
  let abortFmt=null;
  try{
-  rootDb.child(node).transaction(cur=>{
+  const tr=rootDb.child(node).transaction(cur=>{
    if(cur!=null&&!Array.isArray(cur)){abortFmt=_fmtOfRaw(cur);return;}
    return applyFn(cur,ch);
-  }).then(res=>{
-   if(res&&res.committed)return;
+  });
+  return Promise.resolve(tr).then(res=>{
+   if(res&&res.committed)return {ok:true,scope:node};
    if(abortFmt){
     FMT[node]=abortFmt;
-    if(abortFmt==='v2'){const p=v2PathsFn(ch);if(Object.keys(p).length)rootDb.update(p).catch(()=>{});}
+    /* v156-fix11 (AUD-33): если формат стал v2/legacy_obj — пишем per-order путями (без транзакции, _alerts не трогаем) */
+    if(abortFmt==='v2'||abortFmt==='legacy_obj'){const p=v2PathsFn(ch);if(Object.keys(p).length)return Promise.resolve(rootDb.update(p)).then(()=>({ok:true,scope:node,converted:abortFmt}),err=>({ok:false,scope:node,err:err}));}
    }
-  }).catch(()=>{});
- }catch(e){}
+   return {ok:true,scope:node};
+  }).catch(err=>({ok:false,scope:node,err:err}));
+  }catch(e){return Promise.resolve({ok:false,scope:node,err:e});}
 }
 function _dispSave(){
  if(FMT.orders==='locked'||FMT.drivers==='locked'||FMT.orders==='unknown'||FMT.drivers==='unknown'){
   try{console.debug('[fmt] запись остановлена, формат:',FMT.orders,FMT.drivers);}catch(e){}
-  return;
+  return Promise.resolve({ok:false,skipped:true,reason:'fmt'});
  }
  const oc=_collectOrderChanges(),dc=_collectDriverChanges();
  const hasO=oc.changed.length||oc.removed.length;
  const hasD=dc.changed.length||dc.removed.length;
+ const jobs=[];
  if(hasO){
-  if(FMT.orders==='v2')rootDb.update(_v2OrderPaths(oc)).catch(()=>{});
-  else if(FMT.orders==='legacy')_sendLegacyNode('orders',oc,_applyOrderDiffArr,_v2OrderPaths);
+  if(FMT.orders==='v2'||FMT.orders==='legacy_obj')jobs.push(Promise.resolve(rootDb.update(_v2OrderPaths(oc))).then(()=>({ok:true,scope:'orders'}),err=>({ok:false,scope:'orders',err:err})));
+  else if(FMT.orders==='legacy')jobs.push(_sendLegacyNode('orders',oc,_applyOrderDiffArr,_v2OrderPaths));
  }
  const _chief=!!(profile&&profile.chief); /* v156-fix9 AUD-08/12: drivers — только chief */
  if(hasD&&_chief){
-  if(FMT.drivers==='v2')rootDb.update(_v2DriverPaths(dc)).catch(()=>{});
-  else if(FMT.drivers==='legacy')_sendLegacyNode('drivers',dc,_applyDriverDiffArr,_v2DriverPaths);
+  if(FMT.drivers==='v2'||FMT.drivers==='legacy_obj')jobs.push(Promise.resolve(rootDb.update(_v2DriverPaths(dc))).then(()=>({ok:true,scope:'drivers'}),err=>({ok:false,scope:'drivers',err:err})));
+  else if(FMT.drivers==='legacy')jobs.push(_sendLegacyNode('drivers',dc,_applyDriverDiffArr,_v2DriverPaths));
  }
  const drvPaths=_drvPathsFor(oc,dc);
  const miss=_missingDrvPaths();
  Object.keys(miss).forEach(k=>{if(!(k in drvPaths))drvPaths[k]=miss[k];});
- if(Object.keys(drvPaths).length)rootDb.update(drvPaths).catch(()=>{});
+ if(Object.keys(drvPaths).length)jobs.push(Promise.resolve(rootDb.update(drvPaths)).then(()=>({ok:true,scope:'drv'}),err=>({ok:false,scope:'drv',err:err})));
  if(_chief){
   const raw={statsReset:S.statsReset||0,statsResetDay:S.statsResetDay||0,statsResetMon:S.statsResetMon||0};
-  rootDb.update(raw).catch(()=>{});
+  jobs.push(Promise.resolve(rootDb.update(raw)).then(()=>({ok:true,scope:'stats'}),err=>({ok:false,scope:'stats',err:err})));
  }
+ return Promise.all(jobs).then(res=>{const bad=res.filter(r=>r&&r.ok===false);return {ok:!bad.length,failed:bad,scopes:res.map(r=>r&&r.scope)};});
 }
-let usersSelfRef=null,drvLiveRef=null,dispSyncT=null,usersSafeRefs={};
+let usersSelfRef=null,usersSelfId=null,usersAllId=null,drvLiveRef=null,drvLiveId=null,dispSyncT=null,rootLiveIds=[],usersSafeRefs={},usersSafeT=null,_usersSafeSeq=0;
 function dropFiredDrivers(){
  if(!S||role!=='disp'||!Array.isArray(S.drivers)||!USERS)return [];
  const ids=[];
@@ -954,7 +1070,7 @@ function onUsersSelfErr(err){
  if(!_isPermErr(err))return;
  try{
   if(role==='disp')_dispSelfBlock('Доступ к профилю закрыт — возможно, права изменены. Войдите заново.');
-  else{if(curWait!=='blocked'){curWait='blocked';showWait('blocked');}try{auth.signOut().catch(()=>{});}catch(e){}}
+  else{if(curWait!=='blocked'){curWait='blocked';showWait('blocked');}try{_signOutBlocked();}catch(e){}}
  }catch(e){}
 }
 function _usersSafeErr(k){return function(err){_liveWarn('users/safe '+k,err);};}
@@ -962,56 +1078,91 @@ let blockReason='';
 function _dispSelfBlock(reason){
  try{curWait='blocked';}catch(e){}
  if(reason)blockReason=reason;
- try{detachLive();}catch(e){}
- try{S=null;}catch(e){}
- try{USERS={};}catch(e){}
- try{DRV_COPY_BASE={};}catch(e){}
- try{screen('waitScr');renderWait();}catch(e){}
- try{if(typeof auth!=='undefined'&&auth&&typeof auth.signOut==='function'){const _p=auth.signOut();if(_p&&typeof _p.catch==='function')_p.catch(()=>{});}}catch(e){}
+  try{detachLive();}catch(e){}
+  try{S=null;}catch(e){}
+  try{USERS={};}catch(e){}
+  try{DRV_COPY_BASE={};}catch(e){}
+  try{screen('waitScr');renderWait();}catch(e){}
+  try{_signOutBlocked();}catch(e){} /* v156-fix11: сначала чистим FCM-токен устройства, затем signOut (best-effort) */
 }
 function _switchUsersWatch(chief){
- try{usersDb.off('value',onUsersAll);}catch(e){}
- try{_usersSafeDetach();}catch(e){}
- USERS={};
- if(chief){try{usersDb.on('value',onUsersAll,onUsersAllErr);}catch(e){}}
- else {try{syncUsersSafe();}catch(e){}}
+  try{if(usersAllId)_liveOff(usersAllId);}catch(e){}
+  usersAllId=null;
+  try{if(usersSafeT){clearInterval(usersSafeT);usersSafeT=null;}}catch(e){}
+  try{_usersSafeDetach();}catch(e){}
+  USERS={};
+  if(chief){try{usersAllId=_liveOn(usersDb,'taxi_users',onUsersAll,onUsersAllErr,'users/all');}catch(e){}}
+  else {try{syncUsersSafe();}catch(e){}try{_usersSafeTimerStart();}catch(e){}}
 }
 function onUsersAll(snap){
- if(role!=='disp'||!(profile&&profile.chief))return; /* v156-fix10 AUD-18: root taxi_users — только chief; после live-снятия флага данные не принимаем */
- USERS=snap.val()||{};
- if(profile&&profile.chief)migrateDocsOnce();
- const _fd=dropFiredDrivers();
- if(_fd.length){try{save();}catch(e){}}
- if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();
+  if(role!=='disp'||!(profile&&profile.chief))return; /* v156-fix10 AUD-18: root taxi_users — только chief; после live-снятия флага данные не принимаем */
+  USERS=snap.val()||{};
+  if(profile&&profile.chief)migrateDocsOnce();
+  const _fd=dropFiredDrivers();
+  if(_fd.length){try{const _p=save();if(_p&&_p.catch)_p.catch(()=>{});}catch(e){}}
+  if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();
 }
-/* v156-fix9 AUD-12: non-chief диспетчер читает только безопасные поля role/status/hasDocs по своим водителям (root taxi_users закрыт) */
+/* v156-fix9 AUD-12: non-chief диспетчер читает только безопасные поля role/status/hasDocs по своим водителям (root taxi_users закрыт).
+   v156-fix11 (AUD-35): постоянные safe-слушатели УБРАНЫ — только поштучные одноразовые чтения role/status/hasDocs
+   (правила v8 разрешают их non-chief disp), обновление при drivers/панели/таймере. Итого non-chief: 0 постоянных на taxi_users, кроме self. */
 function _usersSafeDetach(){
- Object.keys(usersSafeRefs).forEach(k=>{try{usersSafeRefs[k].status.off('value');}catch(e){}try{usersSafeRefs[k].hasDocs.off('value');}catch(e){}delete usersSafeRefs[k];});
+  Object.keys(usersSafeRefs).forEach(k=>{delete usersSafeRefs[k];});
+}
+function _usersSafeTimerStop(){try{if(usersSafeT){clearInterval(usersSafeT);usersSafeT=null;}}catch(e){}}
+function _usersSafeTimerStart(){
+  if(usersSafeT)return;
+  if(role!=='disp'||!uid||(profile&&profile.chief))return;
+  try{usersSafeT=setInterval(function(){if(role==='disp'&&!(profile&&profile.chief)&&S){try{syncUsersSafe();}catch(e){}}},45000);}catch(e){}
 }
 function onUsersSafeChange(){
- const _fd=dropFiredDrivers();
- if(_fd.length)syncUsersSafe();
- if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();
+  const _fd=dropFiredDrivers();
+  if(_fd.length){try{const _p=save();if(_p&&_p.catch)_p.catch(()=>{});}catch(e){}}
+  if(curPanel==='requests'||curPanel==='drivers'||curPanel==='settings')render();
 }
 function syncUsersSafe(){
- if(role!=='disp'||!uid||(profile&&profile.chief))return;
- const want={};(S&&Array.isArray(S.drivers)?S.drivers:[]).forEach(d=>{if(d&&d.uid)want[String(d.uid)]=1;});
- Object.keys(usersSafeRefs).forEach(k=>{if(!want[k]){try{usersSafeRefs[k].status.off('value');}catch(e){}try{usersSafeRefs[k].hasDocs.off('value');}catch(e){}delete usersSafeRefs[k];try{delete USERS[k];}catch(e){}}});
- Object.keys(want).forEach(k=>{
-  if(usersSafeRefs[k])return;
-   const ent={};usersSafeRefs[k]=ent;USERS[k]=USERS[k]||{role:'drv'};
-   const _e1=_usersSafeErr(k+'/status'),_e2=_usersSafeErr(k+'/hasDocs');
-   ent.status=usersDb.child(k+'/status');ent.status.on('value',snap=>{USERS[k]=USERS[k]||{role:'drv'};USERS[k].status=snap.val();onUsersSafeChange();},_e1);
-   ent.hasDocs=usersDb.child(k+'/hasDocs');ent.hasDocs.on('value',snap=>{USERS[k]=USERS[k]||{role:'drv'};if(snap.val()!=null)USERS[k].hasDocs=snap.val();else delete USERS[k].hasDocs;onUsersSafeChange();},_e2);
- });
+  if(role!=='disp'||!uid||(profile&&profile.chief))return Promise.resolve({ok:false,reason:'not_needed'});
+  const seq=++_usersSafeSeq;
+  const want={};(S&&Array.isArray(S.drivers)?S.drivers:[]).forEach(d=>{if(d&&d.uid)want[String(d.uid)]=1;});
+  Object.keys(USERS||{}).forEach(k=>{if(!want[k]){try{delete USERS[k];}catch(e){}}});
+  const read=p=>Promise.resolve(usersDb.child(p).once('value')).then(sn=>({ok:true,v:(sn&&sn.val)?sn.val():null}),e=>({ok:false,err:e}));
+  const jobs=[];
+  Object.keys(want).forEach(k=>{
+   const ent={};usersSafeRefs[k]=ent;if(!USERS[k]||typeof USERS[k]!=='object')USERS[k]={role:'drv'};
+   jobs.push(Promise.all([read(k+'/role'),read(k+'/status'),read(k+'/hasDocs')]).then(res=>{
+    if(seq!==_usersSafeSeq)return;
+    const u=USERS[k];if(!u)return;
+    let ch=false;
+    const r1=res[0],r2=res[1],r3=res[2];
+    if(r1&&r1.ok&&r1.v!=null){if(u.role!==r1.v){u.role=r1.v;ch=true;}}
+    if(r2&&r2.ok&&r2.v!=null){if(u.status!==r2.v){u.status=r2.v;ch=true;}}
+    if(r3&&r3.ok){
+     if(r3.v!=null){if(JSON.stringify(u.hasDocs||null)!==JSON.stringify(r3.v)){u.hasDocs=r3.v;ch=true;}}
+     else if(u.hasDocs!==undefined){try{delete u.hasDocs;}catch(e){}ch=true;}
+    }
+    if(!r1.ok&&!r2.ok&&!r3.ok)delete usersSafeRefs[k];
+    if(ch)onUsersSafeChange();
+   }));
+  });
+  return Promise.all(jobs).then(()=>{if(seq===_usersSafeSeq){try{onUsersSafeChange();}catch(e){}}return {ok:true,count:Object.keys(want).length};});
+}
+function loadStatsOnce(){
+  if(role!=='disp'||!S)return Promise.resolve({ok:false});
+  const keys=['statsReset','statsResetDay','statsResetMon'];
+  return Promise.all(keys.map(k=>Promise.resolve(rootDb.child(k).once('value')).then(sn=>({k:k,v:+(sn&&sn.val?sn.val():0)||0}),()=>({k:k,v:null})))).then(list=>{
+    if(role!=='disp'||!S)return {ok:false};
+    let ch=false;
+    list.forEach(x=>{if(x.v==null)return;if(+(S[x.k]||0)!==x.v){S[x.k]=x.v;ch=true;}});
+    if(ch){try{render();}catch(e){}}
+    return {ok:true,changed:ch};
+  });
 }
 function onUsersSelf(snap){
- const p=snap.val();
- if(!p){
-  if(role==='drv'&&uid){try{auth.signOut().catch(()=>{});}catch(e){}} /* v154 (D4): профиль удалён руководителем — выходим */
-  else if(role==='disp'&&uid){_dispSelfBlock('Профиль удалён руководителем — доступ закрыт. Войдите заново.');}
-  return;
- }
+  const p=snap.val();
+  if(!p){
+   if(role==='drv'&&uid){try{_signOutBlocked();}catch(e){}} /* v154 (D4): профиль удалён руководителем — выходим (v156-fix11: с чисткой FCM-токена) */
+   else if(role==='disp'&&uid){_dispSelfBlock('Профиль удалён руководителем — доступ закрыт. Войдите заново.');}
+   return;
+  }
  /* v156-fix10 (AUD-18): роль изменена в БД — переинициализируем приложение под новую роль */
  if(role&&p.role&&p.role!==role){
   profile=p;
@@ -1042,10 +1193,11 @@ function onUsersSelf(snap){
   if(S){try{render();}catch(e){}}else{try{screen('authScr');}catch(e){}}
   return;
  }
- if((st==='fired'||st==='rejected')&&curWait!=='blocked'){curWait='blocked';showWait('blocked');}
- if(curWait==='blocked'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
- if(curWait==='pending'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
- if(role==='drv'&&S){try{render();}catch(e){}} /* v154 (D2/D3): paused/ok — обновляем баннер «снят с линии» */
+  if((st==='fired'||st==='rejected')&&curWait!=='blocked'){curWait='blocked';showWait('blocked');try{_signOutBlocked();}catch(e){}}
+  else if((st==='fired'||st==='rejected')&&curWait==='blocked'){try{_signOutBlocked();}catch(e){}}
+  if(curWait==='blocked'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
+  if(curWait==='pending'&&st==='ok'){curWait=null;USERS={};afterLogin(auth.currentUser);}
+  if(role==='drv'&&S){try{render();}catch(e){}} /* v154 (D2/D3): paused/ok — обновляем баннер «снят с линии» */
 }
 function onDrvLive(snap){
  if(!S||role!=='drv')return;const d=snap.val()||{};
@@ -1057,34 +1209,26 @@ function onDrvLive(snap){
 function attachUsers(){
  if(usersAttached||!uid)return;usersAttached=true;
  /* v156-fix10 (AUD-18): собственный профиль слушаем для ВСЕХ ролей (self-read разрешён правилами v8) */
- usersSelfRef=usersDb.child(uid);usersSelfRef.on('value',onUsersSelf,onUsersSelfErr);
- if(role==='disp'){if(profile&&profile.chief)usersDb.on('value',onUsersAll,onUsersAllErr);else syncUsersSafe();return;}
+  usersSelfRef=usersDb.child(uid);usersSelfId=_liveOn(usersSelfRef,'taxi_users/'+uid,onUsersSelf,onUsersSelfErr,'users/self');
+  if(role==='disp'){if(profile&&profile.chief)usersAllId=_liveOn(usersDb,'taxi_users',onUsersAll,onUsersAllErr,'users/all');else{try{syncUsersSafe();}catch(e){}try{_usersSafeTimerStart();}catch(e){}}return;}
 }
 function attachDrvLive(){
  if(drvAttached||role!=='drv'||!uid)return;drvAttached=true;
- drvLiveRef=rootDb.child('drv/'+uid);drvLiveRef.on('value',onDrvLive);
+ drvLiveRef=rootDb.child('drv/'+uid);drvLiveId=_liveOn(drvLiveRef,'taxi_rozh/drv/'+uid,onDrvLive,null,'drv/self');
 }
 function detachLive(){
- try{rootDb.child('orders').off('value',onOrdersLive);}catch(e){}
- try{rootDb.child('drivers').off('value',onDriversLive);}catch(e){}
- try{rootDb.child('drv').off('value',onDrvAllLive);}catch(e){}
- try{rootDb.child('statsReset').off('value',onStatsResetLive);}catch(e){}
- try{rootDb.child('statsResetDay').off('value',onStatsResetDayLive);}catch(e){}
- try{rootDb.child('statsResetMon').off('value',onStatsResetMonLive);}catch(e){}
- try{rootDb.child('settings').off('value',onSettingsLive);}catch(e){} /* v156 */
+ _liveOffAll(); /* v156-fix11 (AUD-35): снимаем ВСЕ live-слушатели реестра (users self/all, root orders/drivers/drv/settings, точки track, drv/self) */
+ try{_usersSafeTimerStop();}catch(e){}
+ try{_usersSafeSeq++;}catch(e){}
  try{if(dispSyncT){clearTimeout(dispSyncT);dispSyncT=null;}}catch(e){}
- try{rootDb.child('geo').off('value',onGeoLive);}catch(e){}
- try{rootDb.child('track').off('value',onTrackLive);}catch(e){}
- try{usersDb.off('value',onUsersAll);}catch(e){}
  _usersSafeDetach();
- try{if(usersSelfRef)usersSelfRef.off('value',onUsersSelf);}catch(e){}
- try{if(drvLiveRef)drvLiveRef.off('value',onDrvLive);}catch(e){}
  try{if(typeof dispHeartbeatStop==='function')dispHeartbeatStop();}catch(e){}
  try{if(typeof fmtStop==='function')fmtStop();}catch(e){}
  try{if(typeof trackTtlStop==='function')trackTtlStop();}catch(e){}
  try{if(typeof detachZonesLive==='function')detachZonesLive();}catch(e){}
- usersSelfRef=null;drvLiveRef=null;
+ usersSelfRef=null;usersSelfId=null;usersAllId=null;drvLiveRef=null;drvLiveId=null;rootLiveIds=[];
  usersAttached=false;drvAttached=false;geoAttached=false;rootAttached=false;T_TRACK=false;T_LIVE={};
+ try{trackSubs={};}catch(e){}
  try{
   if(tWatch){try{navigator.geolocation.clearWatch(tWatch);}catch(e){}tWatch=null;}
   if(rWatch){try{navigator.geolocation.clearWatch(rWatch);}catch(e){}rWatch=null;}
@@ -1129,6 +1273,7 @@ function onOrdersLive(snap){
  FMT.orders=_fmtOfRaw(raw);
  S.orders=ordersValToArr(raw);
  syncSnapOrders();
+ try{syncTrackWatch();}catch(e){} /* v156-fix11 (AUD-35): точечные слушатели только для активных поездок */
  dispSyncSoon();
 }
 function onDriversLive(snap){
@@ -1148,13 +1293,15 @@ function onStatsResetDayLive(snap){if(!S||role!=='disp')return;S.statsResetDay=s
 function onStatsResetMonLive(snap){if(!S||role!=='disp')return;S.statsResetMon=snap.val()||0;dispSyncSoon();}
 function attachRootLive(){
  if(rootAttached||role!=='disp'||!uid)return;rootAttached=true;
- rootDb.child('orders').on('value',onOrdersLive);
- rootDb.child('drivers').on('value',onDriversLive);
- rootDb.child('drv').on('value',onDrvAllLive);
- rootDb.child('statsReset').on('value',onStatsResetLive);
- rootDb.child('statsResetDay').on('value',onStatsResetDayLive);
- rootDb.child('statsResetMon').on('value',onStatsResetMonLive);
- rootDb.child('settings').on('value',onSettingsLive); /* v156: режим раздачи/таймаут/обратка */
+ /* v156-fix11 (AUD-35): 4 постоянных слушателя: orders, drivers, drv, settings.
+    statsReset* — одноразовые чтения (loadStatsOnce), geo/zones — one-shot, track — точечно (syncTrackWatch). */
+ rootLiveIds=[
+  _liveOn(rootDb.child('orders'),'taxi_rozh/orders',onOrdersLive,null,'root/orders'),
+  _liveOn(rootDb.child('drivers'),'taxi_rozh/drivers',onDriversLive,null,'root/drivers'),
+  _liveOn(rootDb.child('drv'),'taxi_rozh/drv',onDrvAllLive,null,'root/drv'),
+  _liveOn(rootDb.child('settings'),'taxi_rozh/settings',onSettingsLive,null,'root/settings')
+ ];
+ try{syncTrackWatch();}catch(e){}
 }
 
 /* ---- экраны ожидания ---- */
@@ -1197,8 +1344,8 @@ function afterLogin(u){
   if(!profile){profile={role:'drv',fio:'',email:u.email,status:'pending'};usersDb.child(u.uid).transaction(cur=>cur===null?profile:undefined).catch(()=>{});}
  // Проверка почты письмом не блокирует вход: письма Firebase плохо доходят до российских почтовых сервисов.
  // Доступ по-прежнему контролирует одобрение диспетчера.
- if(profile.status==='rejected'){auth.signOut();showWait('rejected');return;}
- if(profile.status==='fired'){showWait('blocked');return;}
+ if(profile.status==='rejected'){showWait('rejected');try{_signOutBlocked();}catch(e){}return;}
+ if(profile.status==='fired'){showWait('blocked');try{_signOutBlocked();}catch(e){}return;} /* v156-fix11 (AUD-21): fired-профиль сохранён, pending НЕ создаётся, вход заблокирован */
  if(profile.status==='pending'){showWait('pending');return;}
  role=profile.role;
  if(role==='drv'){
@@ -1223,7 +1370,6 @@ function afterLogin(u){
  attachRootLive();
  attachUsers();
  loadGeoOnce();
- attachGeoLive();
  try{if(typeof attachZonesLive==='function')attachZonesLive();}catch(e){}
  attachTrackLive();
  try{if(typeof dispHeartbeatStart==='function')dispHeartbeatStart();}catch(e){}
@@ -1234,7 +1380,11 @@ function afterLogin(u){
  }).catch(e=>{showWait('error');waitMsg='Сервер не ответил: '+((e&&(e.code||e.message))||'сеть')+' — нажмите «Обновить»; если повторяется, переключите Wi-Fi↔мобильный интернет';renderWait();});
 }
 auth.onAuthStateChanged(u=>{
- if(!u){uid=null;profile=null;S=null;USERS={};DRV_COPY_BASE={};try{detachLive();}catch(e){}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;}
+ if(!u){
+  const _prevUid=uid;
+  if(_prevUid){try{pushLogoutCleanup(_prevUid);}catch(e){}} /* v156-fix11 (AUD-20): страховка для внешнего signOut — гасим токен устройства/локальные флаги */
+  uid=null;profile=null;S=null;USERS={};DRV_COPY_BASE={};try{detachLive();}catch(e){}if(curWait==='rejected'||curWait==='blocked')screen('waitScr');else screen('authScr');return;
+ }
  afterLogin(u);
 });
 
@@ -1250,7 +1400,7 @@ function enterApp(){
  try{pushUiSync();}catch(e){}
  try{Promise.resolve(pushAutoRefresh()).catch(()=>{});}catch(e){}
 }
-function logoutAndReload(){try{auth.signOut().catch(()=>{}).then(()=>location.reload());}catch(e){location.reload();}}
+function logoutAndReload(){return _logoutFlow();} /* v156-fix11 (AUD-20/A1-9): чистка FCM-токена + await signOut + честная ошибка */
 $('btnLogout').onclick=logoutAndReload;
 /* v156-fix3 (P3/P4): у диспетчера БЕЗ chief-флага скрыты вкладки «Сводка» и «Заявки» (в Настройках) и «Суммы»
    (денежная сводка/статистика). У chief всё остаётся; «Водители» и «История» у диспетчера остаются. Водителей не касается. */
@@ -1291,6 +1441,14 @@ function showPanel(p){
  }
  render();
  try{queueLineRender();}catch(e){} /* v156-fix2 (D3): строка «🎯 Режим» на вкладке «Заказы» всегда актуальна */
+ /* v156-fix11 (AUD-35): geo/zones/stats — одноразовые чтения при открытии панели (без постоянных слушателей), safe-поля non-chief — поштучно */
+ try{
+  if(role==='disp'){
+   if(curPanel==='map'){loadGeoOnce();try{if(typeof loadZonesOnce==='function')loadZonesOnce();}catch(e){}}
+   if(curPanel==='sums')loadStatsOnce();
+   if(!(profile&&profile.chief))syncUsersSafe();
+  }
+ }catch(e){}
 }
 document.querySelectorAll('#mainTabs button').forEach(b=>b.onclick=()=>{showPanel(b.dataset.t);if(b.dataset.t==='map')setTimeout(()=>initTownMap('fullMap'),120);});
 $('setTabs').onclick=e=>{const b=e.target.closest('button');if(!b)return;if(!isChief()&&(b.dataset.s==='sum'||b.dataset.s==='req'))return; /* v156-fix3 (P3): Сводка/Заявки скрыты у disp без chief */$('setTabs').querySelectorAll('button').forEach(x=>x.classList.toggle('on',x===b));const s=b.dataset.s;$('setSubDrv').classList.toggle('hidden',s!=='drv');$('setSubHist').classList.toggle('hidden',s!=='hist');$('setSubSum').classList.toggle('hidden',s!=='sum');$('setSubReq').classList.toggle('hidden',s!=='req');$('setSubMap').classList.toggle('hidden',s!=='map');if(s==='map')setTimeout(()=>initEdMap(),120);};
@@ -1512,23 +1670,62 @@ $('btnReg').onclick=async()=>{
 
 /* ---- заявки ---- */
 function approveUser(id){
- if(!profile||!profile.chief)return;
- const u=USERS[id];if(!u)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const u=USERS[id];if(!u)return Promise.resolve({ok:false,reason:'not_found'});
+ const _key='approve:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  const _eff=reqRoleOf(u);
  const _upd={status:'ok',approvedAt:Date.now()};
  if(_eff==='disp'){_upd.role='disp';_upd.wantRole=null;}
- usersDb.child(id).update(_upd);
- usersDb.child(id+'/events').push({t:Date.now(),act:'принят в штат диспетчером'});
- if(_eff==='drv'&&!S.drivers.some(d=>String(d.id)===String(id))){
- S.drivers.push({id:id,uid:id,name:u.fio,phone:u.phone,car:u.car||'',carNum:u.carNum||'',birth:u.birth||'',onShift:false});
- save();
- }
+ const _add=(_eff==='drv'&&!S.drivers.some(d=>String(d.id)===String(id)));
+ if(USERS[id]&&typeof USERS[id]==='object')Object.assign(USERS[id],_upd);
+ if(_add)S.drivers.push({id:id,uid:id,name:u.fio,phone:u.phone,car:u.car||'',carNum:u.carNum||'',birth:u.birth||'',onShift:false});
+ let _up;try{_up=Promise.resolve(usersDb.child(id).update(_upd));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(id+'/events').push({t:Date.now(),act:'принят в штат диспетчером'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
  render();
+ /* v156-fix11 (A1-7): drivers-список пишем только ПОСЛЕ успешного одобрения в taxi_users; ошибка — откат локального из снимка */
+ return Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})).then(res=>{
+  if(!res.ok){
+   _adminUnlock(_key);_dispRollback(_snap);render();
+   tryalert('Не удалось одобрить заявку — изменение не сохранено. Проверьте связь и права и попробуйте ещё раз.');
+   try{console.warn('[approveUser]',res.err);}catch(e){}
+   return {ok:false,reason:'users_update_failed',err:String((res.err&&(res.err.code||res.err.message))||res.err)};
+  }
+  return _ev.then(()=>(_add?save(_snap,{noAlert:true}):Promise.resolve({ok:true}))).then(sp=>{
+   _adminUnlock(_key);
+   if(!sp||!sp.ok){
+    tryalert('Заявка одобрена, но список водителей не сохранился — обновите страницу и попробуйте снова.');
+    return {ok:false,reason:'drivers_save_failed',partial:true};
+   }
+   return {ok:true};
+  });
+ });
 }
-function rejectUser(id){if(!profile||!profile.chief)return;
- if(!confirm('Отклонить заявку этого пользователя?'))return;usersDb.child(id).update({status:'rejected'});usersDb.child(id+'/events').push({t:Date.now(),act:'заявка отклонена'});}
+function rejectUser(id){
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ if(!confirm('Отклонить заявку этого пользователя?'))return Promise.resolve({ok:false,reason:'cancel'});
+ const _key='reject:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ let _up;try{_up=Promise.resolve(usersDb.child(id).update({status:'rejected'}));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(id+'/events').push({t:Date.now(),act:'заявка отклонена'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
+ if(USERS[id]&&typeof USERS[id]==='object')USERS[id].status='rejected';
+ render();
+ return Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})).then(res=>{
+  return _ev.then(()=>{
+   _adminUnlock(_key);
+   if(!res.ok){
+    _dispRollback(_snap);render();
+    tryalert('Не удалось отклонить заявку — изменение не сохранено. Проверьте связь и попробуйте ещё раз.');
+    try{console.warn('[rejectUser]',res.err);}catch(e){}
+    return {ok:false,reason:'users_update_failed'};
+   }
+   return {ok:true};
+  });
+ });
+}
 function drvCardOpen(id){
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ id=safeId(id); /* v156-fix11 (AUD-36): дальнейшие onclick/HTML — только безопасный id */
  const u=USERS[d.id]||{};const fl=uDocsFlags(u);
  const hasDocs=!!fl.license; /* v154-fix2 (T4): в UI только права */
  let h='<div class="h2">👤 Карточка водителя</div>';
@@ -1544,27 +1741,41 @@ function drvCardOpen(id){
  else if(hasDocs){h+='<div class="stat"><span>Документы</span><b style="color:#7ee08a">права загружены</b></div>'+((profile&&profile.chief)?'<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+id+'\',\'license\')">🖼 Права</button></div>':'');}
  if(d.pend){h+='<div class="docwarn" style="margin-top:6px">⏳ Есть неподтверждённые изменения от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+id+'\');drvCardOpen(\''+id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+id+'\');drvCardOpen(\''+id+'\')">✖ Отклонить</button></div>';}
  if(profile.chief){h+='<div style="color:#8b93a7;font-size:12px;margin:8px 0 2px">Ставка, % (меняет руководитель)</div><input id="cdRate" inputmode="numeric" value="'+drvRateOf(d)+'">';}
- if(profile&&profile.chief){const _pz=drvPaused(d);h+='<div class="btnrow" style="margin-top:8px">'+(_pz?'<button class="btn sm green" onclick="drvModalDo(\'resume\',\''+id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="drvModalDo(\'pause\',\''+id+'\')">Снять с линии</button>')+((!d.manual&&d.uid)?'<button class="btn sm red" onclick="drvModalDo(\'fire\',\''+id+'\')">Отстранить</button>':'')+'<button class="btn sm" onclick="maxBindModal(\''+id+'\')">🔗 MAX</button><button class="btn sm red" onclick="drvModalDo(\'delete\',\''+id+'\')">Удалить</button></div>';}
+ if(profile&&profile.chief){const _pz=drvPaused(d);const _uidDrv=!!(d.uid&&!d.manual);h+='<div class="btnrow" style="margin-top:8px">'+(_pz?'<button class="btn sm green" onclick="drvModalDo(\'resume\',\''+id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="drvModalDo(\'pause\',\''+id+'\')">Снять с линии</button>')+'<button class="btn sm" onclick="maxBindModal(\''+id+'\')">🔗 MAX</button><button class="btn sm red" onclick="drvModalDo(\'delete\',\''+id+'\')">'+(_uidDrv?'Уволить':'Удалить')+'</button></div>';}
  h+='<div class="btnrow">'+(profile&&profile.chief?'<button class="btn" onclick="drvCardSave(\''+id+'\')">💾 Сохранить изменения</button>':'')+'<button class="btn gray" onclick="closeOvl()">Закрыть</button></div>'+(profile&&profile.chief?'':'<div style="color:#8b93a7;font-size:12px;margin-top:8px">Просмотр карточки — редактирование только у руководителя</div>');
  showOvl(h);
  if(!(profile&&profile.chief)){['cdName','cdPhone','cdCar','cdCarNum','cdBirth'].forEach(function(pi){const e=document.getElementById(pi);if(e){e.readOnly=true;e.style.opacity='.75';}});}
 }
 function drvCardSave(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
  const name=$('cdName').value.trim(),phone=normPhone($('cdPhone').value),car=$('cdCar').value.trim(),cn=$('cdCarNum').value.trim().toUpperCase(),birth=$('cdBirth').value;
- if(!name){alert('Укажите ФИО');return;}
- if(name.length>80||car.length>80||cn.length>20){alert('ФИО — до 80 символов, машина — до 80, номер — до 20');return;}
- if(birth&&!/^\d{4}-\d{2}-\d{2}$/.test(birth)){alert('Некорректная дата рождения');return;}
- if(!safePhone(phone)){alert('Укажите телефон в формате +7XXXXXXXXXX (6–15 цифр, допускается +)');return;}
+ if(!name){alert('Укажите ФИО');return Promise.resolve({ok:false,reason:'validation'});}
+ if(name.length>80||car.length>80||cn.length>20){alert('ФИО — до 80 символов, машина — до 80, номер — до 20');return Promise.resolve({ok:false,reason:'validation'});}
+ if(birth&&!/^\d{4}-\d{2}-\d{2}$/.test(birth)){alert('Некорректная дата рождения');return Promise.resolve({ok:false,reason:'validation'});}
+ if(!safePhone(phone)){alert('Укажите телефон в формате +7XXXXXXXXXX (6–15 цифр, допускается +)');return Promise.resolve({ok:false,reason:'validation'});}
+ const _key='card:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  d.name=name;d.phone=phone;d.car=car;d.carNum=cn;d.birth=birth;
  if(profile.chief&&$('cdRate')){const r=parseInt($('cdRate').value,10);if(!isNaN(r)&&r>=0&&r<=100)d.rate=r;}
+ let _up=Promise.resolve(),_ev=Promise.resolve();
  if(d.uid){
-  try{usersDb.child(d.uid).update({fio:name,phone:phone,car:car,carNum:cn,birth:birth});}catch(e){}
-  try{usersDb.child(d.uid+'/events').push({t:Date.now(),act:'данные изменены руководителем'});}catch(e){}
+   try{_up=Promise.resolve(usersDb.child(d.uid).update({fio:name,phone:phone,car:car,carNum:cn,birth:birth}));}catch(e){_up=Promise.reject(e);}
+   try{_ev=Promise.resolve(usersDb.child(d.uid+'/events').push({t:Date.now(),act:'данные изменены руководителем'})).catch(()=>{});}catch(e){}
  }
- save();closeOvl();
- alert('Сохранено — карточка водителя обновлена.');
+ const _sp=save(_snap,{noAlert:true});
+ return Promise.all([Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})),_ev,Promise.resolve(_sp).then(r=>r||{ok:false})]).then(([a,b,c])=>{
+  _adminUnlock(_key);
+  if(!a.ok||!c.ok){
+   _dispRollback(_snap);
+   tryalert('Не удалось сохранить карточку водителя — изменения отменены. Проверьте связь и попробуйте ещё раз.');
+   try{console.warn('[drvCardSave]',a.err,c&&c.failed);}catch(e){}
+   return {ok:false,reason:!a.ok?'users_update_failed':'drivers_save_failed'};
+  }
+  closeOvl();
+  alert('Сохранено — карточка водителя обновлена.');
+  return {ok:true};
+ });
 }
 function addManualDrvForm(){
  if(!profile||!profile.chief)return;
@@ -1577,34 +1788,60 @@ function addManualDrvForm(){
  +'<div class="btnrow"><button class="btn" onclick="addManualDrv()">Добавить</button><button class="btn gray" onclick="closeOvl()">Отмена</button></div>');
 }
 function addManualDrv(){
- if(!profile||!profile.chief)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
  const name=$('mName').value.trim(),phone=normPhone($('mPhone').value);
- if(!name){alert('Укажите ФИО');return;}
- if(name.length>80||$('mCar').value.trim().length>80||$('mCarNum').value.trim().length>20){alert('ФИО — до 80 символов, машина — до 80, номер — до 20');return;}
- if(!safePhone(phone)){alert('Укажите телефон в формате +7XXXXXXXXXX (6–15 цифр, допускается +)');return;}
+ if(!name){alert('Укажите ФИО');return Promise.resolve({ok:false,reason:'validation'});}
+ if(name.length>80||$('mCar').value.trim().length>80||$('mCarNum').value.trim().length>20){alert('ФИО — до 80 символов, машина — до 80, номер — до 20');return Promise.resolve({ok:false,reason:'validation'});}
+ if(!safePhone(phone)){alert('Укажите телефон в формате +7XXXXXXXXXX (6–15 цифр, допускается +)');return Promise.resolve({ok:false,reason:'validation'});}
+ const _key='addManualDrv';if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  S.drivers.push({id:'m'+Date.now(),uid:null,name:name,phone:phone,car:$('mCar').value.trim(),carNum:$('mCarNum').value.trim().toUpperCase(),birth:'',onShift:false,rate:13,manual:true});
- save();closeOvl();
- alert('Водитель добавлен — теперь его можно назначать в заказах.');
+ const _sp=save(_snap,{noAlert:true});
+ return Promise.resolve(_sp).then(r=>{
+  _adminUnlock(_key);
+  if(!r||!r.ok){
+   tryalert('Не удалось добавить водителя — изменение отменено. Проверьте связь и попробуйте ещё раз.');
+   return {ok:false,reason:'save_failed'};
+  }
+  closeOvl();
+  alert('Водитель добавлен — теперь его можно назначать в заказах.');
+  return {ok:true};
+ });
 }
 function fireUser(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
  const act=S.orders.find(o=>String(o.drvId)===String(id)&&(o.status==='new'||o.status==='acc'||o.status==='way'));
- if(act){alert('Нельзя отстранить: у водителя активный заказ '+act.from+' → '+act.to+'.\n\nСначала завершите заказ или переназначьте его на другого водителя.');return;} /* v154-fix1 (T2): при активном заказе отстранение запрещено (и для ручных) */
+ if(act){alert('Нельзя отстранить: у водителя активный заказ '+act.from+' → '+act.to+'.\n\nСначала завершите заказ или переназначьте его на другого водителя.');return Promise.resolve({ok:false,reason:'active'});} /* v154-fix1 (T2): при активном заказе отстранение запрещено (и для ручных) */
  if(!d.uid){delDrv(id);return;} /* ручной водитель (без Auth-аккаунта) — как раньше: удаляется (delDrv), fired не ставим */
- if(!confirm('Отстранить водителя от работы?\n\nКарточка уйдёт из активного списка в «Отстранённые» (видит только руководитель). История заказов, ставка и оплаты сохранятся.'))return;
- usersDb.child(d.uid).update({status:'fired',firedAt:Date.now()});
- usersDb.child(d.uid+'/events').push({t:Date.now(),act:'отстранён диспетчером'});
+ if(!confirm('Отстранить водителя от работы?\n\nКарточка уйдёт из активного списка в «Отстранённые» (видит только руководитель). История заказов, ставка и оплаты сохранятся.'))return Promise.resolve({ok:false,reason:'cancel'});
+ const _key='fire:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ let _up;try{_up=Promise.resolve(usersDb.child(d.uid).update({status:'fired',firedAt:Date.now()}));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(d.uid+'/events').push({t:Date.now(),act:'отстранён диспетчером'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
  if(USERS[d.uid]&&typeof USERS[d.uid]==='object')USERS[d.uid].status='fired';
  if(expandedDrv===String(id))expandedDrv=null;
- S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));save();
+ S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));
+ const _sp=save(_snap,{noAlert:true});render();
+ return Promise.all([Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})),_ev,Promise.resolve(_sp).then(r=>r||{ok:false})]).then(([a,b,c])=>{
+  _adminUnlock(_key);
+  if(!a.ok||!c.ok){
+   _dispRollback(_snap);
+   tryalert('Не удалось отстранить водителя — изменение отменено. Проверьте связь и попробуйте ещё раз.');
+   return {ok:false,reason:!a.ok?'users_update_failed':'drivers_save_failed'};
+  }
+  return {ok:true};
+ });
 }
 function hireUser(id){
- if(!profile||!profile.chief)return;
- const u=USERS[id];if(!u)return;
- usersDb.child(id).update({status:'ok',reHiredAt:Date.now()});
- usersDb.child(id+'/events').push({t:Date.now(),act:'возвращён в работу'});
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const u=USERS[id];if(!u)return Promise.resolve({ok:false,reason:'not_found'});
+ const _key='hire:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ let _up;try{_up=Promise.resolve(usersDb.child(id).update({status:'ok',reHiredAt:Date.now()}));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(id+'/events').push({t:Date.now(),act:'возвращён в работу'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
  if(USERS[id]&&typeof USERS[id]==='object')USERS[id].status='ok';
+ let _sp=Promise.resolve({ok:true});
  if(!S.drivers.some(d=>String(d.id)===String(id))){
   const raw=(S.drvRaw&&S.drvRaw[id])||{};
   const me=(raw&&raw.me&&typeof raw.me==='object')?raw.me:null;
@@ -1614,9 +1851,18 @@ function hireUser(id){
   nd.onShift=false;delete nd.pend;
   if(raw.pend)nd.pend=raw.pend;
   try{if(S.drvRaw&&S.drvRaw[id]){const m=Object.assign({},nd);delete m.pend;S.drvRaw[id].me=m;}}catch(e){}
-  S.drivers.push(nd);save();
+  S.drivers.push(nd);_sp=save(_snap,{noAlert:true});
  }
  render();
+ return Promise.all([Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})),_ev,Promise.resolve(_sp).then(r=>r||{ok:false})]).then(([a,b,c])=>{
+  _adminUnlock(_key);
+  if(!a.ok||!c.ok){
+   _dispRollback(_snap);
+   tryalert('Не удалось вернуть водителя на линию — изменение отменено. Проверьте связь и попробуйте ещё раз.');
+   return {ok:false,reason:!a.ok?'users_update_failed':'drivers_save_failed'};
+  }
+  return {ok:true};
+ });
 }
 /* ---- v154 (D2–D5): управление водителем — снять/вернуть с линии, удалить ---- */
 function drvPaused(d){
@@ -1631,50 +1877,123 @@ function drvById(id){
  try{const m=S&&S.drvRaw&&S.drvRaw[String(id)]&&S.drvRaw[String(id)].me;return (m&&typeof m==='object')?Object.assign({id:String(id)},m):null;}catch(e){return null;}
 }
 function pauseUser(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- if(!d.uid){d.paused=true;save();return;}
- usersDb.child(d.uid).update({status:'paused',pausedAt:Date.now()});
- usersDb.child(d.uid+'/events').push({t:Date.now(),act:'снят с линии диспетчером'});
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ const _key='pause:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ if(!d.uid){d.paused=true;render();const _sp=save(_snap,{noAlert:true});return Promise.resolve(_sp).then(r=>{_adminUnlock(_key);if(!r||!r.ok){tryalert('Не удалось снять водителя с линии — изменение отменено. Проверьте связь.');return {ok:false,reason:'save_failed'};}return {ok:true};});}
+ let _up;try{_up=Promise.resolve(usersDb.child(d.uid).update({status:'paused',pausedAt:Date.now()}));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(d.uid+'/events').push({t:Date.now(),act:'снят с линии диспетчером'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
  if(USERS[d.uid]&&typeof USERS[d.uid]==='object')USERS[d.uid].status='paused';else USERS[d.uid]={role:'drv',status:'paused'};
  render();
+ return Promise.all([Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})),_ev]).then(([a])=>{
+  _adminUnlock(_key);
+  if(!a.ok){_dispRollback(_snap);render();tryalert('Не удалось снять водителя с линии — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'users_update_failed'};}
+  return {ok:true};
+ });
 }
 function resumeUser(id){
- if(!profile||!profile.chief)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
  const d=S.drivers.find(x=>String(x.id)===String(id));
- if(d&&!d.uid){d.paused=false;save();return;}
+ const _key='resume:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ if(d&&!d.uid){d.paused=false;render();const _sp=save(_snap,{noAlert:true});return Promise.resolve(_sp).then(r=>{_adminUnlock(_key);if(!r||!r.ok){tryalert('Не удалось вернуть водителя на линию — изменение отменено. Проверьте связь.');return {ok:false,reason:'save_failed'};}return {ok:true};});}
  const u2=d?String(d.uid||d.id):String(id);
- if(!USERS[u2])return;
- usersDb.child(u2).update({status:'ok',resumedAt:Date.now()});
- usersDb.child(u2+'/events').push({t:Date.now(),act:'возвращён на линию'});
+ if(!USERS[u2]){_adminUnlock(_key);return Promise.resolve({ok:false,reason:'not_found'});}
+ let _up;try{_up=Promise.resolve(usersDb.child(u2).update({status:'ok',resumedAt:Date.now()}));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(u2+'/events').push({t:Date.now(),act:'возвращён на линию'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
  if(USERS[u2]&&typeof USERS[u2]==='object')USERS[u2].status='ok';
  render();
+ return Promise.all([Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})),_ev]).then(([a])=>{
+  _adminUnlock(_key);
+  if(!a.ok){_dispRollback(_snap);render();tryalert('Не удалось вернуть водителя на линию — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'users_update_failed'};}
+  return {ok:true};
+ });
 }
-function deleteUser(id){
- if(!profile||!profile.chief)return;
+/* v156-fix11 (AUD-21): «Удалить» для uid-водителя = УВОЛИТЬ. Профиль taxi_users НЕ удаляем (usersDb.remove не вызывается):
+   пишем status='fired' + firedAt + events (act «уволен»), убираем из активных списков; поле fired:true НЕ пишем —
+   правила v8 запрещают новые поля в taxi_users ($other). Для ручных водителей (uid=null) удаление карточки оставлено:
+   у них нет Auth-профиля, удаляется только локальная карточка/архив drv/<id>/me. */
+function dismissUser(id){
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
  const d=S.drivers.find(x=>String(x.id)===String(id));
  const u=USERS[id]||null;
- if(!d&&!(u&&(u.status==='fired'||u.status==='paused')))return;
- const uid2=d?((d.uid!=null&&d.uid!=='')?String(d.uid):null):String(id);
+ const uid2=d?((d.uid!=null&&d.uid!=='')?String(d.uid):null):(u?String(id):null);
+ if(!uid2)return deleteManualUser(id);
+ if(!d&&u&&u.status==='fired'){alert('Водитель уже уволен. Профиль сохранён — вернуть можно кнопкой «Вернуть на линию».');return Promise.resolve({ok:true,already:true,fired:true});}
+ if(!d&&!(u&&(u.status==='paused'||u.status==='ok'||u.status==='rejected'||u.status==='pending')))return Promise.resolve({ok:false,reason:'not_found'});
  const nm=(d&&d.name)||(u&&(u.fio||u.name))||'водитель';
  const act=S.orders.find(o=>String(o.drvId)===String(id)&&(o.status==='new'||o.status==='acc'||o.status==='way'));
- if(act){alert('Нельзя удалить водителя: у него активный заказ '+act.from+' → '+act.to+'.\n\nСначала завершите заказ или переназначьте его на другого водителя.');return;}
- if(!confirm('Удалить водителя «'+nm+'» насовсем?\n\nДействие необратимо: карточка водителя и профиль входа будут удалены. История заказов и счёт (архив) сохранятся.'))return;
- if(d){
+ if(act){alert('Нельзя уволить водителя: у него активный заказ '+act.from+' → '+act.to+'.\n\nСначала завершите заказ или переназначьте его на другого водителя.');return Promise.resolve({ok:false,reason:'active'});}
+ if(!confirm('Уволить водителя «'+nm+'»?\n\nДоступ блокируется, вход невозможен. Данные профиля сохраняются.'))return Promise.resolve({ok:false,reason:'cancel'});
+ const _key='dismiss:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ /* 1) сначала фиксируем увольнение в taxi_users (источник прав), только потом трогаем список водителей */
+ let _up;try{_up=Promise.resolve(usersDb.child(uid2).update({status:'fired',firedAt:Date.now()}));}catch(e){_up=Promise.reject(e);}
+ let _ev;try{_ev=Promise.resolve(usersDb.child(uid2+'/events').push({t:Date.now(),act:'уволен'})).catch(()=>{});}catch(e){_ev=Promise.resolve();}
+ return Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})).then(res=>{
+  if(!res.ok){
+   _adminUnlock(_key);_dispRollback(_snap);
+   tryalert('Не удалось уволить водителя — доступ НЕ заблокирован. Проверьте связь и права и попробуйте ещё раз.');
+   try{console.warn('[dismissUser]',res.err);}catch(e){}
+   return {ok:false,reason:'users_update_failed'};
+  }
+  if(USERS[uid2]&&typeof USERS[uid2]==='object'){USERS[uid2].status='fired';USERS[uid2].firedAt=Date.now();}else USERS[uid2]={role:'drv',status:'fired',firedAt:Date.now()};
   if(expandedDrv===String(id))expandedDrv=null;
   S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));
-  save(); /* для uid-водителя _drvPathsFor(dc.removed) сохранит архив drv/<uid>/me; историю заказов не трогаем */
-  if(!d.uid){try{S.drvRaw=S.drvRaw||{};const arch=Object.assign({},d,{onShift:false});delete arch.pend;S.drvRaw[String(id)]={me:arch};rootDb.child('drv/'+id+'/me').set(arch).catch(()=>{});}catch(e){}}
- }
- if(uid2){
-  try{usersDb.child(uid2).remove();}catch(e){}
-  try{delete USERS[uid2];}catch(e){}
- }
+  render();
+  return _ev.then(()=>save(_snap,{noAlert:true})).then(sp=>{
+   _adminUnlock(_key);
+   if(!sp||!sp.ok){
+    tryalert('Водитель уволен (доступ заблокирован), но список водителей не сохранился — обновите страницу.');
+    return {ok:false,reason:'drivers_save_failed',partial:true,fired:true};
+   }
+   alert('Водитель уволен: доступ блокируется, вход невозможен. Данные профиля сохраняются.');
+   return {ok:true,fired:true};
+  });
+ });
+}
+function deleteManualUser(id,opts){
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));
+ if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ if(d.uid)return dismissUser(id); /* страховка: uid-водитель никогда не удаляется физически */
+ const nm=d.name||'водитель';
+ const act=S.orders.find(o=>String(o.drvId)===String(id)&&(o.status==='new'||o.status==='acc'||o.status==='way'));
+ if(act){alert('Нельзя удалить водителя: у него активный заказ '+act.from+' → '+act.to+'.\n\nСначала завершите заказ или переназначьте его на другого водителя.');return Promise.resolve({ok:false,reason:'active'});}
+ if(!(opts&&opts.skipConfirm)&&!confirm('Удалить карточку водителя «'+nm+'»?\n\nВодитель добавлен вручную — профиля входа нет, удаляется только карточка. История заказов и счёт (архив) сохранятся.'))return Promise.resolve({ok:false,reason:'cancel'});
+ const _key='delmanual:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ if(expandedDrv===String(id))expandedDrv=null;
+ S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));
+ let arch=null;
+ try{S.drvRaw=S.drvRaw||{};arch=Object.assign({},d,{onShift:false});delete arch.pend;S.drvRaw[String(id)]={me:arch};}catch(e){}
+ const _sp=save(_snap,{noAlert:true});
+ let _ar=Promise.resolve();
+ if(arch){try{_ar=Promise.resolve(rootDb.child('drv/'+id+'/me').set(arch)).catch(()=>{});}catch(e){}}
  render();
+ return Promise.all([Promise.resolve(_sp).then(r=>r||{ok:false}),_ar]).then(([sp])=>{
+  _adminUnlock(_key);
+  if(!sp.ok){tryalert('Не удалось удалить карточку водителя — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true,manual:true};
+ });
+}
+function deleteUser(id){
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));
+ const u=USERS[id]||null;
+ const uid2=d?((d.uid!=null&&d.uid!=='')?String(d.uid):null):(u?String(id):null);
+ if(uid2)return dismissUser(id); /* uid-водитель (в т.ч. уволенный/снятый) — только увольнение, профиль сохраняется */
+ if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ return deleteManualUser(id);
 }
 function drvModalDo(act,id){
  closeOvl();
- if(act==='pause')pauseUser(id);else if(act==='resume')resumeUser(id);else if(act==='fire')fireUser(id);else if(act==='delete')deleteUser(id);
+ if(act==='pause')return pauseUser(id);
+ if(act==='resume')return resumeUser(id);
+ if(act==='fire')return fireUser(id);
+ if(act==='delete'||act==='dismiss')return deleteUser(id);
+ return Promise.resolve({ok:false,reason:'unknown_act'});
 }
 /* ---- v154-fix1 (T1): привязка MAX user_id <-> водитель (deep link https://max.ru/<bot>?start=<id>) ---- */
 const MAX_BOT_LINK='https://max.ru/id636706583745_bot';
@@ -1688,7 +2007,7 @@ function maxBindModal(id){
  const d=drvById(id);if(!d)return;
  const target=(d.uid!=null&&d.uid!=='')?String(d.uid):String(d.id);
  const link=maxBindLink(target);
- showOvl('<div class="h2">🔗 Привязка MAX</div><div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Отправьте водителю ссылку — он откроет её в MAX и нажмёт «Начать». После привязки заказы в MAX не приходят, когда водитель снят с линии или отстранён.</div><div style="word-break:break-all;background:#12182b;border:1px solid #2c3859;border-radius:10px;padding:8px;margin-bottom:8px;font-size:13px">'+esc(link)+'</div><div class="btnrow"><a class="btn sm" href="'+esc(link)+'" target="_blank" rel="noopener">Открыть в MAX</a><button class="btn sm gray" onclick="maxCopyLink(maxBindLink(\''+esc(target)+'\'))">📋 Скопировать</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
+ showOvl('<div class="h2">🔗 Привязка MAX</div><div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Отправьте водителю ссылку — он откроет её в MAX и нажмёт «Начать». После привязки заказы в MAX не приходят, когда водитель снят с линии или отстранён.</div><div style="word-break:break-all;background:#12182b;border:1px solid #2c3859;border-radius:10px;padding:8px;margin-bottom:8px;font-size:13px">'+esc(link)+'</div><div class="btnrow"><a class="btn sm" href="'+esc(link)+'" target="_blank" rel="noopener">Открыть в MAX</a><button class="btn sm gray" onclick="maxCopyLink(maxBindLink(\''+safeId(target)+'\'))">📋 Скопировать</button><button class="btn gray" onclick="closeOvl()">Закрыть</button></div>');
 }
 /* ---- v154-fix2 (T2): вспомогательная очередь свободных водителей на линии (для совместимости/подсказок) ---- */
 function queueDrvOk(d){
@@ -1752,12 +2071,15 @@ function applySettingsLocal(patch){if(!S)return;S.settings=Object.assign({},(S.s
    console.warn с кодом ошибки и откат локального S.settings к значению из Firebase (перечитываем settings). */
 function settingsWrite(key, val, okMsg){
  if(!S)return Promise.resolve({ok:false,reason:'no_state'});
+ if(_settingsBusy[key])return Promise.resolve({ok:false,reason:'busy'}); /* v156-fix11 (A1-7): защита от повторного клика */
+ _settingsBusy[key]=1;
  qSettingsMsg('Сохранение…','wait');
  let pr;
  try{pr=rootDb.child('settings/'+key).set(val);}catch(e){pr=Promise.reject(e);}
  let settled=false;
  const finish=(ok,err)=>{
   if(settled)return;settled=true;
+  try{delete _settingsBusy[key];}catch(e){}
   if(ok){
    try{console.log('[settings] сохранено: settings/'+key+' =',val);}catch(e){}
    qSettingsMsg('✅ '+okMsg,'ok');
@@ -1782,12 +2104,22 @@ function settingsWrite(key, val, okMsg){
  return Promise.resolve(pr).then(()=>{clearTimeout(timer);finish(true);return {ok:true};},
   (err)=>{clearTimeout(timer);finish(false,err);return {ok:false,reason:String((err&&(err.code||err.message))||err)};});
 }
+const _settingsBusy={};
+let _modeBusy=false;
 function setDispatchMode(m){
- if(!(role==='disp'&&isChief()))return;
+ if(!(role==='disp'&&isChief()))return Promise.resolve({ok:false,reason:'forbidden'});
+ if(_modeBusy)return Promise.resolve({ok:false,reason:'busy'}); /* v156-fix11 (A1-7): busy-флаг переключателя режима */
  m=(String(m)==='queue')?'queue':'all';
+ const _prevMode=(S&&S.settings&&typeof S.settings==='object'&&String(S.settings.dispatchMode||'')==='queue')?'queue':'all';
+ _modeBusy=true;
  applySettingsLocal({dispatchMode:m});
  try{render();}catch(e){}
- return settingsWrite('dispatchMode',m,'Сохранено'); /* v156-fix4 (P1): короткое уведомление «✅ Сохранено» (гаснет само), без постоянного текста-пояснения */
+ return settingsWrite('dispatchMode',m,'Сохранено').then(r=>{ /* v156-fix4 (P1): короткое уведомление «✅ Сохранено» (гаснет само), без постоянного текста-пояснения */
+  _modeBusy=false;
+  if(r&&r.ok)return r;
+  try{if(S&&role==='disp'){applySettingsLocal({dispatchMode:_prevMode});renderDispatchSettings();render();}}catch(e){}
+  return r||{ok:false,reason:'error'};
+ },e=>{_modeBusy=false;throw e;});
 }
 function onSettingsLive(snap){
  if(!S||role!=='disp')return;
@@ -1819,82 +2151,153 @@ function drvHist(d){
  const rate=drvRateOf(d);
  const tot=all.reduce((s,o)=>s+oTotal(o)-drvCommission(o,rate),0);
  const comm=all.reduce((s,o)=>s+drvCommission(o,rate),0);
- return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round(oTotal(o)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+(profile&&profile.chief&&S.drivers.some(x=>String(x.id)===String(d.id))?`<div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс накоплений</button></div>`:'')+'</div>';
+ return '<div class="card" style="margin-top:8px"><div class="h2">Выполненные заказы</div>'+all.map(o=>`<div class="stat"><span>${fmtD(o.doneT||o.created)} · ${esc(o.from)} → ${esc(o.to)}</span><b>${Math.round(oTotal(o)-drvCommission(o,rate))} ₽</b></div>`).join('')+`<div class="stat"><span>Итого водителю</span><b>${Math.round(tot)} ₽</b></div>`+(profile&&profile.chief?`<div class="stat"><span>Комиссия руководителю (${rate}%)</span><b>${Math.round(comm)} ₽</b></div>`:'')+(profile&&profile.chief&&S.drivers.some(x=>String(x.id)===String(d.id))?`<div style="display:flex;gap:8px;margin-top:6px"><button class="btn sm gray" onclick="resetDrv('${safeId(d.id)}')">🔄 Сброс накоплений</button></div>`:'')+'</div>';
 }
 
 /* ---- водители ---- */
 function toggleShift(id){
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- if(role==='drv'&&String(d.id)===String(uid)){
-  /* v156-fix10 (AUD-17): смена — отдельная запись drv/<uid>/me/onShift; ошибка (в т.ч. paused) откатывается и показывается */
-  const snap=_drvSnapState();
-  d.onShift=!d.onShift;
-  render();
-  return _drvHandleWrites([{kind:'me',field:'onShift',p:putDrvField('onShift',d.onShift)}],snap);
+ if(role==='drv'){
+  if(String(id)!==String(uid))return Promise.resolve({ok:false,reason:'not_my'});
+  return _drvChainRun(function(){ /* v156-fix11: toggleShift водителя — в общей очереди действий */
+   const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+   /* v156-fix10 (AUD-17): смена — отдельная запись drv/<uid>/me/onShift; ошибка (в т.ч. paused) откатывается и показывается */
+   const snap=_drvSnapState();
+   d.onShift=!d.onShift;
+   render();
+   return _drvHandleWrites([{kind:'me',field:'onShift',p:putDrvField('onShift',d.onShift)}],snap);
+  });
  }
- d.onShift=!d.onShift;return save();
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ if(!(role==='disp'&&profile&&profile.chief))return Promise.resolve({ok:false,reason:'forbidden'});
+ const _key='shift:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ d.onShift=!d.onShift;
+ const _sp=save(_snap,{noAlert:true});
+ return Promise.resolve(_sp).then(r=>{
+  _adminUnlock(_key);
+  if(!r||!r.ok){tryalert('Не удалось изменить смену водителя — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true};
+ });
 }
 function setStatsReset(k){
+ if(!(role==='disp'&&profile&&profile.chief))return Promise.resolve({ok:false,reason:'forbidden'});
  const nm={day:'за сегодня',mon:'за месяц',all:'за всё время'}[k]||'';
- if(!confirm('Обнулить счёт «'+nm+'»? Счёт начнётся заново с текущего момента. Заказы в истории не удаляются.'))return;
+ if(!confirm('Обнулить счёт «'+nm+'»? Счёт начнётся заново с текущего момента. Заказы в истории не удаляются.'))return Promise.resolve({ok:false,reason:'cancel'});
+ const _key='stats:'+k;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  const t=Date.now();
  if(k==='day')S.statsResetDay=t;else if(k==='mon')S.statsResetMon=t;else S.statsReset=t;
- save();render();
+ const _sp=save(_snap,{noAlert:true});render();
+ return Promise.resolve(_sp).then(r=>{
+  _adminUnlock(_key);
+  if(!r||!r.ok){tryalert('Не удалось сбросить счёт — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true};
+ });
 }
 function markPaid(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
  const hc=d.histClear||0;
  const wk=S.orders.filter(o=>String(o.drvId)===String(d.id)&&o.status==='done'&&(!hc||(o.doneT||o.created)>hc));
  const comm=wk.reduce((s,o)=>s+drvCommission(o,drvRateOf(d)),0);
  const paid=(+d.paidComm||0);
  const v=prompt('Сколько оплатил «'+d.name+'» (комиссия за период '+Math.round(comm)+' ₽, уже оплачено '+Math.round(paid)+' ₽)?','0');
- if(v===null)return;
+ if(v===null)return Promise.resolve({ok:false,reason:'cancel'});
  const n=parseFloat(String(v).replace(',','.'));
- if(isNaN(n)||n<=0){alert('Введите сумму больше нуля');return;}
+ if(isNaN(n)||n<=0){alert('Введите сумму больше нуля');return Promise.resolve({ok:false,reason:'validation'});}
+ const _key='paid:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  d.paidComm=paid+n;
  if(!d.paidLog)d.paidLog=[];
  d.paidLog.push({t:Date.now(),amt:+n.toFixed(2)});
- save();
+ const _sp=save(_snap,{noAlert:true});
  render();
+ return Promise.resolve(_sp).then(r=>{
+  _adminUnlock(_key);
+  if(!r||!r.ok){tryalert('Не удалось отметить оплату — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true};
+ });
 }
 function resetDrv(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- if(!confirm('Сбросить накопления водителя «'+(d.name||'')+'» (заработок и комиссия к оплате обнулятся, новый счёт начнётся с нуля)?\n\nИстория заказов у руководителя сохранится полностью.'))return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ if(!confirm('Сбросить накопления водителя «'+(d.name||'')+'» (заработок и комиссия к оплате обнулятся, новый счёт начнётся с нуля)?\n\nИстория заказов у руководителя сохранится полностью.'))return Promise.resolve({ok:false,reason:'cancel'});
+ const _key='reset:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  d.histClear=Date.now();d.paidComm=0;
- try{if(USERS[id])usersDb.child(id+'/events').push({t:Date.now(),act:'расчёт с руководителем — накопления сброшены'});}catch(e){}
- save();
+ let _ev=Promise.resolve();
+ try{if(USERS[id])_ev=Promise.resolve(usersDb.child(id+'/events').push({t:Date.now(),act:'расчёт с руководителем — накопления сброшены'})).catch(()=>{});}catch(e){}
+ const _sp=save(_snap,{noAlert:true});
+ return Promise.all([_ev,Promise.resolve(_sp).then(r=>r||{ok:false})]).then(([e,sp])=>{
+  _adminUnlock(_key);
+  if(!sp.ok){tryalert('Не удалось сбросить накопления — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true};
+ });
 }
 function setRate(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
  const s=prompt('Процент водителя от заказа, %:',drvRateOf(d));
- if(s===null)return;
+ if(s===null)return Promise.resolve({ok:false,reason:'cancel'});
  const v=parseFloat(s.replace(',','.'));
- if(isNaN(v)||v<0||v>100){alert('Введите число от 0 до 100');return;}
- d.rate=v;save();
+ if(isNaN(v)||v<0||v>100){alert('Введите число от 0 до 100');return Promise.resolve({ok:false,reason:'validation'});}
+ const _key='rate:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ d.rate=v;const _sp=save(_snap,{noAlert:true});render();
+ return Promise.resolve(_sp).then(r=>{
+  _adminUnlock(_key);
+  if(!r||!r.ok){tryalert('Не удалось изменить ставку — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true};
+ });
 }
-function delDrv(id){if(!confirm('Удалить водителя? Действие необратимо.'))return;S.drivers=S.drivers.filter(x=>String(x.id)!==String(id));save();}
+function delDrv(id){
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ if(d.uid)return dismissUser(id); /* uid-водитель — только увольнение (профиль сохраняется) */
+ if(!confirm('Удалить водителя? Действие необратимо.'))return Promise.resolve({ok:false,reason:'cancel'});
+ return deleteManualUser(id,{skipConfirm:true});
+}
 function approvePend(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d||!d.pend)return;
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d||!d.pend)return Promise.resolve({ok:false,reason:'not_found'});
     const p=d.pend;
-    const _ph=normPhone(p.phone||d.phone);if(!safePhone(_ph)){alert('Некорректный телефон в изменениях водителя');return;}
-    const _br=p.birth||d.birth;if(_br&&!/^\d{4}-\d{2}-\d{2}$/.test(_br)){alert('Некорректная дата рождения в изменениях водителя');return;}
-    if(String(p.name||'').length>80||String(p.car||'').length>80||String(p.carNum||'').length>20){alert('Слишком длинные данные в изменениях водителя');return;}
+    const _ph=normPhone(p.phone||d.phone);if(!safePhone(_ph)){alert('Некорректный телефон в изменениях водителя');return Promise.resolve({ok:false,reason:'validation'});}
+    const _br=p.birth||d.birth;if(_br&&!/^\d{4}-\d{2}-\d{2}$/.test(_br)){alert('Некорректная дата рождения в изменениях водителя');return Promise.resolve({ok:false,reason:'validation'});}
+    if(String(p.name||'').length>80||String(p.car||'').length>80||String(p.carNum||'').length>20){alert('Слишком длинные данные в изменениях водителя');return Promise.resolve({ok:false,reason:'validation'});}
+ const _key='apend:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
  if(p.name)d.name=p.name;
  d.phone=_ph;d.car=p.car||d.car;d.carNum=p.carNum||d.carNum;if(_br)d.birth=_br;d.pend=null;
- try{if(USERS[id])usersDb.child(id).update({fio:d.name,phone:d.phone,car:d.car,carNum:d.carNum,birth:d.birth});}catch(e){}
- try{if(USERS[id])usersDb.child(id+'/events').push({t:Date.now(),act:'изменение данных подтверждено'});}catch(e){}
- save();
- alert('Изменения водителя подтверждены.');
+ let _up=Promise.resolve(),_ev=Promise.resolve();
+ if(USERS[id]){
+  try{_up=Promise.resolve(usersDb.child(id).update({fio:d.name,phone:d.phone,car:d.car,carNum:d.carNum,birth:d.birth}));}catch(e){_up=Promise.reject(e);}
+  try{_ev=Promise.resolve(usersDb.child(id+'/events').push({t:Date.now(),act:'изменение данных подтверждено'})).catch(()=>{});}catch(e){}
+ }
+ const _sp=save(_snap,{noAlert:true});
+ return Promise.all([Promise.resolve(_up).then(()=>({ok:true}),e=>({ok:false,err:e})),_ev,Promise.resolve(_sp).then(r=>r||{ok:false})]).then(([a,b,c])=>{
+  _adminUnlock(_key);
+  if(!a.ok||!c.ok){
+   _dispRollback(_snap);
+   tryalert('Не удалось подтвердить изменения водителя — изменение отменено. Проверьте связь и попробуйте ещё раз.');
+   return {ok:false,reason:!a.ok?'users_update_failed':'drivers_save_failed'};
+  }
+  alert('Изменения водителя подтверждены.');
+  return {ok:true};
+ });
 }
 function rejectPend(id){
- if(!profile||!profile.chief)return;
- const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return;
- d.pend=null;save();
- try{usersDb.child(id+'/events').push({t:Date.now(),act:'изменение данных отклонено'});}catch(e){}
+ if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
+ const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ const _key='rpend:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
+ const _snap=_dispSnapState();
+ d.pend=null;
+ let _ev=Promise.resolve();try{_ev=Promise.resolve(usersDb.child(id+'/events').push({t:Date.now(),act:'изменение данных отклонено'})).catch(()=>{});}catch(e){}
+ const _sp=save(_snap,{noAlert:true});
+ return Promise.all([_ev,Promise.resolve(_sp).then(r=>r||{ok:false})]).then(([e,sp])=>{
+  _adminUnlock(_key);
+  if(!sp.ok){tryalert('Не удалось отклонить изменения водителя — изменение отменено. Проверьте связь и попробуйте ещё раз.');return {ok:false,reason:'save_failed'};}
+  return {ok:true};
+ });
 }
 function showOvl(html){const o=$('ovlBox');o.innerHTML=html;o.classList.remove('hidden');}
 function closeOvl(){$('ovlBox').classList.add('hidden');}
@@ -2021,7 +2424,7 @@ function fillOrderDrvSel(){
  const sel=$('oDrv');if(!sel)return;
  const cur=sel.value;
  const bs=busyIds();
- sel.innerHTML='<option value="">— не назначен —'+(isQueueMode()?' (по очереди)':' (всем сразу)')+'</option>'+S.drivers.filter(d=>!drvPaused(d)).map(d=>`<option value="${d.id}">${esc(drvLbl(d,bs))}</option>`).join(''); /* v156 */
+ sel.innerHTML='<option value="">— не назначен —'+(isQueueMode()?' (по очереди)':' (всем сразу)')+'</option>'+S.drivers.filter(d=>!drvPaused(d)).map(d=>`<option value="${esc(String(d.id))}">${esc(drvLbl(d,bs))}</option>`).join(''); /* v156 */
  if(cur&&S.drivers.some(d=>String(d.id)===String(cur)))sel.value=cur;
 }
 function refreshS(){
@@ -2044,7 +2447,7 @@ function _editDrvFill(o,want){
  const srvId=String((o&&o.drvId!=null)?o.drvId:'');
  const cur=(want!=null)?String(want):srvId;
  const bs=busyIds();
- sel.innerHTML='<option value="">— не назначен —</option>'+S.drivers.filter(d=>!drvPaused(d)||String(d.id)===srvId||String(d.id)===cur).map(d=>`<option value="${d.id}"${String(d.id)===cur?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
+ sel.innerHTML='<option value="">— не назначен —</option>'+S.drivers.filter(d=>!drvPaused(d)||String(d.id)===srvId||String(d.id)===cur).map(d=>`<option value="${esc(String(d.id))}"${String(d.id)===cur?' selected':''}>${esc(drvLbl(d,bs))}</option>`).join('');
  if(cur&&String(sel.value||'')!==cur){
   const oo=document.createElement('option');oo.value=cur;oo.textContent=cur;oo.selected=true;sel.appendChild(oo);
  }
@@ -2355,10 +2758,17 @@ $('eDel').onclick=()=>{
   }
   if(!cur){tryalert('Заказ не найден — возможно, он уже удалён.');finishClose();return;}
   if(cur.status==='done'||cur.status==='dec'){tryalert('Заказ уже завершён или отменён — отмена недоступна.');finishClose();return;}
+  /* v156-fix11: подтверждение отмены заказа (после всех проверок/свежего чтения, перед записью dec) */
+  if(!confirm('Отменить заказ №'+id+'?')){return;}
+  const _snap=_dispSnapState();
   /* v156-fix10 (AUD-13): dec пишем только после свежей проверки, что заказ не завершён/не удалён */
   cur.status='dec';cur.eta=null;cur.statusT=nowTs();cur.onCloseT=nowS();waitFinalizeMaster(cur,cur.onCloseT); /* v156-fix9 AUD-14: фиксируем накопленное ожидание */
   if(cur.trackKey)rootDb.child('track/'+cur.id+'/'+cur.trackKey).set({st:'dec',t:nowTs()}).catch(()=>{});
-  save();beep();finishClose();try{render();}catch(e){}
+  const _w=save(_snap); /* v156-fix11 (A1-7): ждём запись; при ошибке save() откатит из снимка и покажет alert, форма останется */
+  Promise.resolve(_w).then(res=>{
+   if(!res||!res.ok){try{render();}catch(e){}return;}
+   beep();finishClose();try{render();}catch(e){}
+  });
  }).catch(()=>{editDelBusy=false;tryalert('Не удалось проверить актуальность заказа — отмена не выполнена. Проверьте связь и попробуйте ещё раз.');});
 };
 function parseOrderPrice(raw){
@@ -2390,9 +2800,11 @@ $('oSave').onclick=()=>{
     вручную выбранный водитель назначается сразу, иначе drvId=null (очередь/рассылка в мосте) */
  const _asg=_od?(S.drivers.find(x=>String(x.id)===String(_od))||null):null;
  if(_asg)_asg.lastAssignT=nowTs();
+ const _snap=_dispSnapState();
  S.orders.push({id:Date.now()*10+ridDigit(),phone:$('oPhone').value.trim(),from,to,price:pp.empty?0:Number(pp.value),type:$('oType').value,comment:$('oComment').value.trim(),drvId:_asg?String(_asg.id):null,status:'new',created:nowTs(),trackKey:tkeyGen()}); /* v156-fix9: цена в БД — числом (правила v8), пустая — 0; v156-fix10 AUD-25: created по серверному времени */
  priceHintSet('');
- save();beep();
+ const _sp=save(_snap); /* v156-fix11: при ошибке записи save() откатит заказ из снимка и покажет alert */
+ Promise.resolve(_sp).then(r=>{if(r&&r.ok)beep();});
  ['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';
  lastOSaveOkT=Date.now();
 };
@@ -2446,7 +2858,7 @@ function fillDrvSettings(){
  +'<div class="card"><div class="h2">🔗 Уведомления в MAX</div><div style="color:#8b93a7;font-size:13px;margin-bottom:6px">Откройте чат с ботом по кнопке и нажмите «Начать» — заказы будут приходить в MAX. Когда водитель снят с линии или отстранён, заказы в MAX приходить перестанут.</div><a class="btn sm" id="sMaxBind" href="'+esc(maxBindLink(uid))+'" target="_blank" rel="noopener">Открыть бота в MAX</a><button class="btn sm gray" id="sMaxCopy" type="button">📋 Скопировать ссылку</button></div>';
  lastPendKey=pd?JSON.stringify(pd):'';
   const sp=$('sSave');
- if(sp)sp.onclick=()=>{
+ if(sp)sp.onclick=()=>_drvChainRun(function(){ /* v156-fix11: отправка данных водителя — в общей очереди действий */
  const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
  if(dd.pend)return alert('Предыдущие изменения ещё на подтверждении');
 const name=$('sName').value.trim(),phone=normPhone($('sPhone').value),car=$('sCar').value.trim(),carNum=$('sCarNum').value.trim().toUpperCase(),birth=$('sBirth')?$('sBirth').value:'';
@@ -2457,23 +2869,23 @@ const name=$('sName').value.trim(),phone=normPhone($('sPhone').value),car=$('sCa
  if(!/^\d{4}-\d{2}-\d{2}$/.test(birth)){alert('Некорректная дата рождения');return;}
  const _pend={name:name,phone:phone,car:car,carNum:carNum,birth:birth,t:nowTs()};
  /* v156-fix10 (AUD-17): ждём запись и не показываем успех при ошибке */
- Promise.resolve(putPend(_pend)).then(()=>{
+ return Promise.resolve(putPend(_pend)).then(()=>{
   alert('Данные отправлены руководителю на подтверждение');
   setTimeout(fillDrvSettings,600);
  }).catch(()=>{tryalert('Не удалось отправить данные на подтверждение — проверьте связь и попробуйте ещё раз.');});
- };
- const td=$('sTrackDeny');
- if(td)td.onchange=()=>{
+ });
+  const td=$('sTrackDeny');
+ if(td)td.onchange=()=>_drvChainRun(function(){
  const dd=S.drivers.find(x=>String(x.id)===String(uid));if(!dd)return;
  const snap=_drvSnapState();
  dd.trackDeny=!!td.checked;
  const want=dd.trackDeny;
+ try{updTrackWatch();}catch(e){}
  /* v156-fix10 (AUD-17): необязательное поле — пишем отдельно, при ошибке откат и сообщение */
- Promise.resolve(_drvHandleWrites([{kind:'me',field:'trackDeny',p:putDrvField('trackDeny',!!want)}],snap)).then(r=>{
+ return Promise.resolve(_drvHandleWrites([{kind:'me',field:'trackDeny',p:putDrvField('trackDeny',!!want)}],snap)).then(r=>{
   if(r&&r.ok)alert(want?'Трекинг запрещён — клиент не увидит машину':'Трекинг разрешён — клиент увидит машину на карте');
  });
- updTrackWatch();
- };
+ });
  const st=$('sSoundTest');
  if(st)st.onclick=()=>{
   try{beepUnlock();}catch(e){}
@@ -2497,45 +2909,89 @@ function offerRejectedByMe(o){
  return t>=oa; /* скрываем только отказ на актуальном активном предложении */
 }
 function rejectOrder(id){
- const o=S.orders.find(x=>String(x.id)===String(id));if(!o||role!=='drv')return;
- if(!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ отклонить нельзя */
- if(o.status!=='new')return;
- if(o.offer&&o.offer.forced)return; /* принудительное назначение отклонить нельзя */
- const snap=_drvSnapState();
- const t=nowTs();
-  o.rejectedBy=Object.assign({},(o.rejectedBy&&typeof o.rejectedBy==='object')?o.rejectedBy:{});
-  o.rejectedBy[String(uid)]=t;
-  try{rootDb.child('drv/'+uid+'/rej/'+id).set(t).catch(err=>{try{console.warn('[rej]',err);}catch(e){}});}catch(e){}
- const _pr=save(snap); /* копия с rejectedBy уходит в drv/<uid>/orders/<id>; мост переводит заказ следующему */
-  beep();
- return _pr;
+ if(role!=='drv')return;
+ return _drvChainRun(function(){ /* v156-fix11: сериализация быстрых серий водительских действий */
+  const o=S.orders.find(x=>String(x.id)===String(id));if(!o||role!=='drv')return;
+  if(!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ отклонить нельзя */
+  if(o.status!=='new')return;
+  if(o.offer&&o.offer.forced)return; /* принудительное назначение отклонить нельзя */
+  const snap=_drvSnapState();
+  const t=nowTs();
+   o.rejectedBy=Object.assign({},(o.rejectedBy&&typeof o.rejectedBy==='object')?o.rejectedBy:{});
+   o.rejectedBy[String(uid)]=t;
+   try{rootDb.child('drv/'+uid+'/rej/'+id).set(t).catch(err=>{try{console.warn('[rej]',err);}catch(e){}});}catch(e){}
+  const _pr=save(snap); /* копия с rejectedBy уходит в drv/<uid>/orders/<id>; мост переводит заказ следующему */
+   beep();
+  return _pr;
+ });
  }
 function pickEta(id){
  if(role==='drv'){const o0=S.orders.find(x=>String(x.id)===String(id));if(!o0||!isMyDrvOrder(o0))return;}
  etaPickId=(String(etaPickId)===String(id))?null:id;render();
 }
-function acceptEta(id,m){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): принять чужой нельзя */if(m!==null&&m!==undefined&&m!==''){const n=Number(m);if(!isFinite(n)||n<0||n>1440)return;m=n;}else m=null;const snap=(role==='drv')?_drvSnapState():null;o.eta=m;o.eta_min=m;etaPickId=null; /* v154-fix2 (T7): ETA (мин) в o.eta и o.eta_min; v156 (Q9): m=null — «Без времени» (принятие не блокируется) */
- if(o.status==='new')return setStatus(id,'acc',m);else{o.statusT=nowTs();const _pr=save(snap);beep();return _pr;}}
-function setStatus(id,st,etaM){const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return; /* v154 (аудит): заказ мог исчезнуть */
- if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ принять/изменить нельзя */
- if(o.status==='done'||o.status==='dec')return; /* v156-fix9 AUD-03: терминальный статус не меняем */
- const snap=(role==='drv')?_drvSnapState():null;
+function acceptEta(id,m){
+ if(role==='drv')return _drvChainRun(function(){
+  const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): принять чужой нельзя */
+  if(m!==null&&m!==undefined&&m!==''){const n=Number(m);if(!isFinite(n)||n<0||n>1440)return;m=n;}else m=null;
+  const snap=_drvSnapState();o.eta=m;o.eta_min=m;etaPickId=null; /* v154-fix2 (T7): ETA (мин) в o.eta и o.eta_min; v156 (Q9): m=null — «Без времени» */
+  if(o.status==='new')return _statusApply(o,'acc',m);else{o.statusT=nowTs();const _pr=save(snap);beep();return _pr;}
+ });
+ const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return;
+ if(m!==null&&m!==undefined&&m!==''){const n=Number(m);if(!isFinite(n)||n<0||n>1440)return;m=n;}else m=null;
+ o.eta=m;o.eta_min=m;etaPickId=null;
+ if(o.status==='new')return setStatus(id,'acc',m);else{o.statusT=nowTs();const _pr=save(null);beep();return _pr;}
+}
+function _statusAllowed(o,st){
+ /* v156-fix11 (QA): гарды переходов статуса заказа — «way» только из «acc», «done» только из «acc»/«way», «acc» только из «new»,
+    «dec» — из любого нетерминального. Защищает от увода заказа в «в пути» без принятия при быстрых сериях/сбоях. */
+ const cur=String((o&&o.status)||'');
+ if(cur==='done'||cur==='dec')return false;
+ if(st==='acc')return cur==='new';
+ if(st==='way')return cur==='acc';
+ if(st==='done')return cur==='acc'||cur==='way';
+ if(st==='dec')return true;
+ return false;
+}
+function _statusApply(o,st,etaM){
+ if(!_statusAllowed(o,st))return {ok:false,reason:'bad_transition'};
+ const snap=(role==='drv')?_drvSnapState():_dispSnapState();
  if(st==='dec'){o.status='dec';o.eta=null;o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);} /* v156-fix9 AUD-14: закрыть ожидание и зафиксировать waitFee */
  if(st==='acc'){
  /* v154-fix2 (T7): водитель может принять СЛЕДУЮЩИЙ заказ, будучи на заказе (с ETA), но не более MAX_ACTIVE_ORDERS активных (new/acc/way) */
  const mine=S.orders.filter(x=>String(x.drvId)===String(uid)&&(x.status==='new'||x.status==='acc'||x.status==='way'));
- if(mine.length>MAX_ACTIVE_ORDERS){alert('Сначала завершите текущие заказы — у вас уже '+MAX_ACTIVE_ORDERS+' активных заказа');return;}
+ if(mine.length>MAX_ACTIVE_ORDERS){alert('Сначала завершите текущие заказы — у вас уже '+MAX_ACTIVE_ORDERS+' активных заказа');return {ok:false,reason:'max'};}
  o.accT=nowS();o.eta=safeEta(etaM);if(o.eta!=null)o.eta_min=o.eta;}
  if(st==='way'){o.wayT=nowS();fixWait(o);waitOnWay(o);} /* v156-fix5 (P12): ожидание на подаче закрыто, «Поехали» */
  if(st==='done'){o.doneT=nowS();fixWait(o);waitOnDone(o);} /* v156-fix5 (P12): финал — закрыть активное ожидание и зафиксировать сумму */
  o.statusT=nowTs();o.status=st;
  if(o.trackKey){const _tp=rootDb.child('track/'+o.id+'/'+o.trackKey);if(st==='done'||st==='dec')_tp.set({st:st,t:nowTs()}).catch(()=>{});else _tp.update({st:st,t:nowTs()}).catch(()=>{});}
  if(role==='drv')updTrackWatch();
- const _pr=save(snap);beep();return _pr;}
-function markOnSite(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite||o.status!=='acc')return;
- if(role==='drv'&&!isMyDrvOrder(o))return;
- const snap=(role==='drv')?_drvSnapState():null;
- o.onSite=true;o.onSiteT=nowS();waitStartPickup(o);o.statusT=nowTs();const _pr=save(snap);beep();return _pr;} /* v156-fix5 (P12): старт ожидания на подаче */
+ const _pr=save(snap);beep();return _pr;
+}
+function setStatus(id,st,etaM){
+ if(role==='drv')return _drvChainRun(function(){
+  const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return; /* v154 (аудит): заказ мог исчезнуть */
+  if(role==='drv'&&!isMyDrvOrder(o))return; /* v156 (U3): чужой заказ принять/изменить нельзя */
+  if(o.status==='done'||o.status==='dec')return; /* v156-fix9 AUD-03: терминальный статус не меняем */
+  if(st==='dec'&&!confirm('Отменить заказ №'+id+'?'))return {ok:false,reason:'cancel'}; /* v156-fix11: подтверждение отмены заказа */
+  return _statusApply(o,st,etaM);
+ });
+ const o=S.orders.find(x=>String(x.id)===String(id));if(!o)return; /* v154 (аудит): заказ мог исчезнуть */
+ if(o.status==='done'||o.status==='dec')return; /* v156-fix9 AUD-03: терминальный статус не меняем */
+ if(st==='dec'&&!confirm('Отменить заказ №'+id+'?'))return {ok:false,reason:'cancel'}; /* v156-fix11: подтверждение отмены заказа */
+ return _statusApply(o,st,etaM);
+}
+function markOnSite(id){
+ if(role==='drv')return _drvChainRun(function(){
+  const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite||o.status!=='acc')return;
+  if(role==='drv'&&!isMyDrvOrder(o))return;
+  const snap=_drvSnapState();
+  o.onSite=true;o.onSiteT=nowS();waitStartPickup(o);o.statusT=nowTs();const _pr=save(snap);beep();return _pr; /* v156-fix5 (P12): старт ожидания на подаче */
+ });
+ const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite||o.status!=='acc')return;
+ const snap=_dispSnapState();
+ o.onSite=true;o.onSiteT=nowS();waitStartPickup(o);o.statusT=nowTs();const _pr=save(snap);beep();return _pr;
+}
 let lastSiteCheck=0;
 function checkSite(id,lat,lon){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.onSite)return;
  const b=findPt(o.status==='way'?o.to:o.from);if(!b)return;const d=distM([lat,lon],b);if(d<150)markOnSite(id);}
@@ -2548,10 +3004,20 @@ function siteAutoCheck(){
  const now=Date.now();if(now-lastSiteCheck<15000)return;lastSiteCheck=now;
  if(navigator.geolocation)navigator.geolocation.getCurrentPosition(p=>{checkSite(w.id,p.coords.latitude,p.coords.longitude);},()=>{},{enableHighAccuracy:true,timeout:8000,maximumAge:20000});
 }
-function decline(id){const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;const snap=(role==='drv')?_drvSnapState():null;o.status='dec';o.eta=null;o.statusT=nowTs();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save(snap);}
+function decline(id){
+ if(role==='drv')return _drvChainRun(function(){
+  const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;
+  if(!confirm('Отменить заказ №'+id+'?'))return {ok:false,reason:'cancel'}; /* v156-fix11: подтверждение отмены */
+  const snap=_drvSnapState();o.status='dec';o.eta=null;o.statusT=nowTs();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save(snap);
+ });
+ const o=S.orders.find(x=>String(x.id)===String(id));if(!o||o.status==='done'||o.status==='dec')return;
+ if(!confirm('Отменить заказ №'+id+'?'))return {ok:false,reason:'cancel'}; /* v156-fix11: подтверждение отмены */
+ const snap=_dispSnapState();o.status='dec';o.eta=null;o.statusT=nowTs();o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);if(o.trackKey)rootDb.child('track/'+o.id+'/'+o.trackKey).set({st:'dec',t:nowS()}).catch(()=>{});save(snap);
+}
 
 /* ---- live-трекинг машин (v137) ---- */
 let T_LIVE={},T_TRACK=false,tWatch=null,tWatchOid=null,tWatchK=null,tLastSend=0,tWatchErr=null,tWatchRetry=null,tWatchErrOid=null,tWatchTgt=null,tInsT=null;
+let trackSubs={},trackSyncing=false; /* v156-fix11 (AUD-35): точечные слушатели track/<orderId>/<trackKey> только для активных acc/way-заказов */
 let mapEditMode=false;
 function applyMapMode(){
  const fm=$('fullMap'),lb=$('liveBox'),fi=$('fullMapInfo'),sm=$('setSubMap'),be=$('btnMapEdit');
@@ -2666,9 +3132,57 @@ function onTrackLive(snap){
  T_LIVE=snap.val()||{};
  renderLive();
 }
+/* v156-fix11 (AUD-35): весь track НЕ слушаем. Для каждого активного (acc/way) заказа с trackKey — один точечный
+   слушатель track/<orderId>/<trackKey>; при изменении набора/ключа — переподписка; T_LIVE содержит только активные поездки. */
+function _trackWantMap(){
+ const want={};
+ if(!S||role!=='disp'||!Array.isArray(S.orders))return want;
+ (S.orders||[]).forEach(o=>{if(o&&o.id!=null&&(o.status==='acc'||o.status==='way')&&o.trackKey)want[String(o.id)]=String(o.trackKey);});
+ return want;
+}
+function _trackPointCb(oid){
+ return function(snap){
+  try{const v=(snap&&snap.val)?snap.val():null;if(v==null)delete T_LIVE[oid];else T_LIVE[oid]=v;}catch(e){}
+  try{renderLive();}catch(e){}
+ };
+}
+function syncTrackWatch(){
+ if(role!=='disp'||!uid||!S)return {ok:false,reason:'not_disp'};
+ if(trackSyncing)return {ok:false,reason:'busy'};
+ trackSyncing=true;
+ try{
+  const want=_trackWantMap();
+  Object.keys(trackSubs).forEach(oid=>{
+   const cur=trackSubs[oid];if(!cur)return;
+   if(want[oid]===cur.key)return;
+   try{_liveOff(cur.lid);}catch(e){}
+   delete trackSubs[oid];try{delete T_LIVE[oid];}catch(e){}
+  });
+  Object.keys(want).forEach(oid=>{
+   if(trackSubs[oid])return;
+   const key=want[oid];
+   const cb=_trackPointCb(oid);
+   const ref=rootDb.child('track/'+oid+'/'+key);
+   let lid=null;
+   try{lid=_liveOn(ref,'taxi_rozh/track/'+oid+'/'+key,cb,null,'track/'+oid);}catch(e){try{console.warn('[track listen]',oid,e);}catch(e2){}return;}
+   trackSubs[oid]={key:key,lid:lid,cb:cb};
+  });
+  Object.keys(T_LIVE||{}).forEach(oid=>{if(!want[oid]&&!trackSubs[oid]){try{delete T_LIVE[oid];}catch(e){}}});
+  T_TRACK=Object.keys(trackSubs).length>0;
+  try{renderLive();}catch(e){}
+  try{if(typeof updateSigBadges==='function')updateSigBadges();}catch(e){}
+  return {ok:true,active:Object.keys(trackSubs).length};
+ }catch(e){return {ok:false,err:String((e&&e.message)||e)};}
+ finally{trackSyncing=false;}
+}
 function attachTrackLive(){
- if(T_TRACK||role!=='disp'||!uid)return;T_TRACK=true;
- rootDb.child('track').on('value',onTrackLive);
+ if(role!=='disp'||!uid)return {ok:false,reason:'not_disp'};
+ T_TRACK=true;
+ return syncTrackWatch();
+}
+function detachTrackWatch(){
+ Object.keys(trackSubs||{}).forEach(oid=>{try{_liveOff(trackSubs[oid].lid);}catch(e){}});
+ trackSubs={};T_LIVE={};T_TRACK=false;
 }
 /* v154-fix2 (T6): улучшенный трекинг водителя. Защищённый блок выше не менялся (байт-в-байт); ниже updTrackWatch
    переопределяется на версию V2: отправка позиции не реже 2 с, страховочный getCurrentPosition (если watchPosition
@@ -2958,16 +3472,35 @@ function pushStateText(){
 function pushUiSync(){/* v155 (X): карточки push убраны из UI — обновлять нечего; функция оставлена для совместимости */
  try{pushStateText();}catch(e){}
 }
-async function pushSaveToken(tok){
+/* v156-fix11 (AUD-20): FCM-гигиена.
+   - согласие per-uid: taxiPushOn:<uid>; владелец локального токена: taxiPushUid + taxiPushTok;
+   - при выходе удаляем ТЕКУЩИЙ токен устройства из taxi_users/<uid>/fcmTokens/<key> и вызываем messaging.deleteToken()
+     (best-effort, с таймаутом), чистим локальные ключи; fcmDead НЕ пишем (правила v8: self-write fcmDead запрещён;
+     удаление своего fcmTokens/<key> водителю разрешено — проверено симулятором правил QA);
+   - pushAutoRefresh при входе B не переносит чужой токен: сохраняет только токен, принадлежащий B
+     (localStorage taxiPushUid===uid и/или токен уже есть в fcmTokens B), иначе только warn. */
+function pushOnKey(u){return 'taxiPushOn:'+String(u||'');}
+function _lsGet(k){try{return localStorage.getItem(k);}catch(e){return null;}}
+function _lsSet(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+function _lsDel(k){try{localStorage.removeItem(k);}catch(e){}}
+function _pushAuthUid(){try{return String((uid!=null&&uid!=='')?uid:((auth&&auth.currentUser&&auth.currentUser.uid)||''));}catch(e){return '';}}
+function _pushLocalClear(u){
+ try{window.__pushToken=null;}catch(e){}
+ _lsDel('taxiPushUid');_lsDel('taxiPushTok');_lsDel('taxiPushOn'); /* старый глобальный ключ v155 больше не используется */
+ const uu=String(u||'');if(uu)_lsDel(pushOnKey(uu));
+}
+function _settleP(p){return Promise.resolve(p).then(()=>({ok:true}),e=>({ok:false,err:e}));}
+async function pushSaveToken(tok,opts){
  try{
+  const u=String((opts&&opts.uid)||uid||'');if(!u)return {saved:false,same:false,err:'no_uid'};
   const snap=await usersDb.child(uid+'/fcmTokens').once('value');
   const cur=(snap&&snap.val)?snap.val():null;
   if(cur&&typeof cur==='object'){
-   for(const k in cur){const r=cur[k];if(r&&r.token===tok)return {saved:false,same:true,key:k};}
+   for(const k in cur){const r=cur[k];if(r&&r.token===tok)return {saved:false,same:true,key:k,uid:String(uid)};}
   }
   const key=fcmKeyOf(tok);
   await usersDb.child(uid+'/fcmTokens/'+key).set({token:tok,t:Date.now(),ua:String(navigator.userAgent||'').slice(0,120)});
-  return {saved:true,same:false,key:key};
+  return {saved:true,same:false,key:key,uid:String(uid)};
  }catch(e){return {saved:false,same:false,err:String((e&&e.message)||e)};}
 }
 async function pushRegister(manual){
@@ -2984,28 +3517,91 @@ async function pushRegister(manual){
   const tok=await m.getToken({vapidKey:FCM_VAPID_KEY,serviceWorkerRegistration:reg});
   if(!tok)throw new Error('пустой токен');
   window.__pushToken=tok;
-  try{localStorage.setItem('taxiPushOn','1');}catch(e){}
   const r=await pushSaveToken(tok);
-  say(r.saved?'Push-уведомления включены ✅':(r.same?'Push-уведомления уже включены ✅':'Push-уведомления включены ✅'));
+  if(r&&(r.saved||r.same)){
+   _lsSet(pushOnKey(uid),'1');_lsSet('taxiPushUid',String(uid));_lsSet('taxiPushTok',String(tok));_lsDel('taxiPushOn');
+   say(r.saved?'Push-уведомления включены ✅':'Push-уведомления уже включены ✅');
+   pushUiSync();
+   return {ok:true,saved:!!r.saved,same:!!r.same,token:tok,uid:String(uid)};
+  }
+  _pushLocalClear(uid);
+  say('Не удалось сохранить токен push — уведомления не включены. Проверьте связь и попробуйте ещё раз.');
   pushUiSync();
-  return {ok:true,saved:!!r.saved,same:!!r.same,token:tok};
- }catch(e){say('Не удалось включить push: '+((e&&e.message)||e));pushUiSync();return {ok:false,reason:'error',err:String((e&&e.message)||e)};}
+  return {ok:false,reason:'save_failed',saved:false,same:false,err:(r&&r.err)||''};
+ }catch(e){say('Не удалось включить push: '+((e&&e.message)||e));_pushLocalClear(uid);pushUiSync();return {ok:false,reason:'error',err:String((e&&e.message)||e)};}
 }
 function pushEnable(){try{Promise.resolve(pushRegister(true)).catch(()=>{});}catch(e){}}
 async function pushAutoRefresh(){
  try{
-  if(!fcmSupported()||!FCM_VAPID_KEY||!uid)return;
-  if(Notification.permission!=='granted')return;
-  let on=false;try{on=localStorage.getItem('taxiPushOn')==='1';}catch(e){}
-  if(!on)return;
+  if(!fcmSupported()||!FCM_VAPID_KEY||!uid)return {ok:false,reason:'unsupported'};
+  if(Notification.permission!=='granted')return {ok:false,reason:'permission'};
+  let on=false;try{on=localStorage.getItem(pushOnKey(uid))==='1';}catch(e){} /* ТОЛЬКО per-uid согласие; глобальный taxiPushOn не читаем */
+  if(!on)return {ok:false,reason:'no_optin'};
   const reg=await navigator.serviceWorker.ready;
-  const m=fcmMessaging();if(!m)return;
+  const m=fcmMessaging();if(!m)return {ok:false,reason:'no_messaging'};
   const tok=await m.getToken({vapidKey:FCM_VAPID_KEY,serviceWorkerRegistration:reg});
-  if(!tok)return;
-  window.__pushToken=tok;
-  await pushSaveToken(tok);
+  if(!tok)return {ok:false,reason:'no_token'};
+  let owned=false;
+  try{const lu=String(localStorage.getItem('taxiPushUid')||'');if(lu&&lu===String(uid))owned=true;}catch(e){}
+  if(!owned){
+   try{
+    const sn=await usersDb.child(uid+'/fcmTokens').once('value');const cur=(sn&&sn.val)?sn.val():null;
+    if(cur&&typeof cur==='object'){for(const k in cur){const r=cur[k];if(r&&r.token===tok){owned=true;break;}}}
+   }catch(e){}
+  }
+  try{window.__pushToken=tok;}catch(e){}
+  if(!owned){
+   try{console.warn('[push] токен устройства не принадлежит текущему пользователю — чужой токен не сохраняем');}catch(e){}
+   pushUiSync();
+   return {ok:false,reason:'foreign_token',saved:false};
+  }
+  const r=await pushSaveToken(tok);
+  if(r&&(r.saved||r.same)){_lsSet('taxiPushUid',String(uid));_lsSet('taxiPushTok',String(tok));}
   pushUiSync();
- }catch(e){}
+  return {ok:true,saved:!!(r&&r.saved),same:!!(r&&r.same),token:tok};
+ }catch(e){return {ok:false,reason:'error',err:String((e&&e.message)||e)};}
+}
+function pushLogoutCleanup(uidOverride){
+ const u=String(uidOverride!=null?uidOverride:(_pushAuthUid()||''));const jobs=[];
+ let tok='';try{tok=String(window.__pushToken||_lsGet('taxiPushTok')||'');}catch(e){}
+ if(u&&tok){
+  try{
+   const k=fcmKeyOf(tok);
+   jobs.push(Promise.resolve(usersDb.child(u+'/fcmTokens/'+k).remove()).catch(()=>{}));
+   jobs.push(Promise.resolve(usersDb.child(u+'/fcmTokens').once('value')).then(sn=>{
+    const cur=(sn&&sn.val)?sn.val():null;const ps=[];
+    if(cur&&typeof cur==='object')Object.keys(cur).forEach(kk=>{const r=cur[kk];if(r&&r.token===tok&&kk!==k)ps.push(Promise.resolve(usersDb.child(u+'/fcmTokens/'+kk).remove()).catch(()=>{}));});
+    return Promise.all(ps);
+   }).catch(()=>{}));
+  }catch(e){}
+ }
+ if(tok){try{const m=fcmMessaging();if(m&&typeof m.deleteToken==='function')jobs.push(Promise.resolve(m.deleteToken()).catch(()=>{}));}catch(e){}}
+ _pushLocalClear(u); /* локальные ключи чистим сразу, не дожидаясь сети */
+ const all=Promise.all(jobs.map(p=>Promise.resolve(p).catch(()=>{}))).then(()=>{_pushLocalClear(u);return {ok:true};});
+ const to=new Promise(r=>setTimeout(()=>r({ok:false,timeout:true}),2500));
+ return Promise.race([all,to]).then(x=>{_pushLocalClear(u);return x||{ok:true};});
+}
+let _logoutBusy=false;
+async function _logoutFlow(){
+ if(_logoutBusy)return {ok:false,reason:'busy'};
+ _logoutBusy=true;
+ try{
+  try{await pushLogoutCleanup();}catch(e){}
+  let ok=false,err=null;
+  try{await Promise.resolve(auth.signOut());ok=true;}catch(e){err=e;}
+  if(!ok){
+   try{console.warn('[logout]',err);}catch(e){}
+   tryalert('Не удалось выйти — проверьте интернет и попробуйте ещё раз. Сессия может остаться активной.');
+   return {ok:false,reason:'signout_failed',err:String((err&&(err.code||err.message))||err)};
+  }
+  try{pwdFieldsClearAll();}catch(e){}
+  try{if(typeof window.__taxiReload==='function')window.__taxiReload();else location.reload();}catch(e){} /* __taxiReload — только тестовый хук */
+  return {ok:true};
+ } finally {_logoutBusy=false;}
+}
+function _signOutBlocked(){
+ let pr;try{pr=pushLogoutCleanup();}catch(e){pr=Promise.resolve();}
+ return Promise.resolve(pr).catch(()=>{}).then(()=>{try{return Promise.resolve(auth.signOut()).catch(()=>{});}catch(e){return null;}}).catch(()=>{});
 }
 function syncNotifs(){
  if(!S||!uid)return;
@@ -3636,30 +4232,36 @@ function waitOnDone(o){
  waitStoreTotals(o);
 }
 function waitStartStop(id){
- const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
- if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
- if(o.status!=='way')return false; /* только в активной поездке; вне поездки «Ждать» заблокировано */
- const snap=_drvSnapState();
- waitEnsure(o);
- if(waitActiveSeg(o))return false;
- o.waits.push({kind:'stop',start:nowS(),end:null});
- o.statusT=nowTs();
- waitStoreTotals(o);
- save(snap);beep();
- return true;
+ if(role!=='drv')return false;
+ return _drvChainRun(function(){ /* v156-fix11: сериализация; при свободной очереди возврат true синхронный */
+  const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
+  if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
+  if(o.status!=='way')return false; /* только в активной поездке; вне поездки «Ждать» заблокировано */
+  const snap=_drvSnapState();
+  waitEnsure(o);
+  if(waitActiveSeg(o))return false;
+  o.waits.push({kind:'stop',start:nowS(),end:null});
+  o.statusT=nowTs();
+  waitStoreTotals(o);
+  save(snap);beep();
+  return true;
+ });
 }
 function waitResumeStop(id){
- const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
- if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
- if(o.status!=='way')return false;
- const seg=waitActiveSeg(o);
- if(!seg||seg.kind!=='stop')return false;
- const snap=_drvSnapState();
- seg.end=nowS();
- o.statusT=nowTs();
- waitStoreTotals(o,seg.end);
- save(snap);beep();
- return true;
+ if(role!=='drv')return false;
+ return _drvChainRun(function(){
+  const o=S&&S.orders?S.orders.find(x=>String(x.id)===String(id)):null;
+  if(!o||role!=='drv'||!isMyDrvOrder(o))return false;
+  if(o.status!=='way')return false;
+  const seg=waitActiveSeg(o);
+  if(!seg||seg.kind!=='stop')return false;
+  const snap=_drvSnapState();
+  seg.end=nowS();
+  o.statusT=nowTs();
+  waitStoreTotals(o,seg.end);
+  save(snap);beep();
+  return true;
+ });
 }
 function waitViewOrder(o,isDrv){
  if(!o)return o;
@@ -3767,7 +4369,8 @@ function orderCard(o,isDrv){
  const d=drvById(o.drvId);
  const _etaV=orderEta(o); /* v154-fix2 (T7): ETA заказа (o.eta / o.eta_min) */
  const editable=!isDrv&&o.status!=='done'&&o.status!=='dec';
- let h=`<div class="card order ${cls}"${editable?` onclick="openEdit(${o.id})"`:''}><div class="oline"><span class="big">${esc(o.from)} → ${esc(o.to)}</span><span class="pill p-${cls}">${st}</span></div>`;
+ const oid=safeId(o.id); /* v156-fix11 (AUD-36): id в onclick — только безопасный алфавит */
+ let h=`<div class="card order ${cls}"${editable?` onclick="openEdit(${oid})"`:''}><div class="oline"><span class="big">${esc(o.from)} → ${esc(o.to)}</span><span class="pill p-${cls}">${st}</span></div>`;
  if(o.comment)h+=`<div class="oline"><span>💬 ${esc(o.comment)}</span></div>`;
  h+=`<div class="oline"><span>🚗 ${d?esc(d.name)+(d.carNum?' №'+esc(String(d.carNum)):''):'— не назначен —'}</span>${o.status==='done'&&o.doneT?`<span>✅ выполнено в ${fmtT(o.doneT)}</span>`:''}</div>`;
  h+=`<div class="oline"><span style="font-size:17px;font-weight:700">${phoneLink(o.phone)}</span></div>`;
@@ -3784,7 +4387,7 @@ function orderCard(o,isDrv){
  /* v156 (U4): диспетчеру — статус очереди: «предложено: <ФИО>, до <время>» (из поля offer заказа) */
  if(!isDrv&&o.status==='new'&&o.offer&&o.offer.uid){const _ofd=drvById(o.offer.uid);h+=`<div class="eta">📨 ${o.offer.forced?'назначено принудительно':'предложено'}: ${esc(_ofd?_ofd.name:'—')}${o.offer.until?', до '+fmtT(o.offer.until):''}</div>`;}
  if(isDrv){
- const etaBtns=[5,7,10,15,20,25,30].map(m=>`<button class="${_etaV===m?'on':''}" onclick="acceptEta(${o.id},${m})">через ${m} мин</button>`).join('');
+ const etaBtns=[5,7,10,15,20,25,30].map(m=>`<button class="${_etaV===m?'on':''}" onclick="acceptEta(${oid},${m})">через ${m} мин</button>`).join('');
  if(o.status==='new'){
  /* v156 (U2): «Отклонить» рядом с «Принять» (кроме принудительного назначения); подсказка о сроке предложения */
  if(o.offer&&String(o.offer.uid)===String(uid)){
@@ -3792,28 +4395,28 @@ function orderCard(o,isDrv){
   else if(o.offer.until)h+=`<div class="eta">⏳ Предложено вам до ${fmtT(o.offer.until)}</div>`;
  }
  const _forcedMe=!!(o.offer&&o.offer.forced);
- h+=`<div class="btnrow"><button class="btn" onclick="pickEta(${o.id})">Принято</button>`+(_forcedMe?'':`<button class="btn red" onclick="rejectOrder(${o.id})">Отклонить</button>`)+`</div>`;
- if(etaPickId===o.id)h+=`<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Буду через:</div><div class="eta-pick">${etaBtns}<button onclick="acceptEta(${o.id},null)">Без времени</button></div>`; /* v154-fix2 (T7): «буду через N мин» — и для второго заказа, принятого в пути; v156 (Q9): «Без времени» — принять без ETA */
+ h+=`<div class="btnrow"><button class="btn" onclick="pickEta(${oid})">Принято</button>`+(_forcedMe?'':`<button class="btn red" onclick="rejectOrder(${oid})">Отклонить</button>`)+`</div>`;
+ if(etaPickId===o.id)h+=`<div style="color:#8b93a7;font-size:12px;margin:6px 0 2px">Буду через:</div><div class="eta-pick">${etaBtns}<button onclick="acceptEta(${oid},null)">Без времени</button></div>`; /* v154-fix2 (T7): «буду через N мин» — и для второго заказа, принятого в пути; v156 (Q9): «Без времени» — принять без ETA */
  }
  if(o.status==='acc'){
- if(_etaV!=null&&!o.onSite)h+=`<button class="btn" onclick="pickEta(${o.id})">⏱ приеду через ~${esc(String(_etaV))} мин · изменить</button>`;
- else if(!o.onSite)h+=`<button class="btn" onclick="pickEta(${o.id})">Указать время подачи</button>`;
+ if(_etaV!=null&&!o.onSite)h+=`<button class="btn" onclick="pickEta(${oid})">⏱ приеду через ~${esc(String(_etaV))} мин · изменить</button>`;
+ else if(!o.onSite)h+=`<button class="btn" onclick="pickEta(${oid})">Указать время подачи</button>`;
  if(etaPickId===o.id)h+=`<div class="eta-pick">${etaBtns}</div>`;
- h+=(o.onSite?waitBoxNew(o,true):`<div class="btnrow"><button class="btn" onclick="markOnSite(${o.id})">📍 Я на месте</button></div>`)+
- `<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${o.id},'way')">Поехали</button></div>`;
+ h+=(o.onSite?waitBoxNew(o,true):`<div class="btnrow"><button class="btn" onclick="markOnSite(${oid})">📍 Я на месте</button></div>`)+
+ `<div class="btnrow"><button class="btn" onclick="openRouteMap(${oid})">🗺 Маршрут</button><button class="btn" onclick="setStatus(${oid},'way')">Поехали</button></div>`;
  }
  if(o.status==='way'){
   const _wst=waitStats(o,nowS());const _act=waitActiveSeg(o);
   h+=waitBoxNew(o,true);
   if(_wst.segs)h+=waitPriceLine(o);
   h+=`<div class="oline"><b>💰 К оплате: ${(+o.price||0)+_wst.fee} ₽</b></div>`;
-  h+=`<div class="btnrow"><button class="btn" onclick="openRouteMap(${o.id})">🗺 Маршрут</button>`+
-   ((_act&&_act.kind==='stop')?`<button class="btn" onclick="waitResumeStop(${o.id})">▶ Поехали</button>`:`<button class="btn gray" onclick="waitStartStop(${o.id})">⏸ Ждать</button>`)+
-   `<button class="btn" onclick="setStatus(${o.id},'done')">Выполнено ✅</button></div>`; /* v156-fix5 (P12): «Ждать»/«Поехали» только в активной поездке */
+  h+=`<div class="btnrow"><button class="btn" onclick="openRouteMap(${oid})">🗺 Маршрут</button>`+
+   ((_act&&_act.kind==='stop')?`<button class="btn" onclick="waitResumeStop(${oid})">▶ Поехали</button>`:`<button class="btn gray" onclick="waitStartStop(${oid})">⏸ Ждать</button>`)+
+   `<button class="btn" onclick="setStatus(${oid},'done')">Выполнено ✅</button></div>`; /* v156-fix5 (P12): «Ждать»/«Поехали» только в активной поездке */
  }
  }else{
- if(o.status==='new')h+=`<button class="btn sm red" onclick="event.stopPropagation();setStatus(${o.id},'dec')">Отменить</button>`;
- if(o.status==='acc'||o.status==='way')h+=`<div class="btnrow"><button class="btn sm" onclick="event.stopPropagation();trackLink(${o.id})">🔗 Ссылка клиенту</button></div>`;
+ if(o.status==='new')h+=`<button class="btn sm red" onclick="event.stopPropagation();setStatus(${oid},'dec')">Отменить</button>`;
+ if(o.status==='acc'||o.status==='way')h+=`<div class="btnrow"><button class="btn sm" onclick="event.stopPropagation();trackLink(${oid})">🔗 Ссылка клиенту</button></div>`;
  }
  return h+'</div>';
 }
@@ -3825,7 +4428,7 @@ function render(){
  if(role==='drv'){
  try{const _mb=$('modeBar');if(_mb)_mb.classList.add('hidden');}catch(e){} /* v156-fix2: у водителя строки режима раздачи нет */
  const d=S.drivers.find(x=>String(x.id)===String(uid));
- $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · ${phoneLink(d.phone)}<br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+esc(String(d.carNum)):''}${d.birth?'<br>📅 '+esc(bdFmt(d.birth)):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${d.id}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${(profile&&profile.status==='paused')?'<br><span class="docwarn">⛔ Вы сняты с линии — новые заказы не поступают; незакрытые заказы можно завершить</span>':''}${tWatchErr?'<br><span class="docwarn">📡 '+esc(tWatchErr)+'</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
+ $('drvInfo').innerHTML=d?`<div class="card">👤 <b>${esc(d.name)}</b> · ${phoneLink(d.phone)}<br>🚗 ${esc(d.car)||'-'}${d.carNum?' №'+esc(String(d.carNum)):''}${d.birth?'<br>📅 '+esc(bdFmt(d.birth)):''}<br>${d.onShift?'🟢 Вы на смене':'⚪ Вы не на смене'} <button class="btn sm ${d.onShift?'green':''}" onclick="toggleShift('${safeId(d.id)}')">${d.onShift?'Сойти со смены':'Выйти на смену'}</button>${d.pend?'<br><span class="docwarn">⏳ Изменения данных ждут подтверждения руководителя</span>':''}${(profile&&profile.status==='paused')?'<br><span class="docwarn">⛔ Вы сняты с линии — новые заказы не поступают; незакрытые заказы можно завершить</span>':''}${tWatchErr?'<br><span class="docwarn">📡 '+esc(tWatchErr)+'</span>':''}</div>`:`<div class="card">Ваш профиль ещё не привязан — подождите одобрения или обратитесь к диспетчеру.</div>`;
  if(!$('drvSettings').classList.contains('hidden')){const pdKey=(d&&d.pend)?JSON.stringify(d.pend):'';if(pdKey!==lastPendKey)fillDrvSettings();}
  const mine=S.orders.filter(o=>String(o.drvId)===String(uid)&&!['done','dec'].includes(o.status)&&!offerRejectedByMe(o)).sort((a,b)=>b.created-a.created); /* v156: отказ скрывает карточку до следующего предложения/принудительного */
  const finAll=S.orders.filter(o=>String(o.drvId)===String(uid)&&['done','dec'].includes(o.status)&&(!(d&&d.histClear)||(o.doneT||o.created)>(d&&d.histClear))).sort((a,b)=>b.created-a.created);
@@ -3846,23 +4449,24 @@ function render(){
  $('manualRow').innerHTML=(profile&&profile.chief)?'<button class="btn sm" onclick="addManualDrvForm()">➕ Добавить водителя</button>':'';
  /* v156-fix4 (P2): карточка водителя и действия — в одной карточке (отдельного блока «Документы водителей» / #docsBox больше нет) */
  $('drvList').innerHTML=S.drivers.map(d=>{
+ const did=safeId(d.id); /* v156-fix11 (AUD-36): id в onclick — только безопасный алфавит */
  const u=USERS[d.id]||{};const fl=uDocsFlags(u);
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
  const hasDocs=!!fl.license; /* v154-fix2 (T4): в UI только права */
  const _pz=drvPaused(d);
  const _pill=_pz?'<span class="pill" style="background:#2c3347;color:#c3c9d6">снят с линии</span>':`<span class="pill ${busy?'p-dec':(d.onShift?'p-acc':'p-new')}">${busy?'занят':(d.onShift?'на смене':'не на смене')}</span>`;
- let h='<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+d.id+'\')">👤 '+esc(d.name)+'</span>'+_pill+'</div>';
+ let h='<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+did+'\')">👤 '+esc(d.name)+'</span>'+_pill+'</div>';
  if(busy)h+='<div class="oline"><span>🚕 сейчас везёт: '+esc(busy.from)+' → '+esc(busy.to)+'</span></div>';
  h+='<div class="oline"><span style="font-size:17px;font-weight:700">'+phoneLink(d.phone)+'</span></div><div class="oline"><span style="color:#8b93a7">🚗 '+esc(d.car||'—')+(d.carNum?' №'+esc(d.carNum):'')+'</span></div>';
  if(d.birth)h+='<div class="oline"><span>📅 Дата рождения: '+esc(bdFmt(d.birth))+'</span></div>';
  h+='<div class="oline"><span>💵 Ставка: <b>'+drvRateOf(d)+'%</b></span></div>';
  if(d.manual)h+='<div class="oline"><span style="color:#7ee08a">✍ Добавлен вручную</span></div>';
- if(d.pend)h+='<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+d.id+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+d.id+'\')">✖ Отклонить</button></div>';
+ if(d.pend)h+='<div class="docwarn" style="margin-top:4px">⏳ Новые данные от водителя: тел. '+esc(d.pend.phone||'—')+' · машина '+esc(d.pend.car||'—')+' '+esc(d.pend.carNum||'')+'</div><div class="btnrow"><button class="btn sm green" onclick="approvePend(\''+did+'\')">✅ Подтвердить</button><button class="btn sm gray" onclick="rejectPend(\''+did+'\')">✖ Отклонить</button></div>';
  /* v154-fix2 (T4): в UI показываем только права (license); другие старые записи документов в интерфейсе не показываются */
  if(hasDocs){h+='<div class="oline"><span>Документы: <b style="color:#7ee08a">права загружены</b></span></div>';
- if(profile&&profile.chief)h+='<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+d.id+'\',\'license\')">🖼 Права</button><button class="btn sm gray" onclick="docsZipOne(\''+d.id+'\')">⬇ ZIP</button></div>';}
- h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:2px"><button class="btn sm" onclick="expandDrv(\''+d.id+'\')">📄 История</button>'
-  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+d.id+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+d.id+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+d.id+'\')">Снять с линии</button>')+((!d.manual&&d.uid)?'<button class="btn sm red" onclick="fireUser(\''+d.id+'\')">Отстранить</button>':'')+'<button class="btn sm" onclick="maxBindModal(\''+d.id+'\')">🔗 MAX</button><button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+d.id+'\')">Удалить</button>'):'') /* v156-fix5 (P9): «🔗 MAX» в строке водителя (chief-only) */
+ if(profile&&profile.chief)h+='<div class="btnrow"><button class="btn sm" onclick="showDocOne(\''+did+'\',\'license\')">🖼 Права</button><button class="btn sm gray" onclick="docsZipOne(\''+did+'\')">⬇ ZIP</button></div>';}
+ h+='<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:2px"><button class="btn sm" onclick="expandDrv(\''+did+'\')">📄 История</button>'
+  +(profile&&profile.chief?('<button class="btn sm" onclick="setRate(\''+did+'\')">💵 '+drvRateOf(d)+'%</button>'+(_pz?'<button class="btn sm green" onclick="resumeUser(\''+did+'\')">Вернуть на линию</button>':'<button class="btn sm gray" onclick="pauseUser(\''+did+'\')">Снять с линии</button>')+'<button class="btn sm" onclick="maxBindModal(\''+did+'\')">🔗 MAX</button><button class="btn sm red" style="margin-left:auto" onclick="deleteUser(\''+did+'\')">'+((!d.manual&&d.uid)?'Уволить':'Удалить')+'</button>'):'') /* v156-fix5 (P9): «🔗 MAX» в строке водителя (chief-only); v156-fix11 (AUD-21): uid-водитель — «Уволить» (профиль сохраняется), ручной — «Удалить» */
   +'</div>';
  if(expandedDrv===String(d.id))h+=drvHist(d);
  h+='</div>';
@@ -3872,13 +4476,14 @@ function render(){
  $('firedHdr').classList.toggle('hidden',!showFired);
  const fired=showFired?Object.entries(USERS).filter(([id,u])=>u&&u.status==='fired'):[];
  const firedArch=id=>{const m=(S.drvRaw&&S.drvRaw[id]&&S.drvRaw[id].me&&typeof S.drvRaw[id].me==='object')?S.drvRaw[id].me:null;return Object.assign({id:id},m||{});};
- $('firedList').innerHTML=showFired?(fired.length?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span style="font-size:17px;font-weight:700">${phoneLink(u.phone)}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" onclick="expandDrv('${id}')">📄 История</button><button class="btn sm green" style="margin-left:auto" onclick="hireUser('${id}')">Вернуть на линию</button><button class="btn sm red" onclick="deleteUser('${id}')">Удалить</button></div>${expandedDrv===String(id)?drvHist(firedArch(id)):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>'):'';
+ $('firedList').innerHTML=showFired?(fired.length?fired.map(([id,u])=>`<div class="card"><div class="oline"><span class="big">👤 ${esc(u.fio||'')}</span></div><div class="oline"><span style="font-size:17px;font-weight:700">${phoneLink(u.phone)}</span></div><div class="oline"><span style="color:#8b93a7">🚗 ${esc(u.car||'')} ${esc(u.carNum||'')}</span></div><div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><button class="btn sm" onclick="expandDrv('${safeId(id)}')">📄 История</button><button class="btn sm green" style="margin-left:auto" onclick="hireUser('${safeId(id)}')">Вернуть на линию</button></div>${expandedDrv===String(id)?drvHist(firedArch(id)):''}</div>`).join(''):'<div class="card" style="color:#8b93a7">Отстранённых нет</div>'):''; /* v156-fix11 (AUD-21): профиль уволенного сохраняется — кнопки «Удалить» в fired-списке нет (только «Вернуть на линию») */
  const pend=Object.entries(USERS).filter(([id,u])=>u&&u.status==='pending');
- $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>{return `<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${reqRoleLabel(u)}</b></div><div class="stat"><span>Телефон</span><b>${phoneLink(u.phone)}</b></div>${reqRoleOf(u)==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${esc(bdFmt(u.birth))}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div><div class="btnrow"><button class="btn" onclick="approveUser('${id}')">Одобрить</button><button class="btn red" onclick="rejectUser('${id}')">Отклонить</button></div></div>`;}).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
+ $('reqList').innerHTML=(profile&&profile.chief)?pend.map(([id,u])=>{return `<div class="card"><b>${esc(u.fio||u.email)}</b><div class="stat"><span>Роль</span><b>${reqRoleLabel(u)}</b></div><div class="stat"><span>Телефон</span><b>${phoneLink(u.phone)}</b></div>${reqRoleOf(u)==='drv'?`<div class="stat"><span>Машина</span><b>${esc(u.car||'—')} ${esc(u.carNum||'')}</b></div>`:''}<div class="stat"><span>Дата рождения</span><b>${esc(bdFmt(u.birth))}</b></div><div class="stat"><span>Почта</span><b>${esc(u.email||'')}</b></div><div class="btnrow"><button class="btn" onclick="approveUser('${safeId(id)}')">Одобрить</button><button class="btn red" onclick="rejectUser('${safeId(id)}')">Отклонить</button></div></div>`;}).join(''):'<div class="card" style="color:#8b93a7">Новых заявок нет</div>';
  const act=S.orders.filter(o=>!['done','dec'].includes(o.status)).sort((a,b)=>b.created-a.created);
  const done=S.orders.filter(o=>o.status==='done'||o.status==='dec').sort((a,b)=>(b.doneT||b.created)-(a.doneT||a.created));
  const dec=S.orders.filter(o=>o.status==='dec'&&new Date(o.created).toDateString()===new Date().toDateString());
  $('lineBox').innerHTML=S.drivers.filter(d=>d.onShift&&!drvPaused(d)).map(d=>{
+ const did=safeId(d.id);
  const busy=S.orders.find(o=>String(o.drvId)===String(d.id)&&(o.status==='acc'||o.status==='way'));
  let st,row2='';
  if(!busy){st='<span class="pill" style="background:#28402a;color:#7ee08a">свободен</span>';}
@@ -3889,7 +4494,7 @@ function render(){
  if(orderEta(busy))row2+='<div class="oline"><span>⏱ будет через ~'+esc(String(orderEta(busy)))+' мин</span></div>';
  row2+='<div class="oline"><span style="color:#8b93a7" data-sigline="'+esc(String(busy.id))+'">📡 последний сигнал: '+sigLineText(trackSigInfo(String(busy.id)))+'</span></div>'; /* v154-fix2 (T6): давность последнего сигнала в списке «На линии» */
  }
- return '<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+d.id+'\')">🚕 '+esc(d.name)+'</span>'+st+'</div>'
+ return '<div class="card"><div class="oline"><span class="big" style="cursor:pointer" onclick="drvCardOpen(\''+did+'\')">🚕 '+esc(d.name)+'</span>'+st+'</div>'
  +((d.car||d.carNum)?'<div class="oline"><span style="color:#8b93a7">'+esc(d.car||'')+' '+esc(d.carNum||'')+'</span></div>':'')
  +row2+'</div>';
  }).join('')||'<div class="card" style="color:#8b93a7">Сейчас никто не на линии</div>';
@@ -3922,7 +4527,7 @@ function render(){
   const comm=wk.reduce((s,o)=>s+drvCommission(o,drvRateOf(d)),0);
   const paidC=(+d.paidComm||0);
   const restC=Math.max(0,comm-paidC);
-  return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+drvRateOf(d)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${d.id}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${d.id}')">🔄 Сброс</button></div></div>`;
+  return `<div class="card"><b>${esc(d.name)}</b><div class="stat"><span>Счёт ведётся с</span><b>${hc?fmtD(hc)+' '+fmtT(hc):'начала работы'}</b></div><div class="stat"><span>Заработал (с последнего расчёта)</span><b>${Math.round(pay)} ₽</b></div>${wsum?`<div class="stat"><span>из них ожидания</span><b>+${Math.round(wsum)} ₽</b></div>`:''}<div class="stat"><span>${profile.chief?'Должен комиссию ('+drvRateOf(d)+'%)':'Должен комиссию'}</span><b style="color:#ff8a8a">${Math.round(comm)} ₽</b></div><div class="stat"><span>Оплачено</span><b style="color:#7ee0a1">${Math.round(paidC)} ₽</b></div><div class="stat"><span>Осталось внести</span><b style="color:#ff8a8a">${Math.round(restC)} ₽</b></div><div style="display:flex;gap:8px;margin-top:4px;flex-wrap:wrap">${profile.chief?`<button class="btn sm" onclick="markPaid('${safeId(d.id)}')">✅ Отметить оплату</button>`:''}<button class="btn sm gray" onclick="resetDrv('${safeId(d.id)}')">🔄 Сброс</button></div></div>`;
  }).join(''):'<div class="card" style="color:#8b93a7">Водителей нет</div>');
  $('btnHistDel').classList.toggle('hidden',!(profile&&profile.chief));
  try{if(typeof updateFmtBox==='function')updateFmtBox();}catch(e){}
@@ -4028,7 +4633,14 @@ const RU={depart:'Начинайте движение',new_name:'Продолж�
 const MOD={left:'налево',right:'направо','slight left':'левее','slight right':'правее','sharp left':'резко налево','sharp right':'резко направо',straight:'прямо',uturn:'развернитесь'};
 function distM(a,b){const R=6371000,dLat=(b[0]-a[0])*Math.PI/180,dLon=(b[1]-a[1])*Math.PI/180;const x=Math.sin(dLat/2)**2+Math.cos(a[0]*Math.PI/180)*Math.cos(b[0]*Math.PI/180)*Math.sin(dLon/2)**2;return 2*R*Math.asin(Math.sqrt(x));}
 let srvOff=0;
-try{firebase.database().ref('.info/serverTimeOffset').on('value',s=>{srvOff=+s.val()||0;});}catch(e){}
+/* v156-fix11 (AUD-35): .info/serverTimeOffset — БЕЗ .on('value') (аудит считает все .on): once при старте + период 60 с + online */
+let _srvTimeT=null;
+function _srvTimeOnce(){
+ try{const p=firebase.database().ref('.info/serverTimeOffset').once('value');if(p&&typeof p.then==='function')p.then(s=>{try{srvOff=+s.val()||0;}catch(e){}},()=>{});}catch(e){}
+}
+try{_srvTimeOnce();}catch(e){}
+try{_srvTimeT=setInterval(_srvTimeOnce,60000);}catch(e){}
+try{window.addEventListener('online',()=>{try{_srvTimeOnce();}catch(e){}});}catch(e){}
 function nowS(){return Date.now()+srvOff;}
 /* v156-fix10 (AUD-25/26): клиентские метки времени — по серверному времени (serverTimeOffset),
    явно будущий/битый offset (дальше недели от локального времени) не пишем. Неделя, а не 5 минут:
@@ -4288,8 +4900,9 @@ function onGeoLive(snap){
  try{if(typeof roadSyncAll==='function')roadSyncAll();}catch(e){}
 }
 function attachGeoLive(){
+ /* v156-fix11 (AUD-35): geo НЕ слушаем постоянно — одноразовое чтение (loadGeoOnce) при входе/открытии карты/online/действиях */
  if(geoAttached)return;geoAttached=true;
- rootDb.child('geo').on('value',onGeoLive);
+ return loadGeoOnce();
 }
 function geoApply(){
  const _editShow=(role==='disp'&&isChief()&&typeof mapEditMode!=='undefined'&&mapEditMode);
@@ -6268,12 +6881,28 @@ function onZonesLive(snap){
  }catch(e){}
 }
 function attachZonesLive(){
+ /* v156-fix11 (AUD-35): зоны НЕ слушаем постоянно — одноразовое чтение при входе/открытии карты/online/после действий */
  if(zonesAttached||role!=='disp'||!uid)return;
  zonesAttached=true;
- try{rootDb.child('zones').on('value',onZonesLive,function(){});}catch(e){zonesAttached=false;}
+ return loadZonesOnce();
+}
+function loadZonesOnce(){
+ if(role!=='disp'||!uid)return Promise.resolve({ok:false,reason:'not_disp'});
+ try{if(typeof zoneDraft!=='undefined'&&zoneDraft)return Promise.resolve({ok:false,reason:'draft'});}catch(e){}
+ return Promise.resolve(rootDb.child('zones').once('value')).then(sn=>{
+  try{if(typeof zoneDraft!=='undefined'&&zoneDraft)return {ok:false,reason:'draft'};}catch(e){}
+  try{
+   const next=zoneNormNode(sn?sn.val():null);
+   ZONES=next;
+   if(zoneSelId&&!zoneDraft&&!zoneById(zoneSelId)){zoneSelId=null;zoneCardOpen=false;}
+   if(!zoneDraft&&zoneSelId&&!zoneById(zoneSelId)){zoneSelId=null;zoneCardOpen=false;}
+   zoneAfterDataChange('');
+   return {ok:true};
+  }catch(e){return {ok:false,err:String((e&&e.message)||e)};}
+ }).catch(e=>({ok:false,err:String((e&&e.message)||e)}));
 }
 function detachZonesLive(){
- try{rootDb.child('zones').off('value',onZonesLive);}catch(e){}
+ /* v156-fix11: постоянного слушателя зон больше нет — отписывать нечего */
  zonesAttached=false;
  zoneResetState();
 }
