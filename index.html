@@ -240,6 +240,7 @@ body.fsOn #ovlBox,body.fsOn #edModal{z-index:3100!important}
  <button type="button" data-m="all" id="qModeAll" class="on" style="padding:8px 10px;font-size:14px">Всем сразу</button>
  <button type="button" data-m="queue" id="qModeQueue" style="padding:8px 10px;font-size:14px">По очереди</button>
  </div>
+ <div id="qMaxRow" style="display:flex;align-items:center;gap:8px;margin-top:8px;font-size:13px;color:#8b93a7"><span>Активных заказов на водителя:</span><select id="qMaxSel" style="padding:4px 8px;font-size:13px"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option><option value="9">9</option><option value="10">10</option></select></div>
  <div id="qSettingsMsg" style="color:#7ee08a;font-size:12px;margin-top:4px;min-height:0;transition:opacity .5s"></div>
  </div>
  </div>
@@ -2017,6 +2018,11 @@ function drvById(id){
 function pauseUser(id){
  if(!profile||!profile.chief)return Promise.resolve({ok:false,reason:'forbidden'});
  const d=S.drivers.find(x=>String(x.id)===String(id));if(!d)return Promise.resolve({ok:false,reason:'not_found'});
+ /* v156-fix14 (A1): «Снять с линии» при АКТИВНОМ заказе водителя (new/acc/way с drvId==id) — подтверждение.
+    Без активных заказов — как раньше (без лишнего диалога). Отмена -> {ok:false,reason:'cancel'}, ничего не пишем.
+    Кнопка для водителя не на смене остаётся disabled (fix12). */
+ const _actP=S.orders.find(o=>o&&String(o.drvId)===String(id)&&(o.status==='new'||o.status==='acc'||o.status==='way'));
+ if(_actP&&!confirm('У водителя «'+(d.name||'водитель')+'» есть активный заказ: '+(_actP.from||'—')+' → '+(_actP.to||'—')+'.\n\nСнять водителя с линии?\nНовые заказы приходить не будут; текущий заказ можно завершить.'))return Promise.resolve({ok:false,reason:'cancel'});
  const _key='pause:'+id;if(!_adminLock(_key))return Promise.resolve({ok:false,reason:'busy'});
  const _snap=_dispSnapState();
  if(!d.uid){d.paused=true;render();const _sp=save(_snap,{noAlert:true});return Promise.resolve(_sp).then(r=>{_adminUnlock(_key);if(!r||!r.ok){tryalert('Не удалось снять водителя с линии — изменение отменено. Проверьте связь.');return {ok:false,reason:'save_failed'};}return {ok:true};});}
@@ -2191,6 +2197,7 @@ function renderDispatchSettings(){
  if(mAll)mAll.classList.toggle('on',q.mode==='all');
  if(mQ)mQ.classList.toggle('on',q.mode==='queue');
  const lbl=$('qModeLbl');if(lbl)lbl.textContent=(q.mode==='queue'?'очередь':'всем сразу'); /* v156-fix4 (P1): без дубля «Режим:» — префикс уже в разметке */
+ const mx=$('qMaxSel');if(mx){const mv=String(maxActiveOrders());if(mx.value!==mv)mx.value=mv;} /* v156-fix14 (A2): лимит активных заказов на водителя (taxi_rozh/settings/maxActiveOrdersPerDriver, деф. 2) */
 }
 let qMsgFadeT=null,qMsgClearT=null; /* v156-fix4 (P1): таймеры затухания кратковременного уведомления об успехе */
 function qSettingsMsg(t,kind){
@@ -2261,6 +2268,22 @@ function setDispatchMode(m){
   return r||{ok:false,reason:'error'};
  },e=>{_modeBusy=false;throw e;});
 }
+function setMaxActiveOrders(v){
+ /* v156-fix14 (A2): chief задаёт лимит активных заказов на водителя в очереди (taxi_rozh/settings/maxActiveOrdersPerDriver,
+    1..10, деф. 2). Мост читает ту же настройку в queue_settings(); запись — через settingsWrite (тост только после
+    подтверждения Firebase; при отказе — «НЕ сохранено» и откат к значению из Firebase). */
+ if(!(role==='disp'&&isChief()))return Promise.resolve({ok:false,reason:'forbidden'});
+ let n=parseInt(v,10);if(!isFinite(n)||n<MAX_ACTIVE_MIN||n>MAX_ACTIVE_MAX)n=MAX_ACTIVE_ORDERS;
+ const prev=maxActiveOrders();
+ applySettingsLocal({maxActiveOrdersPerDriver:n});
+ try{renderDispatchSettings();}catch(e){}
+ try{render();}catch(e){}
+ return settingsWrite('maxActiveOrdersPerDriver',n,'Сохранено').then(r=>{
+  if(r&&r.ok)return r;
+  try{if(S&&role==='disp'){applySettingsLocal({maxActiveOrdersPerDriver:prev});renderDispatchSettings();render();}}catch(e){}
+  return r||{ok:false,reason:'error'};
+ },e=>{throw e;});
+}
 function onSettingsLive(snap){
  if(!S||role!=='disp')return;
  S.settings=snap.val()||{};
@@ -2270,6 +2293,7 @@ function onSettingsLive(snap){
 }
 (function(){
  const tabs=$('qModeTabs');if(tabs)tabs.onclick=e=>{const b=e.target.closest('button[data-m]');if(!b)return;setDispatchMode(b.dataset.m);};
+ const mx=$('qMaxSel');if(mx)mx.onchange=e=>{setMaxActiveOrders(e.target.value);}; /* v156-fix14 (A2): селект лимита активных заказов на водителя */
 })();
 function queueLineRender(){
  let q;try{q=qSettings();}catch(e){q={mode:'all',timeout:Q_DEFAULT_TIMEOUT};}
@@ -2560,7 +2584,13 @@ function docsZipAll(){
 /* ---- заказы ---- */
 
 $('oCancel').onclick=()=>{['oPhone','oFrom','oTo','oPrice','oComment'].forEach(x=>$(x).value='');const ot=$('oType');if(ot)ot.value=ot.options&&ot.options[0]?ot.options[0].value:'';priceHintSet('');};
-const MAX_ACTIVE_ORDERS=2; /* v154-fix2 (T7): лимит активных заказов у одного водителя (new/acc/way); легко поднять (например, 3) */
+const MAX_ACTIVE_ORDERS=2; /* v154-fix2 (T7): дефолт лимита активных заказов у одного водителя (new/acc/way); v156-fix14 (A2): действующее значение — maxActiveOrders() из taxi_rozh/settings/maxActiveOrdersPerDriver (1..10), синхронно с мостом (queue_settings) */
+const MAX_ACTIVE_MIN=1, MAX_ACTIVE_MAX=10; /* v156-fix14 (A2): допустимые границы настройки (как в мосте) */
+function maxActiveOrders(){
+ const s=(S&&S.settings&&typeof S.settings==='object')?S.settings:null;
+ if(s){let v=s.maxActiveOrdersPerDriver;if(typeof v==='string'&&v.trim()!=='')v=Number(v);if(typeof v==='number'&&isFinite(v)&&Math.floor(v)===v&&v>=MAX_ACTIVE_MIN&&v<=MAX_ACTIVE_MAX)return v;}
+ return MAX_ACTIVE_ORDERS;
+}
 /* v156-fix12 (A2/AUD-42): busyIdSet — один проход по S.orders; busyIds() сохранён для совместимости (массив, как раньше) */
 function busyIdSet(){const s=new Set();const a=(S&&Array.isArray(S.orders))?S.orders:[];for(let i=0;i<a.length;i++){const o=a[i];if(o&&o.drvId&&(o.status==='new'||o.status==='acc'||o.status==='way'))s.add(String(o.drvId));}return s;}
 function busyIds(){return Array.from(busyIdSet());}
@@ -2681,7 +2711,7 @@ function _editDrvError(drvId,orderId){
  if(!drvId)return '';
  const d=S.drivers.find(x=>String(x.id)===String(drvId));
  if(!d||drvPaused(d))return 'Этот водитель снят с линии — назначить его на заказ нельзя. Выберите другого водителя.';
- if(drvActiveCount(drvId,orderId)>=MAX_ACTIVE_ORDERS)return 'У водителя уже максимум активных заказов ('+MAX_ACTIVE_ORDERS+'). Сначала завершите текущие заказы или выберите другого водителя.';
+ if(drvActiveCount(drvId,orderId)>=maxActiveOrders())return 'У водителя уже максимум активных заказов ('+maxActiveOrders()+'). Сначала завершите текущие заказы или выберите другого водителя.';
  return '';
 }
 function _editRestore(id,pre,preSync){
@@ -2944,7 +2974,7 @@ $('oSave').onclick=()=>{
  if(!pp.ok){priceHintSet('Цена — только число от 0, не более 2 знаков после запятой (или оставьте поле пустым)','err');return;}
  const _od=$('oDrv').value||'';
  if(_od){const _d=S.drivers.find(x=>String(x.id)===String(_od));if(!_d||drvPaused(_d)){alert('Этот водитель снят с линии — назначить его на заказ нельзя. Выберите другого водителя.');return;}}
- if(_od&&drvActiveCount(_od,null)>=MAX_ACTIVE_ORDERS){alert('У водителя уже максимум активных заказов ('+MAX_ACTIVE_ORDERS+'). Сначала завершите текущие заказы или выберите другого водителя.');return;} /* v154-fix2 (T7): лимит активных заказов */
+ if(_od&&drvActiveCount(_od,null)>=maxActiveOrders()){alert('У водителя уже максимум активных заказов ('+maxActiveOrders()+'). Сначала завершите текущие заказы или выберите другого водителя.');return;} /* v154-fix2 (T7): лимит активных заказов; v156-fix14 (A2): maxActiveOrders() из настроек */
  /* v156: авто-назначение в приложении убрано — раздачей управляет переключатель «Всем сразу»/«По очереди» (мост MAX):
     вручную выбранный водитель назначается сразу, иначе drvId=null (очередь/рассылка в мосте) */
  const _asg=_od?(S.drivers.find(x=>String(x.id)===String(_od))||null):null;
@@ -3106,9 +3136,9 @@ function _statusApply(o,st,etaM){
  const snap=(role==='drv')?_drvSnapState():_dispSnapState();
  if(st==='dec'){o.status='dec';o.eta=null;o.onCloseT=nowS();waitFinalizeMaster(o,o.onCloseT);} /* v156-fix9 AUD-14: закрыть ожидание и зафиксировать waitFee */
  if(st==='acc'){
- /* v154-fix2 (T7): водитель может принять СЛЕДУЮЩИЙ заказ, будучи на заказе (с ETA), но не более MAX_ACTIVE_ORDERS активных (new/acc/way) */
+ /* v154-fix2 (T7): водитель может принять СЛЕДУЮЩИЙ заказ, будучи на заказе (с ETA), но не более maxActiveOrders() активных (new/acc/way); v156-fix14 (A2): лимит из настроек (синхронно с мостом) */
  const mine=S.orders.filter(x=>String(x.drvId)===String(uid)&&(x.status==='new'||x.status==='acc'||x.status==='way'));
- if(mine.length>MAX_ACTIVE_ORDERS){alert('Сначала завершите текущие заказы — у вас уже '+MAX_ACTIVE_ORDERS+' активных заказа');return {ok:false,reason:'max'};}
+ if(mine.length>maxActiveOrders()){alert('Сначала завершите текущие заказы — у вас уже '+maxActiveOrders()+' активных заказа');return {ok:false,reason:'max'};}
  o.accT=nowS();o.eta=safeEta(etaM);if(o.eta!=null)o.eta_min=o.eta;}
  if(st==='way'){o.wayT=nowS();fixWait(o);waitOnWay(o);} /* v156-fix5 (P12): ожидание на подаче закрыто, «Поехали» */
  if(st==='done'){o.doneT=nowS();fixWait(o);waitOnDone(o);} /* v156-fix5 (P12): финал — закрыть активное ожидание и зафиксировать сумму */
@@ -6850,10 +6880,19 @@ function zoneAutoBusyEdit(){return !zoneEditManual&&(zoneAutoTimerEdit!=null||!!
 const ZONE_NO_HINT='нет зоны — введи цену вручную';
 function geoNormKey(s){return String(s==null?'':s).toLowerCase().replace(/ё/g,'е').replace(/[^a-zа-я0-9]+/g,' ').trim();}
 function geoCacheRead(){try{const raw=(typeof localStorage!=='undefined')?localStorage.getItem(GEO_CACHE_KEY):null;const o=raw?JSON.parse(raw):{};return (o&&typeof o==='object'&&!Array.isArray(o))?o:{};}catch(e){return {};}}
-function geoCacheGet(addr){const k=geoNormKey(addr);if(!k)return null;const o=geoCacheRead();const v=o[k];if(Array.isArray(v)&&v.length>=2){const la=+v[0],lo=+v[1];if(isFinite(la)&&isFinite(lo)){geoFailReset();return [la,lo];}}return null;} /* v156-fix12 (A6/AUD-47): кэш-хит — осмысленный успешный ответ, сбрасываем серию ошибок */
+function geoCacheGet(addr){const k=geoNormKey(addr);if(!k)return null;const o=geoCacheRead();const v=o[k];if(Array.isArray(v)&&v.length>=2&&v[0]!==null&&v[0]!==''&&v[1]!==null&&v[1]!==''){const la=+v[0],lo=+v[1];if(isFinite(la)&&isFinite(lo)&&la>=-90&&la<=90&&lo>=-180&&lo<=180&&!(la===0&&lo===0)){geoFailReset();return [la,lo];}}return null;} /* v156-fix12 (A6/AUD-47): кэш-хит — осмысленный успешный ответ, сбрасываем серию ошибок; v156-fix14 (A3): пустой/битый результат ([], [null,null], [0,0]) НЕ считается кэшем и не кэшируется навсегда */
 function geoCachePut(addr,coords){try{const k=geoNormKey(addr);if(!k||!coords||coords.length<2)return;const o=geoCacheRead();o[k]=[+coords[0],+coords[1]];const ks=Object.keys(o);if(ks.length>GEO_CACHE_MAX){for(let i=0;i<ks.length-GEO_CACHE_MAX;i++)delete o[ks[i]];}if(typeof localStorage!=='undefined')localStorage.setItem(GEO_CACHE_KEY,JSON.stringify(o));}catch(e){}}
-function geoBuildUrl(addr){const q=String(addr||'').trim()+', Рождествено, Самарская область';return 'https://nominatim.openstreetmap.org/search?format=jsonv2&q='+encodeURIComponent(q)+'&viewbox=49.95,53.30,50.15,53.19&bounded=1&limit=1&addressdetails=0&accept-language=ru';}
-function geoNominatimFetch(addr){
+function geoBuildUrl(addr,wide){
+ /* v156-fix14 (A3): шаг 1 (wide не задан) — как fix6: «<адрес>, Рождествено, Самарская область», узкое окно
+    49.95,53.30,50.15,53.19 (lat 53.19..53.30, lon 49.95..50.15), bounded=1. Шаг 2 (wide=true) — ШИРОКОЕ окно
+    49.80,53.40,50.25,53.15 (lat 53.15..53.40, lon 49.80..50.25), суффикс «Рождествено» НЕ добавляется — «, Самарская область»
+    (сёла Подгоры 53.3167/50.1106, Гаврилова Поляна 53.3654, Шелехметь <49.95 и др. вне узкого окна). */
+ const a=String(addr==null?'':addr).trim();
+ if(wide)return 'https://nominatim.openstreetmap.org/search?format=jsonv2&q='+encodeURIComponent(a+', Самарская область')+'&viewbox=49.80,53.40,50.25,53.15&bounded=1&limit=1&addressdetails=0&accept-language=ru';
+ const q=a+', Рождествено, Самарская область';
+ return 'https://nominatim.openstreetmap.org/search?format=jsonv2&q='+encodeURIComponent(q)+'&viewbox=49.95,53.30,50.15,53.19&bounded=1&limit=1&addressdetails=0&accept-language=ru';
+}
+function geoNominatimFetch(addr,wide){
  return new Promise(resolve=>{
   let done=false;const finish=v=>{if(!done){done=true;resolve(v);}};
   let ctrl=null;try{if(typeof AbortController!=='undefined')ctrl=new AbortController();}catch(e){}
@@ -6861,7 +6900,7 @@ function geoNominatimFetch(addr){
   let pr=null;
   try{
    if(typeof fetch!=='function'){clearTimeout(timer);finish({ok:false,err:'no_fetch'});return;}
-   pr=fetch(geoBuildUrl(addr),{method:'GET',headers:{'Accept':'application/json','Accept-Language':'ru','User-Agent':GEO_UA},signal:ctrl?ctrl.signal:undefined});
+   pr=fetch(geoBuildUrl(addr,wide),{method:'GET',headers:{'Accept':'application/json','Accept-Language':'ru','User-Agent':GEO_UA},signal:ctrl?ctrl.signal:undefined});
   }catch(e){clearTimeout(timer);finish({ok:false,err:'network'});return;}
   Promise.resolve(pr).then(r=>{
    if(!r||!r.ok){clearTimeout(timer);finish({ok:false,err:'http '+(r&&r.status!=null?r.status:'?')});return null;}
@@ -6898,11 +6937,23 @@ function zoneGeocode(addr){
  if(!a)return Promise.resolve(null);
  const cached=geoCacheGet(a);
  if(cached)return Promise.resolve(cached);
- const run=()=>geoRateWait().then(()=>{
+ /* v156-fix14 (A3): ДВУХШАГОВЫЙ геокод. Шаг 1 — узкое окно (как fix6). Если ответ пустой (notfound) — шаг 2:
+    широкое окно ~49.80,53.40,50.25,53.15 без суффикса «Рождествено» («, Самарская область»). Сетевые ошибки,
+    таймаут, HTTP-ошибки второй шаг НЕ запускают (только пустой ответ). Успех любого шага -> geoCachePut;
+    пустой результат НЕ кэшируется (повторный запрос снова идёт в сеть), geoFailNote — по итогу шагов. */
+ const one=wide=>geoRateWait().then(()=>{
   geoLastReqAt=Date.now();
-  return geoNominatimFetch(a);
- }).then(res=>{
+  return geoNominatimFetch(a,wide);
+ });
+ const run=()=>one(false).then(res=>{
   if(res&&res.ok&&res.coords){geoFailReset();geoCachePut(a,res.coords);return res.coords;}
+  if(res&&res.err==='notfound'){
+   return one(true).then(res2=>{
+    if(res2&&res2.ok&&res2.coords){geoFailReset();geoCachePut(a,res2.coords);return res2.coords;}
+    geoFailNote(res2&&res2.err);
+    return null;
+   });
+  }
   geoFailNote(res&&res.err);
   return null;
  });
