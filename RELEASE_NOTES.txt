@@ -1,7 +1,7 @@
-РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) + v156-fix10 (all-раздача через копии/offer, устойчивость очереди/моста, гонки eSave/eDrv, серверный wait-clamp, AUD-15/16/17/18/25/26) + v156-fix11 (устойчивость/безопасность P1: FCM-гигиена выхода, увольнение вместо удаления, MAX fail-closed/привязки, TLS/webhook, ETag/кэш/ретенция, lease, FCM-ретраи, слушатели ≤8, A1-7, confirm отмены, сериализация) + v156-fix11a (TLS/certifi хотфикс моста: CA-бандл SSL_CERT_FILE → certifi → системный, отказ без unverified) + v156-fix11a2 (TLS-проба CA-бандлов MAX: системный → certifi → SSL_CERT_FILE + MAX_TLS_EXTRA_CA, TLS-диагностика цепочки, деградация MAX без exit) + v156-fix12 (остаток аудита: index A1–A6, track/sw/PWA B1–B3, мост C1–C4: webhook semaphore+503, fcmDead-чистка, safe_id, safeDocSrc) — 31.12.2026
+РЕЛИЗ v156 (очередь раздачи заказов: переключатель «Всем сразу»/«По очереди», таймаут 60 с, «Отклонить»/принудительное назначение, обратка, гео-приоритет, ETA) + v156-fix1 (обратка по группам направлений) + v156-fix2 (сохранение настроек: диагноз/подтверждение записи, лог раздачи в мосте, строка режима) + v156-fix3 (упрощение UI: карточка раздачи — только переключатель режима; «Сводка»/«Заявки»/«Суммы» скрыты у disp без chief; дефолт обратки «торновое») + v156-fix4 (компактная карточка раздачи без лишнего текста и дубля «Режим:», действия в карточке водителя, без «Формат данных», «О приложении» — текст поддержки) + v156-fix5 (очередь/гео/обратка/all — только водителям на линии onShift=true; «стоп» в MAX; «🔗 MAX» в строке водителя; ручная цена не затирается; цикл ожиданий «Ждать/Поехали»; проверка geo «лермонт» → 250 ₽) + v156-fix6 (единая система цен: автопрайс ТОЛЬКО из зон Павла; адрес -> гео-точка или геокод Nominatim на устройстве -> зона; ROUTES/200 из автопрайса исключены; нет зоны -> поле пустое) + v156-fix7 (глазик пароля 👁/🙈 во всех полях пароля — вход и регистрация) + v156-fix8 (смена пароля в Настройках: карточка «🔑 Смена пароля» у disp/chief и водителя, Firebase Auth reauth+updatePassword, валидация как в регистрации, спиннер на время запроса, авто-гаснущий тост, очистка новых полей на экране входа) + v156-fix9 (P0-аудит: Firebase Rules v8 — AUD-01/08/11/12/13/17/37; index — ожидания/терминальность/недоверие копии AUD-02/03/04/14, XSS AUD-05/06/07/22, очистка парольных полей AUD-19, safe-read non-chief и заявки диспетчеров AUD-01/12) + v156-fix10 (all-раздача через копии/offer, устойчивость очереди/моста, гонки eSave/eDrv, серверный wait-clamp, AUD-15/16/17/18/25/26) + v156-fix11 (устойчивость/безопасность P1: FCM-гигиена выхода, увольнение вместо удаления, MAX fail-closed/привязки, TLS/webhook, ETag/кэш/ретенция, lease, FCM-ретраи, слушатели ≤8, A1-7, confirm отмены, сериализация) + v156-fix11a (TLS/certifi хотфикс моста: CA-бандл SSL_CERT_FILE → certifi → системный, отказ без unverified) + v156-fix11a2 (TLS-проба CA-бандлов MAX: системный → certifi → SSL_CERT_FILE + MAX_TLS_EXTRA_CA, TLS-диагностика цепочки, деградация MAX без exit) + v156-fix12 (остаток аудита: index A1–A6, track/sw/PWA B1–B3, мост C1–C4: webhook semaphore+503, fcmDead-чистка, safe_id, safeDocSrc) + v156-fix13 (permit-pool webhook, runtime TLS-перепроба, серверная track-чистка, safe_id без NFKC, полный rules-unit v8 + черновик v9) — 01.01.2027
 ====================================================
 
-СОСТАВ ПАРТИИ fix11 (базовая партия; актуальная партия fix12 — index.html, track.html, sw.js, max_bridge.py (+ тесты), см. ДОПОЛНЕНИЕ v156-fix12 в конце файла; fix11a2 — историческое; файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
+СОСТАВ ПАРТИИ fix11 (базовая партия; актуальная партия fix13 — max_bridge.py (+ тесты/правила/черновик v9); index.html/track.html/sw.js без изменений (fix12); см. ДОПОЛНЕНИЕ v156-fix13 в конце файла; fix12 — историческое; файлы лежат БЕЗ ПОДПАПОК в C:\Users\chist\AppData\Local\Temp\opencode\v156\ и в Downloads\taxi_v156_upload\):
   Для GitHub (main) одной партией: index.html + max_bridge.py + этот RELEASE_NOTES.txt.
   Render перезапустится сам после коммита max_bridge.py (проверить healthz и новые строки лога «Чтение: …» / «Раздача: …»).
   Правила v8 уже опубликованы и в fix11 НЕ менялись; в партию не входят.
@@ -969,11 +969,11 @@
       изменений. Уведомления/канал MAX не менялись (те же send_driver_notice/assign_body_for/unassign_body_for + новые тексты
       предложений/принудительного).
 
-ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 2264 OK / 0 FAIL, 34 файла; с учётом v156-fix1..v156-fix12):
-  Python (747): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 38 (+6 fix11: fail-closed MAX/привязки/перепривязка/инструкция), bridge_test6 33, bridge_test7 172 (+3 fix10; ранее 169), bridge_test8 140 (fix10), bridge_test9 94 (НОВЫЙ fix11: MAX/TLS/webhook/ETag/кэш/ретенция/lease/FCM-ретраи/бюджет/транзакционность), bridge_test10 23 (НОВЫЙ fix11a2: пробный выбор CA, MAX_TLS_EXTRA_CA, TLS-диагностика цепочки, деградация MAX без exit), bridge_test11 64 (НОВЫЙ fix12: webhook semaphore/503, fcmDead-чистка, safe_id/пути, C4=index).
-  Node (1517): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
+ТЕСТЫ (в C:\Users\chist\AppData\Local\Temp\opencode\v156\, полный прогон 2492 OK / 0 FAIL, 37 файлов; с учётом v156-fix1..v156-fix13; правила: rules_v8_check 362 OK, rules_v9_check 87 OK):
+  Python (809): bridge_test 61, bridge_test2 12, bridge_test3 94, bridge_test4 16, bridge_test5 38 (+6 fix11: fail-closed MAX/привязки/перепривязка/инструкция), bridge_test6 33, bridge_test7 172 (+3 fix10; ранее 169), bridge_test8 140 (fix10), bridge_test9 94 (НОВЫЙ fix11: MAX/TLS/webhook/ETag/кэш/ретенция/lease/FCM-ретраи/бюджет/транзакционность), bridge_test10 23 (НОВЫЙ fix11a2: пробный выбор CA, MAX_TLS_EXTRA_CA, TLS-диагностика цепочки, деградация MAX без exit), bridge_test11 64 (НОВЫЙ fix12: webhook semaphore/503, fcmDead-чистка, safe_id/пути, C4=index; fix13: ожидания A1 permit-pool и A4 safe_id без NFKC), bridge_test12 62 (НОВЫЙ fix13: A1 permit-pool/двойной release/параллельность/503, A2 runtime verify→degraded→перепроба, A3 track-чистка, A4 safe_id без NFKC).
+  Node (1683): test_index_fix1 23, test_index_async_zoom 10, test_regression_scenario 22, test_v153_fullscreen 30,
     test_v153_scenario 22, test_v153_features 72 (fix12: обновлены ожидания script 9 / push-UI A4), test_sw_v153 49 (fix12: расширен с 18: CACHE_NAME v156, install кэширует index, navigation offline fallback, FCM), test_v154_features 91 (+5 fix11: увольнение FCM-выход A1-7; fix12: A5 «Снять с линии» disabled при !onShift), test_v154_fix1 38 (fix12: #btnNotify нет, push-UI A4 в настройках),
-    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (fix12: CACHE_NAME v156, A4 «Включить уведомления» разрешена, script 9), test_v156_features 106 (+14 fix4; fix12: script 9), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6; fix12: script 9), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод; fix12: script 9), test_v156_fix7 44 (fix7: глазик пароля; статический счётчик полей обновлён под fix8; fix12: script 9), test_v156_fix8 68 (fix8: смена пароля в Настройках, спиннер/тост/очистка на authScr; fix12: script 9), test_v156_fix9 46 (fix9: P0-аудит, правила v8, XSS, safe-read; D5 в test_v154_features ожидает цену числом; fix12 (C4): safeDocSrc generic googleapis отклоняется), test_v156_fix10 107 (НОВЫЙ fix10: AUD-13/15/16/17/18/25/26, all-режим, whitelist копий, mergeDrv), test_v156_fix11 250 (НОВЫЙ fix11: AUD-20/21/33/35/36, A1-7, confirm, сериализация, слушатели ≤8; fix12 (A1): decline() удалена — проверка отсутствия), test_v156_fix12 186 (НОВЫЙ fix12: A1–A6, B1/B3-index, C3/C4, push-UI, remember, geo, перф-сценарии), test_index_perf_fix12 19 (НОВЫЙ fix12: A2 перф 300 заказов/50 водителей/300 копий: 0 find/лишних сканов), test_track_fix12 82 (НОВЫЙ fix12: B1 TTL 24ч/активные, B2 nogps без повторных запросов, Referrer-Policy, done/dec/notfound, XSS/encoding).
+    test_v154_fix2 55 (T2 переписан под v156/fix3), test_v154_fix2_t7 33, test_v155_features 69 (fix12: CACHE_NAME v156, A4 «Включить уведомления» разрешена, script 9), test_v156_features 106 (+14 fix4; fix12: script 9), test_v156_fix5 48 (fix5: P9-P12; P11 обновлён под fix6; fix12: script 9), test_v156_fix6 47 (fix6: только зоны + Nominatim-геокод; fix12: script 9), test_v156_fix7 44 (fix7: глазик пароля; статический счётчик полей обновлён под fix8; fix12: script 9), test_v156_fix8 68 (fix8: смена пароля в Настройках, спиннер/тост/очистка на authScr; fix12: script 9), test_v156_fix9 46 (fix9: P0-аудит, правила v8, XSS, safe-read; D5 в test_v154_features ожидает цену числом; fix12 (C4): safeDocSrc generic googleapis отклоняется), test_v156_fix10 107 (НОВЫЙ fix10: AUD-13/15/16/17/18/25/26, all-режим, whitelist копий, mergeDrv), test_v156_fix11 250 (НОВЫЙ fix11: AUD-20/21/33/35/36, A1-7, confirm, сериализация, слушатели ≤8; fix12 (A1): decline() удалена — проверка отсутствия), test_v156_fix12 186 (НОВЫЙ fix12: A1–A6, B1/B3-index, C3/C4, push-UI, remember, geo, перф-сценарии), test_index_perf_fix12 19 (НОВЫЙ fix12: A2 перф 300 заказов/50 водителей/300 копий: 0 find/лишних сканов), test_track_fix12 82 (НОВЫЙ fix12: B1 TTL 24ч/активные, B2 nogps без повторных запросов, Referrer-Policy, done/dec/notfound, XSS/encoding), test_index_fix7_cover 93 (НОВЫЙ fix13: AUD-41 покрытие fix7 — 3 статических + 6 динамических глаз, клик/Enter/Space, aria, value, localStorage, reset, authScr, A1-10), test_v156_fix13 73 (НОВЫЙ fix13: B2 слушатели chief/non-chief/drv/pending и detach, A5 замеры/эталон diff/rollback/v2/legacy).
   bridge_test7.py (172 OK, 15 групп + T16 «обратка по группам направлений» + T17 «лог раздачи» + T18 «отказ по копии» + T19 «таймаут из RTDB» + T20-T27 fix5 «только на линии»/«стоп»): настройки (all/queue/таймаут/обратка/Кирпичная); all-режим как раньше (рассылка всем,
     push всем, offer/queueState не пишутся); queue: предложение первому в списке (MAX+push только ему, текст «заказ предложен
     тебе», 60 сек), drvId+offer, копия в drv/u1/orders, queueState (lastDriver/lastIdx/proposals/expireAt), дедуп на повторе;
@@ -1592,4 +1592,194 @@
   сохраняются безопасные символы (включая точки/..), управляющие/кавычки/скобки вырезаны — log-injection/секретов нет;
   (о) pushEnable/pushAutoRefresh (программные, не UI A4) карточку 🔔 не синхронизируют; UI-путь notifyOptIn/notifyOptOut и
   enterApp обновляют статус; после pushAutoRefresh статус корректен при следующем notifySync/входе.
+  ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.
+
+
+========================================================================
+ДОПОЛНЕНИЕ v156-fix13: permit-pool webhook, runtime TLS-перепроба, серверная track-чистка, safe_id без NFKC, полный rules-unit v8 + черновик v9 (01.01.2027):
+  ПАРТИЯ: max_bridge.py 365829 Б / sha256 1bced22c22a7f542b7c9f89b9b11d31102fe3ed6ed13c6d4ce8d51d7511d7083 (6761 строка);
+  index.html 499432 / 3dfcbe42…, track.html 6047 / 404cfddb…, sw.js 3897 / 211f60fb… — БЕЗ ИЗМЕНЕНИЙ (fix12); RELEASE_NOTES.txt (этот файл);
+  тесты: bridge_test12.py 73369 / abc33567… (62 OK), bridge_test11.py 61071 / d537a1dc… (64 OK; обновлены только ожидания A1/A4),
+  test_index_fix7_cover.js 40475 / 9377d9f5… (93 OK), test_v156_fix13.js 42540 / ad6541d2… (73 OK); bridge_test.py..bridge_test10.py —
+  без изменений (683 OK). Правила: rules_v8_check.py 177952 / 84bb5174… (362 OK; .out детерминирован: 128411 / 3e6d7f64…), rules_v8_check.out; fb_rules_v9_draft.json
+  42038 / 6d5372bc… (ЧЕРНОВИК, НЕ ПУБЛИКОВАТЬ); rules_v9_check.py 39988 / 94f728d7… (87 OK; .out детерминирован — без времени/путей: 105922 / 1b7b9c57…), rules_v9_check.out;
+  RULES_V9_DRAFT_NOTES.md 47787 / 8206672b…; fb_rules_v8.json НЕ менялся (39532 / 24c62b52a21abb700c36a752a0b3daaf270547ebfc49cdadaef930e6ba4e4cb6).
+  Отчёт REPORT_FIX13.md; приёмка QA_FIX13.md. Не менялись: APP_V=156, ver.json (10/9e6cc8b…), manifest.json (95273/b7b207f0…),
+  roads.json (198810/c97ff720…), config.json (540/41589708…), секреты/env Render, MAX-подписка/webhook URL, VAPID/FCM-ключи,
+  защищённые блоки index 7/7 — байт-в-байт; main до сдачи = fix12; ничего не залито.
+  МОСТ (A1–A4; fix12 TLS-проба/деградация, fcmDead, safe_id/пути, webhook 403/413/408/429/503, retention/lease/ETag/FCM сохранены):
+   • A1 (permit-pool, QA-наблюдение fix12): BoundedSemaphore/_WEBHOOK_SEM удалены. Новый пул: _WebhookPermit (уникальный
+     объект-токен), реестр _WEBHOOK_ACTIVE, RLock; webhook_workers_acquire() → уникальный токен | None (при len(active) >=
+     WEBHOOK_WORKERS_MAX); webhook_workers_release(token) → True ТОЛЬКО если токен был в реестре активных (pop), иначе (повторный/
+     чужой/из прошлого пула/None/нехешируемый) → False + счётчик bad + троттлинг-лог «webhook: повторный/чужой release permit —
+     игнорирую (активных N из M; лимит не меняется; пропущено K)» не чаще 10 с; реестр/лимит НЕ меняются — двойной release больше
+     не раздувает лимит. webhook_workers_reset(n) очищает реестр/окна/счётчики; _webhook_active_workers(), webhook_overload_log(),
+     WEBHOOK_STATS['overloaded'], 503 «busy», порядок путь→слот→rate-limit→секрет→тело, release ровно один в do_POST — как в fix12.
+     Тесты bridge_test12: A1-1..A1-11 (уникальные токены; двойной/тройной release при неполном пуле: active 7→7→7, затем снова
+     ровно 8 слотов; чужой/None/старый токен → False; троттлинг 10 с; reset; 16 потоков/лимит 4 → ровно 4 токена/12 None;
+     стресс 12×150 — одновременно ≤8, bad=0, active=0; 8 потоков release одного токена → 1 True/7 False; реальный сервер
+     127.0.0.1:0 — 503 «busy» <1 с, healthz 200, «активных 2 из 2», permit не течёт после 403/400/500/413/200; 503 не съедает
+     rate-limit; release в do_POST ровно один, bad=0).
+   • A2 (runtime TLS-перепроба, QA-наблюдение fix11a2): добавлен _max_tls_runtime_degraded(reason, now) — ставит
+     _MAX_TLS['state']='degraded', reason, probed=False; если MAX не down → _max_mark_down(rsn, force=True) (MAX off, last_try=now);
+     если уже down (идёт recovery-окно) — только reason, last_try НЕ сдвигается; _max_tls_refresh() внутри НЕ вызывается.
+     max_call: безопасный fallback system→certifi сохранён; финальная verify-ошибка (после fallback, если он применим) →
+     _max_tls_runtime_degraded; в state=ok при bundle=system без certifi-кандидата (cctx None) — прежнее поведение без деградации
+     (совместимость bridge_test9 B4–B7; в проде Render certifi установлен, поэтому любая финальная runtime verify-ошибка
+     деградирует; успешный fallback НЕ деградирует — запрос доставлен). Recovery не менялся: Q-гейт → при state!=ok
+     _max_tls_refresh() (перепроба) → если degraded, max_me не зовётся → иначе max_me → up / 401 «fatal»; т.е. перепроба ровно
+     через Q_MAX_RETRY_SEC после деградации, не раньше; повторный verify в recovery снова деградирует. Сетевые ошибки (не verify) —
+     прежняя логика: 1 повтор max_call, state ok, без TLS-деградации. Без unverified (CERT_NONE только в diag, 1 раз),
+     exit только 401 (sys.exit(1)=3). Тесты: system→certifi fallback verify fail → degraded+down, max_send None, refresh=0, до Q
+     тик False, на Q refresh с пробой degraded → max_me не вызван, следующее окно refresh ok → max_me → up; bundle=certifi verify →
+     degraded; recovery verify снова → degraded; сеть → 2 urlopen/1 sleep, state ok; успешный fallback → доставлено; system без
+     certifi → 1 urlopen/None/без деградации; unprobed+certifi verify → degraded; 401 старт/восстановление → fatal.
+   • A3 (серверная чистка track, AUD-38 остаток): по fb_rules_v8.json track/$orderId/$k .write = chief | disp(status ok | legacy
+     status null + legacyOk) | drv(ok/paused с копией заказа); БОТ — служебный диспетчер role=disp/status=ok (фикстуры
+     rules_v8_check и прод) ⇒ DISP_ACTIVE ⇒ чтение и per-key удаление track разрешены; правила НЕ менялись. Добавлен часовой
+     track_cleanup_housekeeping(now) в main (после fcm_dead_housekeeping): читает taxi_rozh/track; TTL 24ч по created (если
+     валидный числовой >0), иначе по t; ровно 24ч — остаётся, >24ч — кандидат; «активная свежая» (st∈{acc,way,nogps} и t валиден
+     и now−t ≤ 5 мин, в т.ч. t в будущем) — не трогается; активная протухшая (t>5 мин) проверяется по TTL; без валидного
+     времени/не-dict/нечисловые/bool/NaN/inf/небезопасные oid/key (safe_id строго, без точки/'..'/'/') — пропуск (fail-closed);
+     cap 200/прогон (сортировка по возрасту, старые первыми); удаление fb_put(taxi_rozh/track/<oid>/<key>, None) — только
+     отдельные ключи (track/<oid> и track целиком правила запрещают); ошибка fb_put → failed++, запись не считается удалённой
+     (left = eligible − deleted), повтор через час; ошибка чтения → лог «taxi_rozh/track не прочитан (…) — ничего не удалено»,
+     без падения; пустой track → без лога, окно ставится; первый запуск сразу, далее не чаще 3600 с (force/reset — вне очереди);
+     лог одной строкой «track: чистка: всего N, удалено D, пропущено S, осталось L (кандидатов E, ошибок F, лимит 200, TTL 24 ч)»
+     без сырых ключей/значений. Константы TRACK_CLEANUP_TTL_HOURS=24, TRACK_CLEANUP_SEC=3600, TRACK_CLEANUP_MAX=200,
+     TRACK_ACTIVE_FRESH_SEC=300, TRACK_CLEANUP_ACTIVE_STATES=("acc","way","nogps"); env Q_TRACK_CLEANUP_TTL_HOURS/SEC/MAX/
+     Q_TRACK_ACTIVE_FRESH_SEC (мусор/≤0 → дефолт). Допущение bot=disp/ok: если профиль бота в проде иной — fb_put получит отказ,
+     записи не удаляются (fail-closed; в сводке «ошибок F»/«осталось L») — проверить лог после деплоя. v9 даёт явное bot-удаление
+     (см. C2), но для A3 не обязателен. Тесты A3-0..A3-10: TTL/границы/fallback created→t, активные свежие/протухшие/без t,
+     неактивные, fail-closed (битые времена/ключи), cap, fb_put False/исключение, ошибка чтения, пустой/троттлинг/force,
+     env-переопределения, порядок в main, bot_uid не зовётся.
+   • A4 (унификация NFKC, QA-наблюдение): NFKC убран из safe_id моста (import unicodedata удалён); теперь String(v) → удаление
+     всего вне [0-9A-Za-z_.-] → лимит 128 — точная семантика safeId index (index safeId не менялся). Fullwidth/кириллица/zero-width/
+     BOM/комбинирующие/неразрывный пробел вырезаются; '../x'→'..x', '..%2f'→'..2f', 'a/b'→'ab', '${x}'→'x', '";<img>'→'imgsrcx…';
+     production-id (числа/uid/o-1/m_2/d1/u_ok/tk7000/mid.w1) не меняются; safe_id_key/_upd_id_ok по-прежнему запрещают точку/'..'/
+     небезопасные ключи; fullwidth user/chat id → reject, fullwidth payload привязки → format без fb_get. Выбор: убрать NFKC из
+     моста (предпочтение промта, меньше изменений; поведение == regex index — тест A4-3), а не менять index. bridge_test11:
+     ожидания fullwidth 'ａｂｃ'→'', '．．/'→'' и A1-1/C1-2 обновлены; новые юникод-кейсы в bridge_test12.
+  INDEX (index.html НЕ менялся: 499432 / 3dfcbe42…; B1/B2 — только тесты, B3 — предложение, A5 — P3):
+   • B1 (AUD-41, покрытие fix7): test_v156_fix7.js (44 OK) не менялся; AUD-41/D-1 был про старую прод-базу из 3 полей
+     type=password (тест fix7 обновили под локальный fix8 → 43/1 на старом проде); сейчас прод fix8+ (9 полей: 3 старых
+     inPass/rPass/rPass2 + 6 pwd-change в карточках смены пароля) — 9 корректно. Новый test_index_fix7_cover.js (93 OK):
+     статика (9 полей, 3 статических .pwd-eye, 6 pwd-change без статического глаза, <form> нет, CSS тап-зона ≥40px, порядок
+     pwdFieldsClearAll→pwdEyeReset→pwdCardsResetAll, pwdFieldsClearAll в _logoutFlow); runtime — после pwdEyeInitAll 9 полей/
+     9 глаз/9 обёрток, все type=button/tabIndex=0, клик по каждому (показать/скрыть, value сохраняется, aria-label/title/
+     aria-pressed/👁/🙈/.on), переключение одного не меняет остальные 8, Enter/Space на каждом из 9 (preventDefault, без сабмита:
+     btnIn/btnReg/pwdChangeSubmit не вызываются), устаревший 'Spacebar', Enter в inPass по-прежнему вызывает btnIn.click,
+     состояние НЕ пишется в localStorage/sessionStorage, pwdEyeInitAll идемпотентна, фокус, pwdEyeReset скрывает все 9 (значения
+     НЕ чистит), pwdFieldsClearAll чистит все 9, pwdCardsResetAll чистит только 6 pwd-change и закрывает карточки, screen('authScr')
+     очищает все 9 значений/сбрасывает все 9 глаз/закрывает карточки, динамически добавленное поле (с id и без id → pwd_<n>+data-pwd)
+     получает обёртку/глаз/клик/Enter/reset. A1-10 (факт): screen('authScr')/внешний signOut очищают значения и сбрасывают глаза
+     ДО показа экрана; успешный _logoutFlow очищает значения. НАЙДЕН ОСТАТОК A1-10 (код НЕ менялся по условию B1): после
+     успешного входа (enterApp) скрытый inPass.value остаётся; после успешной регистрации rPass/rPass2 остаются (до
+     authScr/выхода); при НЕуспешном signOut в _logoutFlow pwdFieldsClearAll не вызывается (ранний return до очистки). Через
+     экран/👁 не раскрывается (screen('authScr') чистит до показа) — но в DOM память пароля остаётся; рекомендация fix14:
+     pwdFieldsClearAll() в afterLogin/enterApp, после успешной регистрации и до early-return при ошибке signOut.
+   • B2 (AUD-44, слушатели): test_v156_fix13.js (73 OK) подтверждает: chief disp — покой 6 (root orders/drivers/drv/settings +
+     users/self + users/all), +1/2/3 активные поездки → 7/8/9 (точечные track/<oid>/<key>, не весь track); non-chief disp —
+     покой 5 (root orders/drivers/drv/settings + users/self; users/all отсутствует; role/status/hasDocs водителей — только
+     одноразово .once), +1/2 → 6/7; driver — ровно 2 (taxi_users/<uid> + taxi_rozh/drv/<uid>), корневых нет; pending — 1
+     (users/self); detachLive → 0; detach снимает и точечные track; снятие chief-флага 6→5 (users/all снят, safe-таймер вкл),
+     возврат 6; нет .on для .info/*, statsReset*, geo, zones. ВАЖНО: root taxi_rozh/drv у non-chief ПРИСУТСТВУЕТ (входит в 4
+     root-слушателя) и НУЖЕН для mergeDrv/прогресса копий — «нет root-drv» верно только для роли drv; убирать небезопасно
+     (отдельная переработка). Безопасных сокращений слушателей не найдено — AUD-44 закрыт fix11 и подтверждён; read-budget
+     кандидат fix14 — пауза safe-таймера non-chief (45 с × role/status/hasDocs на водителя) при скрытой вкладке/закрытой
+     панели «Водители» (это чтения, не слушатели). Код B2 не менялся.
+   • B3 («Снять с линии» при активном заказе, A2-8): правила v8 уже разрешают paused-водителю писать свою копию заказа
+     (status ok ИЛИ paused) и track при наличии копии — дедлок A2-8 из v7 в v8 устранён: снятый с линии может довести текущий
+     заказ (acc→way→done/dec), новые предложения не идут, баннер правдив. pauseUser активный заказ не проверяет (семантика не
+     менялась), A5-кнопка disabled только при !onShift. Предложение Павлу (код НЕ менялся): вариант 1 — оставить как есть;
+     вариант 2 (рекомендация) — confirm при активном заказе: «У водителя активный заказ A→B. Снять с линии? Он сможет завершить
+     текущий заказ, новые заказы поступать не будут.» (1–2 строки в pauseUser/обработчике; уточнить, считать ли new с drvId);
+     вариант 3 — disabled с подсказкой «У водителя активный заказ…» (строгий запрет, убивает «доеду и встану»). Решение Павла,
+     реализация fix14.
+   • A5 (инкрементальный diff ordersMapJson/_collectOrderChanges): P3 — index НЕ менялся. Замеры (Node 22 + jsdom, включая
+     накладные eval): 300 заказов/50 водителей (~72–77 КБ) — _collectOrderChanges 0.48–1.06 мс, ordersMapJson 0.46–0.85 мс,
+     полный JSON.stringify 0.30–0.68 мс, _dispSnapState 0.76–1.57 мс; 1000 заказов/200 водителей (~240–259 КБ) — collect 1.9–3.3 мс,
+     ordersMapJson 1.7–3.3 мс, stringify ~0.95–1.2 мс, _dispSnapState 2.6–3.5 мс. Это O(n) на сохранение (не в цикле кадров;
+     сохранения — по действиям/после debounce 250 мс), на слабом телефоне ×5–15 → единицы–десятки мс. Риск потери записи выше
+     выгоды: SYNC обновляется в syncSnapAll/onOrdersLive/_editSync/_editRemoveLocal/_editRestore/_dispRollback, локальные мутации —
+     mergeDrv/_statusApply/waitFinalizeMaster/oSave/eSave/_editReplaceLocal и др.; dirty-set/WeakMap требует пометить КАЖДУЮ
+     мутацию и КАЖДЫЙ путь SYNC — пропуск метки = тихая потеря записи заказа/денег; без переработки _dispSnapState выигрыш мал;
+     формат (v2/legacy_obj/legacy transaction) менять нельзя. В test_v156_fix13 добавлены эталонные тесты (эквивалентность
+     _collectOrderChanges полному ordersMapJson vs SYNC на 300/1000; _v2OrderPaths; _applyOrderDiffArr; _sendLegacyNode; _dispSave
+     v2/legacy; _dispRollback; _editSync/_editRemoveLocal/syncSnapOrders). Безопасный дизайн fix14: единый mutation gate
+     _markOrderDirty/_markDriverDirty + DIRTY/KNOWN/REMOVED, _collect строит только dirty/removed + обязательный параноидальный
+     полный fallback (каждые N сохранений/visibilitychange/critical) + пересмотр снапшота rollback.
+  ПРАВИЛА (C1–C3; fb_rules_v8.json НЕ менялся; черновик v9 НЕ публикуется):
+   • C1 (полный rules-unit v8): rules_v8_check.py расширен (дифф: старые 39 проверок и ожидания не менялись; 278 прежних кейсов
+     сохранены; +84 новых, группы C1-A…K). Итог 362 OK / 0 FAIL (0.53 с), EVAL_ERRORS=0. Покрытие (инструментированный
+     симулятор): заявлений 127 (read 15/write 25/validate 87) — вычислены 127/127, оба исхода у 118; 2 только-True; 7 только-
+     False; 9 исключений-заявлений (root .read/.write=false; taxi_users/$uid/$other.validate=false; track $k.read=true;
+     drivers/zones/track/settings .read перекрыты root taxi_rozh.read; offer.validate — при изменении offer раньше отклоняет
+     родитель). Атомарных условий 818: оба исхода 601; 217 обоснованно недостижимых (AUTH_UID!=null в validate, newData.exists
+     в validate, перекрытые read, legacy-ветки, offer, chief в role/status.validate, AUTH_UID==$uid в maxState/… .validate и др. —
+     все перечислены в rules_v8_check.out); непокрытых без обоснования 0. Связок 497/497. Пробелы/угрозы v8 (список в
+     RULES_V9_DRAFT_NOTES.md §3; правила не менялись): G1 track публичен ($k.read=true без привязки к trackKey/trackDeny; ключ —
+     энтропия; payload не валидируется); G2 бот — суперпользователь (root-read, write/delete orders/копий/rej; утечка токена =
+     ПДн; taxi_docs боту недоступен); G3 orders master: validate только status/drvId/price/waitFee/oTotal/waitMin, прочее
+     (comment/offer/rejectedBy/waits/phone/from/to/created/doneT) не валидируется; DISP_ACTIVE может писать/удалять мастер-
+     заказы и историю; G4 ok-водитель без FSM (acc→new), старые timestamps не ограничены; неизвестный легаси-ключ offer можно
+     удалить полной копией; G5 orders/_alerts наследует orders.write (валидации нет); orders_archive: запись DENY, но чтение
+     ALLOW disp/chief/бот через root; G6 legacy-disp: полный read taxi_rozh + write orders/копий/track/rej/эха; legacyOk без
+     TTL; G7 fcmTokens: доп. ключи в $key, квоты нет, self может удалить весь fcmTokens; G8 taxi_docs: self/chief read/write без
+     validate/лимитов; G9 geo: read любому auth; G10 settings/zones/drivers без $other (unknown-поля только chief); G11 rej
+     значение не валидируется; G12 hasDocs/$kind — любой boolean-ключ; G13 statsReset* эхо; G14 validate не работает при
+     удалении; G15 trackDeny — только клиентский флаг; G16 fcmDead — форма не валидируется; G17 self-create: created любым
+     числом, hasDocs заявляется; G18 chief не может писать orders/drv целиком; G19 нет ретенции/квот/indexOn; G20 симулятор ≠
+     Firebase (живая консоль не проверялась).
+   • C2 (черновик fb_rules_v9_draft.json 42038 / 6d5372bc…; 379 строк; НЕ публиковать): копия v8; листьев 127→136 (+9, −0,
+     изменён 1). Изменён 1: taxi_rozh/track/$orderId/$k .write = старый текст байт-в-байт + « || (auth != null && (email бота ||
+     uid 3l0… || uid F2e4…) && !newData.exists())» — только удаление ключа трека ботом; запись значения боту НЕ добавлена.
+     Добавлены 9: (а) fcmTokens/$key/.write — новая ветка: бот && !newData.exists() && root.child('taxi_users/'+auth.uid+
+     '/fcmCleanup/'+$uid+'/'+$key).exists() — только бот, только удаление конкретного ключа, только при маркере на СВОЁМ узле
+     бота; self/chief не дублированы (через родительский fcmTokens.write), .validate не менялся; (б) новый узел fcmCleanup
+     (4 листа): .write = chief || (auth.uid===$uid && бот); .validate только объект/удаление; $target/.validate то же;
+     $target/$key/.validate = !exists || true || isNumber (строка/false/объект DENY); (в) lease/.write и lease/.validate =
+     текст maxState.write (chief || self-bot); archive/.write — тот же; archive/.validate = (chief || self-bot) && только
+     объект/удаление (примитивы DENY). maxState/maxSubs/fcmDead/queueState и старые пути не тронуты; новые узлы без .read.
+     Инвариант: все 126 прочих листьев v8 без изменений; старые ALLOW/DENY не расширены. rules_v9_check.py: 87 OK / 0 FAIL
+     (0.84 с): A=5 (JSON/секреты/корни), A2=3 (дифф +9/−0/~1), A3=12 (семантика), B=3 (v8-suite@v9), V9-T=15 (track delete/
+     запись/границы/multi-path/старые права бота на orders), V9-M=10 (маркер: бот/BOT2/email-бот/chief; u1/PENDD/anon DENY;
+     true/число ALLOW; строка/false/объект DENY; удаление маркера), V9-F=20 (fcmTokens delete с маркером ALLOW для бота/ BOT2/
+     email-бота; без/чужой/не тот ключ/чужой узел DENY; запись значения DENY; весь fcmTokens/fcmDead DENY; повторное удаление
+     ALLOW; multi-path токен+маркер ALLOW, токен+запись DENY; чужой с маркером DENY; self/chief как раньше), V9-L=16
+     (lease/archive: бот/chief/BOT2/email-бот ALLOW; u1/PENDD/anon/чужой бот DENY; archive объект/массив/вложенность/удаление/
+     {}=удаление ALLOW, примитивы DENY; lease примитив ALLOW как maxState; self-create newu с lease/archive DENY; maxState-пути
+     без изменений), V9-S=3. v8-suite@v9: без флагов ровно 1 намеренный флип (бот без disp-профиля: track delete DENY→ALLOW);
+     с v9_expect=True 362/362; исходные 278 кейсов v8 без изменений. Покрытие v9: заявлений 136/136; атомов 879 (652 оба,
+     227 обоснованно недостижимы, 0 непокрытых). Решения Павла по v9: публиковать ли (да/нет) и когда мигрировать код
+     (fcmCleanup/lease/archive — fix14; старые maxState/lease|archive работают); track: per-key/multi-path (черновик) или
+     разрешить track/<oid> целиком (нужна новая ветка; сейчас DENY); fcmCleanup: механизм маркера vs альтернативы, TTL/очистка
+     маркеров (обязанность кода; протухший маркер = риск удаления пересозданного токена с тем же ключом — бот должен удалять
+     маркер сразу), кто чистит маркеры после chief; lease/archive: размещение taxi_users/$uid/lease|archive (или отдельный
+     верхний узел), archive только объект (да/нет), lease без типа/строго объект, доступ chief без профиля бота (сейчас как
+     maxState — DENY); прочее из C1 (закрыть read orders_archive, валидация orders/истории disp, $other:false в settings/zones/
+     drivers, TTL/ревизия legacyOk, лимиты taxi_docs, сузить geo, валидация track payload, FSM ok-водителя, hasDocs whitelist,
+     защита _alerts, запрет удаления неизвестных ключей offer).
+   • C3: Admin SDK Auth-удаление и Q_USERS_SPLIT — НЕ трогали (ждут решения Павла).
+  ТЕСТЫ: 37 файлов / 2492 OK / 0 FAIL (Python 12 / 809; Node 25 / 1683; старые 34 файла = 2264 без регрессий; новые 3 файла = 228:
+  bridge_test12 62, test_index_fix7_cover 93, test_v156_fix13 73). work — 37/2492; Temp — дважды 37/2492; syntax_check из Temp —
+  ALL OK; rules_v8_check 362 OK; rules_v9_check 87 OK. bridge_test11 — 64 OK (изменены только ожидания A1/A4); bridge_test12 —
+  62 OK (4+ прогонов стабильно); bridge_test.py..bridge_test10.py — без изменений (683 OK). Мутации/независимость: QA_FIX13.md.
+  ПАСПОРТ/ДИФФЫ/СЧЁТЧИКИ: max_bridge.py 365829 / 1bced22c… / LF 6760 / 6761 строка; fix12→fix13 (difflib, n=0): 26 hunks,
+  +322 −43; top-level def 219 (было 212; +7); строк +279. bridge_test11.py 61071 / d537a1dc… (916 строк; fix12→fix13: 11 hunks,
+  +25 −16); bridge_test12.py 73369 / abc33567… (1131 строка); test_index_fix7_cover.js 40475 / 9377d9f5… (LF 319);
+  test_v156_fix13.js 42540 / ad6541d2… (LF 303); rules_v8_check.py 176852 / af67780a… (LF 2799); rules_v9_check.py 39374 /
+  7b891a84… (LF 618); fb_rules_v9_draft.json 42038 / 6d5372bc… (LF 378); index.html 499432 / 3dfcbe42… (LF 7725, без финального NL),
+  track.html 6047 / 404cfddb…, sw.js 3897 / 211f60fb…, fb_rules_v8.json 39532 / 24c62b52… — без изменений (diff 0).
+  Счётчики max_bridge: BoundedSemaphore 0, _WEBHOOK_SEM 0, _WebhookPermit 5, _WEBHOOK_ACTIVE 8, webhook_workers_release 4,
+  _max_tls_runtime_degraded 3, TRACK_CLEANUP 22, track_cleanup_housekeeping 3, safe_id 57, unicodedata 0, NFKC 0, _ssl.CERT_NONE 1,
+  _max_ssl_ctx 7, sys.exit(1)=3, _create_unverified_context=0, unverified_context=0; fix11a2-инварианты TLS сохранены.
+  ГИГИЕНА (п.0 промта; выполнена после приёмки): upload = только текущая партия fix13 без подпапок (прод-файлы, новые/обновлённые
+  тесты, правила/черновик v9, notes, отчёт, QA); Temp очищен от устаревшего (старые .out-логи, QA-скрипты/логи/отчёты fix8–fix12,
+  промежуточные скрипты/патчи, старые run_summary, старые промпты) — оставлены актуальные прод-файлы, все актуальные тесты
+  (bridge_test*.py 1–12, test_*.js), последние REPORT_*/QA_* (fix12–fix13), run_summary, скрипты (run_tests, syntax_check,
+  rules_*, final_check_fix13, qa13_*, update_notes_fix13). Полный список удалённого — в REPORT_FIX13.md (по одной строке).
+  ВОПРОСЫ ПАВЛУ (в конец отчёта): Admin SDK удаление Auth-аккаунтов — да/нет; Q_USERS_SPLIT=1 — да/нет; семантика «Снять с
+  линии» при активном заказе (оставить/confirm/disabled); публиковать ли черновик v9 (да/нет — после прочтения отчёта) и ответы
+  по его пунктам (track/<oid> целиком?, маркер fcmCleanup/TTL, lease/archive, закрытие read orders_archive и др.).
   ВНИМАНИЕ: Downloads периодически очищается — папку C:\Users\chist\Downloads\taxi_v156_upload\ забрать/сверить сразу после отчёта.
