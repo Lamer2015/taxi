@@ -79,21 +79,47 @@ v156-fix11 (устойчивость/безопасность, AUD-27..30/34/44/
 
 v156-fix12 (C1–C3, остаток аудита; index/track/PWA — не здесь):
   * C1: ограничение параллельных webhook-запросов: Q_WEBHOOK_WORKERS_MAX (int, деф. 8, мин 1, макс 64; мусор -> 8),
-    модульный threading.BoundedSemaphore(WEBHOOK_WORKERS_MAX) (сброс для тестов — webhook_workers_reset()).
+    пул слотов на модуле (fix13/A1: уникальные токены-объекты; сброс для тестов —
+    webhook_workers_reset()).
     Health.do_POST: путь -> неблокирующий захват слота (503 «busy» БЕЗ чтения тела, WEBHOOK_STATS["overloaded"],
     троттлинг-лог «webhook 503: перегрузка …» не чаще WEBHOOK_OVERLOAD_LOG_SEC=10 с) -> rate-limit 429 -> секрет 403
     -> Content-Length 400/413 -> чтение (408/400) -> JSON 400 -> enqueue -> 200. Permit освобождается в finally
-    (только если захвачен); /healthz, / и GET от семафора не зависят.
+    (только если захвачен); /healthz, / и GET от пула слотов не зависят.
   * C2: гигиена fcmDead раз в FCM_DEAD_CLEANUP_SEC (3600 с) в главном цикле main — fcm_dead_housekeeping(now):
     сводка в лог (всего/просрочено > FCM_DEAD_TTL_DAYS=30 дн./свежих/без даты; без значений токенов) и удаление
     просроченных записей из ST["fcmDead"] и taxi_users/<BOT_UID>/fcmDead/<hash> (fb_put(..., None)); записи без
     числовой даты НЕ удаляются; при отсутствии BOT_UID/ошибке fb_put запись остаётся (ST и FB согласованы), лог, без
     падения; чужие профили taxi_users/<uid>/fcmTokens не трогаем (бот не chief; правила v8 не меняем).
-  * C3: safe_id() — единый санитайзер идентификаторов (String(v) -> NFKC -> [0-9A-Za-z_.-] -> лимит 128), как safeId
-    в index.html. Входящие user/chat/mid/payload из webhook, uid/key fcmDead, ключи путей: сырой небезопасный id
+  * C3: safe_id() — единый санитайзер идентификаторов (String(v) -> удаление всего вне [0-9A-Za-z_.-] -> лимит 128),
+    как safeId в index.html (fix13/A4: без Unicode-нормализации — точная семантика index). Входящие user/chat/mid/payload
+    из webhook, uid/key fcmDead, ключи путей: сырой небезопасный id
     не попадает в пути/логи/сравнения (safe_id_key — строгая проверка ключей из БД/состояния, fail-closed).
     fb_path_problem() — проверка пути Firebase перед чтением/записью (сегменты, '.'/'..', запрещённые символы,
     percent-кодирование). C4 (санитайзер картинок документов) — в index.html; в мосте своей копии/аналога нет.
+
+v156-fix13 (A1–A4, хвосты аудита; index/track.html/PWA — не здесь):
+  * A1: webhook permit-pool (уникальные токены вместо счётчика слотов): webhook_workers_acquire() выдаёт токен _WebhookPermit
+    (реестр активных _WEBHOOK_ACTIVE), webhook_workers_release(токен) освобождает слот ТОЛЬКО для токена из реестра;
+    повторный/чужой/None release -> False + предупреждение в лог (троттлинг WEBHOOK_BAD_RELEASE_LOG_SEC=10 с) и счётчик
+    bad, лимит/реестр не меняются (двойной release не раздувает лимит). Внешний API, 503 «busy»/stats overloaded/лог
+    перегрузки и порядок проверок — как в fix12.
+  * A2: runtime verify-ошибка в max_call при рабочем TLS (state=ok; после безопасного fallback system→certifi, если
+    запрос всё равно не прошёл) -> TLS state=degraded + MAX_RUNTIME down (MAX off до восстановления); _max_tls_refresh()
+    НЕ вызывается немедленно — перепроба уходит в ближайший max_recovery_tick (через Q_MAX_RETRY_SEC): refresh -> проба
+    -> max_me -> up. Повторный verify снова деградирует. Сетевые ошибки (не verify) — прежняя логика (1 повтор max_call,
+    без TLS-деградации). Без небезопасных TLS-контекстов; exit только 401, старт как раньше.
+    Оговорка: режим «только системный бандл, certifi-кандидата нет» (cctx None, bundle system) при runtime verify
+    оставлен прежним (без деградации; в логе подсказка Build Command) — альтернативного бандла для перепробы нет.
+  * A3: часовая чистка taxi_rozh/track рядом с fcm_dead_housekeeping — track_cleanup_housekeeping(now): удаление
+    track/<oid>/<key> старше TRACK_CLEANUP_TTL_HOURS=24 (по created, иначе по t), кроме «активных свежих»
+    (st∈{acc,way,nogps} и t<=TRACK_ACTIVE_FRESH_SEC=5 мин); fail-closed без валидного времени/битые oid,key/не-dict;
+    cap TRACK_CLEANUP_MAX=200 за прогон; период TRACK_CLEANUP_SEC=3600; при ошибке fb_put запись не считается
+    удалённой; лог одной строкой (всего/удалено/пропущено/осталось/кандидатов/ошибок). Права v8: track/$orderId/$k
+    .write = chief | disp(ok/legacy) | drv(ok/paused с копией); бот = disp/status ok (допущение; при ином профиле
+    удаления fail-closed, в сводке «ошибок N» — проверить лог после деплоя). Правила не меняем; track — общий узел.
+  * A4: safe_id без Unicode-нормализации — точная семантика safeId index (String(v) -> удаление всего вне
+    [0-9A-Za-z_.-] -> лимит): fullwidth/кириллица/zero-width вырезаются, production-id не меняются; '../x' -> '..x',
+    '${x}' -> 'x', кавычки/теги вырезаются; '/' и '..' в пути не попадают (fb_path_problem + safe_id_key).
 
 Секреты берутся из переменных окружения (если заданы), иначе из config.json:
   MAX_TOKEN, FB_BOT_EMAIL, FB_BOT_PASSWORD, FB_BOT_UID,
@@ -106,7 +132,7 @@ v156-fix12 (C1–C3, остаток аудита; index/track/PWA — не зд�
 
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
-import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math, copy as _copy, unicodedata
+import json, os, sys, time, random, threading, base64, hashlib, hmac, queue, re, math, copy as _copy
 import socket, uuid, collections
 from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 import urllib.request, urllib.parse, urllib.error
@@ -173,17 +199,17 @@ SAFE_PATH_SEG_RE = re.compile(r"^[0-9A-Za-z_.\-~%]+$")
 SAFE_PATH_SEG_MAX = 512                 # RTDB: ключ <= 768 байт; 512 символов безопасного алфавита — с запасом
 
 def safe_id(v, limit=SAFE_ID_MAX):
-    """v156-fix12 (C3): единый санитайзер идентификаторов (тот же алфавит, что safeId в index.html: [0-9A-Za-z_.-]).
-    String(v) -> NFKC -> удалить всё вне [0-9A-Za-z_.-] -> обрезать до limit. None -> ""; не бросает исключений на
+    """v156-fix12 (C3) / fix13 (A4): единый санитайзер идентификаторов — ТОЧНАЯ семантика safeId в index.html:
+    String(v) -> удалить всё вне [0-9A-Za-z_.-] -> обрезать до limit. Без Unicode-нормализации (fix13/A4): fullwidth,
+    кириллица и zero-width символы просто вырезаются, НЕ превращаясь в ASCII. None -> ""; не бросает исключений на
     None/bytes/объектах; детерминирована и идемпотентна. Примеры: '../x' -> '..x'; '..%2f' -> '..2f'; '${x}' -> 'x';
-    'ａｂｃ' -> 'abc'; '\uff0e\uff0e/' -> '..'. '/' и '..' не могут стать сегментом пути: пути дополнительно
+    'ａｂｃ' -> ''; '\uff0e\uff0e/' -> ''; 'аbс' -> 'b'. '/' и '..' не могут стать сегментом пути: пути дополнительно
     проверяет fb_path_problem(). Для id из webhook и ключей путей (safe_id_key/_upd_id_ok) точка тоже запрещена:
     RTDB не допускает '.' в ключах, а MAX user/chat id — числовые; сам safe_id '.' сохраняет (как safeId index)."""
     try:
         if v is None:
             return ""
         s = str(v)                      # как String(v): bytes -> "b'...'", объекты -> str(v)
-        s = unicodedata.normalize("NFKC", s)
         s = SAFE_ID_RE.sub("", s)
         try:
             lim = int(limit)
@@ -283,6 +309,23 @@ try:
 except Exception:
     pass
 FCM_DEAD_TTL_SEC = FCM_DEAD_TTL_DAYS * 86400
+# v156-fix13 (A3): часовая чистка taxi_rozh/track (AUD-38 остаток) — TTL/период/лимит/окно активной свежести.
+# env Q_TRACK_CLEANUP_TTL_HOURS / Q_TRACK_CLEANUP_SEC / Q_TRACK_CLEANUP_MAX / Q_TRACK_ACTIVE_FRESH_SEC — для тестов/эксплуатации.
+def _env_pos_num(name, default):
+    """fix13: положительное число из env (часы/секунды/штуки); пусто/мусор/<=0/NaN/inf -> default (int, если целое)."""
+    try:
+        v = float(env(name, ""))
+    except Exception:
+        return default
+    if not (v > 0) or not math.isfinite(v):
+        return default
+    return int(v) if v.is_integer() else v
+
+TRACK_CLEANUP_TTL_HOURS = _env_pos_num("Q_TRACK_CLEANUP_TTL_HOURS", 24)   # track старше 24 ч (по created, иначе t) — удаляется
+TRACK_CLEANUP_SEC = _env_pos_num("Q_TRACK_CLEANUP_SEC", 3600)            # период чистки: раз в час в main
+TRACK_CLEANUP_MAX = max(1, int(_env_pos_num("Q_TRACK_CLEANUP_MAX", 200)))  # не более 200 удалений за прогон
+TRACK_ACTIVE_FRESH_SEC = _env_pos_num("Q_TRACK_ACTIVE_FRESH_SEC", 300)   # активная запись (acc/way/nogps) с t<=5 мин — не трогаем
+TRACK_CLEANUP_ACTIVE_STATES = ("acc", "way", "nogps")
 MAX_CALL_ATTEMPTS = 2       # AUD-29/45: 1 повтор только на сетевые/5xx/429; CERTIFICATE_VERIFY_FAILED — без повтора
 MAX_NET_PAUSE = 1.0
 DELIVERY_ALERT_THROTTLE_SEC = 60   # AUD-45: тревога «полный сбой доставки» не чаще раза в 60 с на (заказ, тип, канал)
@@ -315,6 +358,7 @@ def _parse_webhook_workers(v):
 
 WEBHOOK_WORKERS_MAX = _parse_webhook_workers(env("Q_WEBHOOK_WORKERS_MAX", str(WEBHOOK_WORKERS_DEFAULT)))
 WEBHOOK_OVERLOAD_LOG_SEC = 10      # C1: троттлинг лога «webhook 503: перегрузка …» (не чаще раза в 10 с)
+WEBHOOK_BAD_RELEASE_LOG_SEC = 10   # fix13/A1: троттлинг предупреждения о повторном/чужом release permit
 HINT_THROTTLE_SEC = 60             # AUD-27: ответ-инструкция на чат не чаще раза в 60 с
 try:
     Q_CACHE_TTL_SEC = float(env("Q_CACHE_TTL_SEC", "7"))   # AUD-34: TTL кэша taxi_users/drivers/drv (0 = выключен)
@@ -1164,13 +1208,43 @@ def _max_mark_up(me, recovered=False):
         if isinstance(me, dict):
             log(f"Бот: {me.get('first_name')} (id={me.get('user_id')}, ник {me.get('username')})")
 
+def _max_tls_runtime_degraded(reason="", now=None):
+    """v156-fix13 (A2): runtime verify-ошибка в max_call на рабочем TLS (state=ok) -> TLS state=degraded + MAX off.
+    Повторная проба бандлов (_max_tls_refresh) здесь НЕ выполняется: она уйдёт в ближайший max_recovery_tick (не раньше
+    Q_MAX_RETRY_SEC от деградации/последней попытки). Если MAX уже down (идёт recovery-окно), last_try не сдвигаем —
+    окно перепробы сохраняется. Правила деградации те же, что при стартовом TLS-провале (без небезопасных контекстов).
+    -> True, если состояние TLS переведено в degraded."""
+    rsn = str(reason or "TLS: verify-ошибка во время запроса")
+    changed = False
+    label = "?"
+    with _MAX_TLS_LOCK:
+        was = str(_MAX_TLS.get("state") or "")
+        label = str(_MAX_TLS.get("label") or "?")
+        if was != "degraded":
+            changed = True
+            _MAX_TLS["state"] = "degraded"
+            _MAX_TLS["reason"] = rsn
+            _MAX_TLS["probed"] = False
+    if changed:
+        log(f"TLS: runtime verify-ошибка — бандл {label} помечен degraded; MAX off до восстановления, "
+            f"повторная проба бандлов через {Q_MAX_RETRY_SEC} с (recovery-tick)")
+    if not MAX_RUNTIME.get("down"):
+        _max_mark_down(rsn, now=now, force=True)
+    else:
+        MAX_RUNTIME["reason"] = rsn
+    return changed
+
 
 def max_call(method, path, payload=None, timeout=20):
     """Вызов MAX Bot API. v156-fix11 (AUD-29): TLS-проверка ВСЕГДА включена (unverified отсутствует).
     v156-fix11a2: контекст — _max_ssl_ctx() (пробный выбор system -> certifi -> SSL_CERT_FILE + MAX_TLS_EXTRA_CA).
     CERTIFICATE_VERIFY_FAILED -> точный текст в лог (без токена), None, без повтора с отключённой проверкой.
     Если выбран системный бандл, а certifi-кандидат доступен — один безопасный повтор с certifi (обе с TLS).
-    В деградации (MAX_RUNTIME.down) все вызовы кроме /me сразу возвращают None (MAX off); сетевые ошибки — 1 повтор."""
+    В деградации (MAX_RUNTIME.down) все вызовы кроме /me сразу возвращают None (MAX off); сетевые ошибки — 1 повтор.
+    v156-fix13 (A2): финальная runtime verify-ошибка при рабочем TLS (state=ok; после безопасного fallback system→certifi)
+    -> TLS state=degraded + MAX_RUNTIME down (MAX off); повторная проба бандлов выполняется НЕ здесь, а в ближайшем
+    max_recovery_tick (через Q_MAX_RETRY_SEC): refresh -> проба -> max_me -> up. Сетевые ошибки (не verify) — прежняя
+    логика (1 повтор max_call, без TLS-деградации)."""
     MAX_RUNTIME["last_code"] = None
     MAX_RUNTIME["last_error"] = ""
     _pth = str(path)
@@ -1226,6 +1300,9 @@ def max_call(method, path, payload=None, timeout=20):
                             MAX_RUNTIME["last_error"] = f"TLS(certifi): {type(e2).__name__}: {e2}"
                             log(f"MAX {path}: TLS-сертификат не проверен на certifi-бандле ({type(e2).__name__}: {e2}) "
                                 f"— запрос отклонён; повтор с отключённой проверкой запрещён")
+                            # A2 (fix13): отказ после безопасного fallback system→certifi на рабочем TLS —
+                            # деградация: state degraded + MAX off; перепроба бандлов — в ближайшем recovery-tick.
+                            _max_tls_runtime_degraded(f"TLS(certifi): {type(e2).__name__}: {e2}")
                         else:
                             log(f"MAX {path}: повтор с certifi не удался ({type(e2).__name__}: {e2})")
                         return None
@@ -1233,6 +1310,12 @@ def max_call(method, path, payload=None, timeout=20):
                     f"повтор с отключённой проверкой запрещён; разбираться с CA/цепочкой (вопрос Павлу)")
                 if cctx is None and _max_ssl_bundle() == "system":
                     log("TLS: certifi недоступен — проверь Build Command: pip install certifi (или задай MAX_TLS_EXTRA_CA)")
+                # A2 (fix13): runtime verify-ошибка при рабочем TLS -> TLS state degraded + MAX off; повторная проба
+                # бандлов НЕ здесь, а в ближайшем max_recovery_tick (через Q_MAX_RETRY_SEC). Режим «только системный бандл без
+                # certifi-кандидата» (cctx None, bundle system) оставляем прежним: альтернативного бандла для перепробы
+                # нет, в логе — подсказка Build Command (совместимость с bridge_test9, где certifi не установлен).
+                if _max_ssl_state() != "degraded" and not (cctx is None and _max_ssl_bundle() == "system"):
+                    _max_tls_runtime_degraded(f"TLS: {type(e).__name__}: {e} (бандл {_max_ssl_bundle() or '?'})")
                 return None
             MAX_RUNTIME["last_error"] = f"{type(e).__name__}: {e}"
             if i + 1 < attempts:
@@ -1903,6 +1986,149 @@ def fcm_dead_housekeeping(now=None, force=False):
     with _FCM_DEAD_HK_LOCK:
         _FCM_DEAD_HK.update(last_total=total, last_expired=len(expired), last_removed=removed,
                             last_failed=failed, last_skipped=skipped)
+    return summary
+
+# ---- v156-fix13 (A3, AUD-38 остаток): часовая серверная чистка taxi_rozh/track ----
+# Права (fb_rules_v8.json, правила НЕ меняем): taxi_rozh/track/$orderId/$k .write = chief | disp(status ok | legacy
+# status null + legacyOk) | drv(ok/paused с копией заказа). Бот — служебный диспетчер role=disp/status=ok => DISP_ACTIVE
+# => чтение и удаление track/<oid>/<key> разрешены (track — общий узел, не личный профиль). Если профиль бота в проде
+# иной (не disp/ok и не chief) — fb_put получит отказ/ошибку: записи НЕ считаются удалёнными (fail-closed), в сводке
+# будет «ошибок N» — проверить лог после деплоя.
+_TRACK_HK = {"t": 0.0, "runs": 0, "last_total": 0, "last_eligible": 0, "last_deleted": 0, "last_skipped": 0,
+             "last_left": 0, "last_failed": 0}
+_TRACK_HK_LOCK = threading.Lock()
+
+def track_cleanup_reset():
+    """A3: сброс окна троттлинга/счётчиков track-чистки (тесты/диагностика). -> None."""
+    with _TRACK_HK_LOCK:
+        _TRACK_HK.update(t=0.0, runs=0, last_total=0, last_eligible=0, last_deleted=0, last_skipped=0,
+                         last_left=0, last_failed=0)
+
+def _track_num_ms(v):
+    """A3: числовое время записи track (unix-мс) или None: нет/не число/bool/NaN/inf/<=0 -> None (fail-closed)."""
+    if isinstance(v, bool) or not isinstance(v, (int, float)):
+        return None
+    try:
+        f = float(v)
+    except Exception:
+        return None
+    if not math.isfinite(f) or f <= 0:
+        return None
+    return int(f)
+
+def _track_clean_key(v, limit=64):
+    """A3: безопасный ключ track (oid/key) или "": safe_id без изменения/точки/'..' — без отдельных warning-логов,
+    чтобы сводка чистки оставалась одной строкой (битые ключи учитываются в skipped)."""
+    try:
+        raw = "" if v is None else str(v)
+    except Exception:
+        return ""
+    sid = safe_id(v, limit)
+    if not sid or sid != raw or "." in sid:
+        return ""
+    return sid
+
+def track_cleanup_housekeeping(now=None, force=False):
+    """v156-fix13 (A3, AUD-38 остаток): часовая чистка taxi_rozh/track (общий узел; бот = disp/status ok по правилам v8
+    имеет .write на track/<oid>/<key>; правила не меняем). Вызывается из main рядом с fcm_dead_housekeeping.
+    Кандидат на удаление: запись-словарь track/<oid>/<key> старше TRACK_CLEANUP_TTL_HOURS (24 ч) по created (мс), а если
+    created нет/невалиден — по t (мс). Удаление — fb_put("taxi_rozh/track/<oid>/<key>", None) (JSON null); при
+    ошибке/исключении fb_put запись НЕ считается удалённой (остаётся, failed++, повтор в следующем прогоне).
+    НЕ трогаем «активные свежие»: st ∈ TRACK_CLEANUP_ACTIVE_STATES ('acc','way','nogps') и t валиден и t не старше
+    TRACK_ACTIVE_FRESH_SEC (5 мин) — активный заказ не ломаем. Активная запись без валидного t — тоже пропуск
+    (нельзя подтвердить свежесть, fail-closed).
+    Fail-closed пропуски (skipped): не-словарь (и oid, и запись); oid/key вне безопасного алфавита (safe_id: точка,
+    '..', '/'); нет валидного числового времени (ни created, ни t); TTL не истёк; активная свежая.
+    Cap: не более TRACK_CLEANUP_MAX (200) удалений за прогон (самые старые первыми); остальные истёкшие остаются
+    (left) на следующий час. Ошибка чтения узла (FbError) — лог одной строкой, без падения, ничего не удаляем.
+    Троттлинг: повторный вызов раньше TRACK_CLEANUP_SEC (3600 с) -> None (ни чтения, ни удалений, ни лога); первый
+    запуск (t=0) — сразу; force=True/track_cleanup_reset() — вне очереди. Пустой track (None/{}) — сводка в лог НЕ
+    пишется (окно ставится).
+    Лог одной строкой (без сырых ключей/значений): `track: чистка: всего N, удалено D, пропущено S, осталось L
+    (кандидатов E, ошибок F, лимит M, TTL 24 ч)`.
+    -> dict {total, eligible, deleted, skipped, left, failed[, error]} | None (троттлинг).
+    Кэш чтения: taxi_rozh/track НЕ кэшируется (read_cache_get — только taxi_users/drivers/drv), инвалидация не нужна;
+    orders-ETag track-чистка не затрагивает."""
+    try:
+        t = time.time() if now is None else float(now)
+    except Exception:
+        t = time.time()
+    with _TRACK_HK_LOCK:
+        last = float(_TRACK_HK.get("t") or 0.0)
+        if not force and last and 0 <= (t - last) < TRACK_CLEANUP_SEC:
+            return None
+        _TRACK_HK["t"] = t
+        _TRACK_HK["runs"] = int(_TRACK_HK.get("runs") or 0) + 1
+    now_ms = int(round(t * 1000))
+    ttl_ms = int(float(TRACK_CLEANUP_TTL_HOURS) * 3600 * 1000)
+    fresh_ms = int(float(TRACK_ACTIVE_FRESH_SEC) * 1000)
+    try:
+        raw = fb_get("taxi_rozh/track")
+    except FbError as e:
+        log(f"track: чистка: taxi_rozh/track не прочитан ({e}) — ничего не удалено (fail-closed)")
+        summary = {"total": 0, "eligible": 0, "deleted": 0, "skipped": 0, "left": 0, "failed": 0, "error": "read"}
+        with _TRACK_HK_LOCK:
+            _TRACK_HK.update(last_total=0, last_eligible=0, last_deleted=0, last_skipped=0, last_left=0, last_failed=0)
+        return summary
+    node = raw if isinstance(raw, dict) else {}
+    total = 0
+    skipped = 0
+    eligible = []
+    for oid_raw, sub in node.items():
+        if not isinstance(sub, dict):
+            total += 1
+            skipped += 1
+            continue
+        nsub = len(sub)
+        total += nsub
+        oid = _track_clean_key(oid_raw)
+        if not oid:
+            skipped += nsub
+            continue
+        for key_raw, rec in sub.items():
+            key = _track_clean_key(key_raw)
+            if not key or not isinstance(rec, dict):
+                skipped += 1
+                continue
+            st = str(rec.get("st") or "")
+            t_ms = _track_num_ms(rec.get("t"))
+            created_ms = _track_num_ms(rec.get("created"))
+            if st in TRACK_CLEANUP_ACTIVE_STATES:
+                # активная: свежесть по t; без валидного t — не трогаем (нельзя подтвердить свежесть)
+                if t_ms is None or (now_ms - t_ms) <= fresh_ms:
+                    skipped += 1
+                    continue
+            expire_ms = created_ms if created_ms is not None else t_ms
+            if expire_ms is None:
+                skipped += 1
+                continue
+            if (now_ms - expire_ms) <= ttl_ms:
+                skipped += 1
+                continue
+            eligible.append((expire_ms, oid, key))
+    eligible.sort(key=lambda x: (x[0], x[1], x[2]))
+    cap = max(1, int(TRACK_CLEANUP_MAX))
+    deleted = 0
+    failed = 0
+    for expire_ms, oid, key in eligible[:cap]:
+        ok = False
+        try:
+            ok = bool(fb_put(f"taxi_rozh/track/{oid}/{key}", None))
+        except Exception:
+            ok = False
+        if ok:
+            deleted += 1
+        else:
+            failed += 1
+    left = len(eligible) - deleted
+    if total > 0:
+        log(f"track: чистка: всего {total}, удалено {deleted}, пропущено {skipped}, осталось {left} "
+            f"(кандидатов {len(eligible)}, ошибок {failed}, лимит {cap}, TTL {TRACK_CLEANUP_TTL_HOURS:g} ч)")
+    summary = {"total": total, "eligible": len(eligible), "deleted": deleted, "skipped": skipped,
+               "left": left, "failed": failed}
+    with _TRACK_HK_LOCK:
+        _TRACK_HK.update(last_total=total, last_eligible=len(eligible), last_deleted=deleted,
+                         last_skipped=skipped, last_left=left, last_failed=failed)
     return summary
 
 def send_order_pushes(order_key, o, tokens):
@@ -5979,48 +6205,100 @@ WEBHOOK_STATS = {"received": 0, "processed": 0, "errors": 0, "bad_secret": 0, "b
                  "overloaded": 0}
 _WEBHOOK_DOWN_LOG = {"t": 0.0}
 
-# ---- v156-fix12 (C1): ограничение одновременных webhook-запросов (BoundedSemaphore) ----
-_WEBHOOK_WORKERS_LOCK = threading.Lock()
-_WEBHOOK_SEM = threading.BoundedSemaphore(WEBHOOK_WORKERS_MAX)   # слоты webhook-запросов (do_POST)
+# ---- v156-fix12 (C1) / fix13 (A1): ограничение одновременных webhook-запросов — ПУЛ УНИКАЛЬНЫХ ТОКЕНОВ ----
+# Счётчик слотов не различает permits (двойной release раздувал лимит) — заменён реестром активных токенов:
+# acquire() выдаёт уникальный объект _WebhookPermit; release(token) освобождает слот ТОЛЬКО если токен есть в реестре
+# активных; повторный/чужой release -> предупреждение в лог (троттлинг WEBHOOK_BAD_RELEASE_LOG_SEC) и False; лимит не меняется.
+_WEBHOOK_WORKERS_LOCK = threading.RLock()
+_WEBHOOK_ACTIVE = {}            # token -> True: реестр выданных и ещё не освобождённых токенов
+_WEBHOOK_PERMIT_SEQ = 0         # сквозной номер токена (для логов/отладки)
+_WEBHOOK_RELEASE_STATS = {"ok": 0, "bad": 0}
 _WEBHOOK_OVERLOAD_LOG = {"t": 0.0, "suppressed": 0, "logged": 0}
+_WEBHOOK_BAD_RELEASE_LOG = {"t": 0.0, "suppressed": 0, "logged": 0}
+
+class _WebhookPermit(object):
+    """Уникальный токен-разрешение слота webhook (v156-fix13 A1). Равенство/хэш — по идентичности объекта."""
+    __slots__ = ("id",)
+
+    def __init__(self, pid):
+        self.id = pid
+
+    def __repr__(self):
+        return "WebhookPermit#%s" % (self.id,)
 
 def webhook_workers_reset(n=None):
-    """C1: безопасный сброс семафора webhook (тесты/диагностика). n=None — пересоздать с текущим
-    WEBHOOK_WORKERS_MAX; n — новый лимит (1..64; мусор -> 8, как Q_WEBHOOK_WORKERS_MAX). Сбрасывает окно
-    троттлинга лога перегрузки. -> WEBHOOK_WORKERS_MAX после сброса."""
-    global WEBHOOK_WORKERS_MAX, _WEBHOOK_SEM
+    """A1/C1: безопасный сброс пула токенов webhook (тесты/диагностика). n=None — оставить текущий WEBHOOK_WORKERS_MAX;
+    n — новый лимит (1..64; мусор -> 8, как Q_WEBHOOK_WORKERS_MAX). Очищает реестр активных токенов, окна троттлинга
+    логов перегрузки/bad-release и счётчики release. -> WEBHOOK_WORKERS_MAX после сброса."""
+    global WEBHOOK_WORKERS_MAX, _WEBHOOK_PERMIT_SEQ
     if n is not None:
         WEBHOOK_WORKERS_MAX = _parse_webhook_workers(n)
     with _WEBHOOK_WORKERS_LOCK:
-        _WEBHOOK_SEM = threading.BoundedSemaphore(WEBHOOK_WORKERS_MAX)
-        _WEBHOOK_OVERLOAD_LOG["t"] = 0.0
-        _WEBHOOK_OVERLOAD_LOG["suppressed"] = 0
+        _WEBHOOK_ACTIVE.clear()
+        _WEBHOOK_PERMIT_SEQ = 0
+        _WEBHOOK_OVERLOAD_LOG.update(t=0.0, suppressed=0, logged=0)
+        _WEBHOOK_BAD_RELEASE_LOG.update(t=0.0, suppressed=0, logged=0)
+        _WEBHOOK_RELEASE_STATS.update(ok=0, bad=0)
     return WEBHOOK_WORKERS_MAX
 
 def webhook_workers_acquire():
-    """C1: неблокирующий захват слота webhook. -> permit (объект семафора) | None (все слоты заняты)."""
-    sem = _WEBHOOK_SEM
-    try:
-        if sem.acquire(blocking=False):
-            return sem
-    except Exception:
-        pass
-    return None
+    """A1/C1: неблокирующий захват слота webhook. -> уникальный токен _WebhookPermit | None (все слоты заняты)."""
+    global _WEBHOOK_PERMIT_SEQ
+    with _WEBHOOK_WORKERS_LOCK:
+        if len(_WEBHOOK_ACTIVE) >= int(WEBHOOK_WORKERS_MAX):
+            return None
+        _WEBHOOK_PERMIT_SEQ += 1
+        tok = _WebhookPermit(_WEBHOOK_PERMIT_SEQ)
+        _WEBHOOK_ACTIVE[tok] = True
+        return tok
 
 def webhook_workers_release(permit):
-    """C1: освобождение захваченного слота (None/повтор/чужой семафор — no-op). -> bool."""
-    if permit is None:
-        return False
-    try:
-        permit.release()
+    """A1/C1: освобождение слота ТОЛЬКО для токена из реестра активных (владелец — тот, кому его выдал acquire).
+    Успех -> True (слот свободен). None/повторный/чужой/неизвестный токен -> False, предупреждение в лог
+    (троттлинг WEBHOOK_BAD_RELEASE_LOG_SEC) и счётчик bad; реестр/лимит НЕ меняются (лимит не раздувается)."""
+    ok = False
+    with _WEBHOOK_WORKERS_LOCK:
+        if permit is not None:
+            try:
+                ok = _WEBHOOK_ACTIVE.pop(permit, None) is not None
+            except Exception:
+                ok = False
+        if ok:
+            _WEBHOOK_RELEASE_STATS["ok"] = int(_WEBHOOK_RELEASE_STATS.get("ok") or 0) + 1
+        else:
+            _WEBHOOK_RELEASE_STATS["bad"] = int(_WEBHOOK_RELEASE_STATS.get("bad") or 0) + 1
+    if ok:
         return True
+    _webhook_bad_release_log()
+    return False
+
+def _webhook_bad_release_log(now=None):
+    """A1: троттлинг-лог «повторный/чужой release permit» — не чаще раза в WEBHOOK_BAD_RELEASE_LOG_SEC (10 с);
+    значения/токены не пишутся. -> True, если строка реально записана; False — подавлено (suppressed)."""
+    try:
+        t = time.time() if now is None else float(now)
     except Exception:
-        return False
+        t = time.time()
+    with _WEBHOOK_WORKERS_LOCK:
+        last = float(_WEBHOOK_BAD_RELEASE_LOG.get("t") or 0.0)
+        if last and 0 <= (t - last) < WEBHOOK_BAD_RELEASE_LOG_SEC:
+            _WEBHOOK_BAD_RELEASE_LOG["suppressed"] = int(_WEBHOOK_BAD_RELEASE_LOG.get("suppressed") or 0) + 1
+            return False
+        sup = int(_WEBHOOK_BAD_RELEASE_LOG.get("suppressed") or 0)
+        _WEBHOOK_BAD_RELEASE_LOG["t"] = t
+        _WEBHOOK_BAD_RELEASE_LOG["suppressed"] = 0
+        _WEBHOOK_BAD_RELEASE_LOG["logged"] = int(_WEBHOOK_BAD_RELEASE_LOG.get("logged") or 0) + 1
+        n = len(_WEBHOOK_ACTIVE)
+        mx = WEBHOOK_WORKERS_MAX
+    log(f"webhook: повторный/чужой release permit — игнорирую (активных {n} из {mx}; лимит не меняется; "
+        f"пропущено с прошлого лога: {sup})")
+    return True
 
 def _webhook_active_workers():
-    """C1: сколько слотов webhook занято сейчас (для троттлинг-лога; только чтение, приблизительно)."""
+    """A1/C1: сколько слотов webhook занято сейчас (длина реестра активных токенов)."""
     try:
-        return max(0, int(WEBHOOK_WORKERS_MAX) - int(_WEBHOOK_SEM._value))
+        with _WEBHOOK_WORKERS_LOCK:
+            return len(_WEBHOOK_ACTIVE)
     except Exception:
         return 0
 
@@ -6254,10 +6532,10 @@ def webhook_enqueue(upd):
 
 class Health(BaseHTTPRequestHandler):
     """HTTP-обработчик моста (AUD-30, fix11; v156-fix12 C1). ThreadingHTTPServer + socket timeout WEBHOOK_SOCK_TIMEOUT
-    (10 с): медленный POST не блокирует /healthz. Порядок do_POST: путь -> семафор webhook (503 «busy» без чтения
+    (10 с): медленный POST не блокирует /healthz. Порядок do_POST: путь -> пул слотов webhook (503 «busy» без чтения
     тела; троттлинг-лог) -> rate-limit (429) -> СЕКРЕТ (403, тело НЕ читаем) -> Content-Length (400/413) -> чтение
     тела (408 при таймауте, 400 при невалидном/коротком) -> JSON (400) -> enqueue (200 сразу; обработка в
-    webhook-воркере). Внутренняя ошибка -> 500 (не 200). GET//healthz от семафора не зависят."""
+    webhook-воркере). Внутренняя ошибка -> 500 (не 200). GET//healthz от пула слотов не зависят."""
     timeout = WEBHOOK_SOCK_TIMEOUT
 
     def _send(self, code, body=b""):
@@ -6364,7 +6642,7 @@ class Health(BaseHTTPRequestHandler):
         """C1 (v156-fix12): путь -> неблокирующий захват слота webhook (нет слота -> 503 «busy» БЕЗ чтения тела,
         WEBHOOK_STATS["overloaded"], троттлинг-лог) -> rate-limit (429) -> СЕКРЕТ (403, тело НЕ читаем) ->
         Content-Length (400/413) -> чтение (408/400) -> JSON (400) -> enqueue -> 200. Внутренняя ошибка -> 500.
-        Permit освобождается в finally (только если захвачен); /healthz и GET семафор не используют."""
+        Permit освобождается в finally (только если захвачен); /healthz и GET пул слотов не используют."""
         permit = None
         try:
             if not webhook_path_ok(self.path):
@@ -6468,6 +6746,7 @@ def main():
             t_orders = now
         log_dispatch_status()   # v156-fix2 (D2): не чаще раза в 60 с (троттлинг внутри)
         fcm_dead_housekeeping(now)   # v156-fix12 (C2): сводка fcmDead + чистка просроченных (>30 дн.) раз в час
+        track_cleanup_housekeeping(now)   # v156-fix13 (A3): часовая чистка taxi_rozh/track (AUD-38 остаток)
         if MAX_RUNTIME.get("down"):
             rr = max_recovery_tick(now)   # v156-fix11a2: повтор MAX раз в Q_MAX_RETRY_SEC; exit только при 401
             if rr == "fatal":
