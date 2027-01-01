@@ -62,13 +62,14 @@ v156-fix11 (устойчивость/безопасность, AUD-27..30/34/44/
   * Трафик: orders читается инкрементально через Firebase ETag (X-Firebase-ETag: true + If-None-Match -> 304 ->
     кэш, 0 байт); taxi_users/taxi_rozh/drivers/taxi_rozh/drv — TTL-кэш Q_CACHE_TTL_SEC (7 с, внутри цикла единый
     снимок; drv инвалидируется при записях моста); READ_STATS/read_stats_snapshot + компактный лог «Чтение:» раз
-    в цикл. ВАЖНО: архив ретенции лежит в taxi_users/<BOT_UID>/maxState/archive, поэтому полное чтение taxi_users
-    (TTL 7 с) тянет и архив; opt-in Q_USERS_SPLIT=1 читает taxi_users как shallow-ключи + профили по одному (без
-    bot-узла) — включать после решения Павла (см. риски в отчёте; по умолчанию 0 = один GET taxi_users).
+    в цикл. ВАЖНО: архив ретенции лежит в taxi_users/<BOT_UID>/archive (fix14/B1: отдельный узел v9; до этого был
+    maxState/archive), поэтому полное чтение taxi_users (TTL 7 с) тянет и архив; opt-in Q_USERS_SPLIT=1 читает
+    taxi_users как shallow-ключи + профили по одному (без bot-узла) — включать после решения Павла (см. риски в
+    отчёте; по умолчанию 0 = один GET taxi_users).
     Ретенция: done/dec старше Q_RETENTION_DAYS (14) дней -> полная копия в
-    taxi_users/<BOT_UID>/maxState/archive/<orderKey> (taxi_rozh/orders_archive правилами v8 запрещён), затем
+    taxi_users/<BOT_UID>/archive/<orderKey> (taxi_rozh/orders_archive правилами запрещён), затем
     удаление всех drv-копий и master; <=20/цикл; при сбое архива/копий/master заказ остаётся и переносится
-    на следующий цикл. Lease: taxi_users/<BOT_UID>/maxState/lease {id,t,ttl} — heartbeat раз в цикл, TTL 30 с;
+    на следующий цикл. Lease: taxi_users/<BOT_UID>/lease {id,t,ttl} — heartbeat раз в цикл, TTL 30 с;
     при живом чужом lease poll_orders спит (healthz/webhook работают); Q_LEASE=0 отключает.
   * FCM: 3 попытки с backoff 1-2 с на 5xx/429/сеть; 401 — сброс access_token, переполучение и 1 повтор; 400 —
     один повтор без изменений, dead только при повторном 400 с явным UNREGISTERED/INVALID_ARGUMENT; 404/410 — dead
@@ -108,8 +109,8 @@ v156-fix13 (A1–A4, хвосты аудита; index/track.html/PWA — не з
     НЕ вызывается немедленно — перепроба уходит в ближайший max_recovery_tick (через Q_MAX_RETRY_SEC): refresh -> проба
     -> max_me -> up. Повторный verify снова деградирует. Сетевые ошибки (не verify) — прежняя логика (1 повтор max_call,
     без TLS-деградации). Без небезопасных TLS-контекстов; exit только 401, старт как раньше.
-    Оговорка: режим «только системный бандл, certifi-кандидата нет» (cctx None, bundle system) при runtime verify
-    оставлен прежним (без деградации; в логе подсказка Build Command) — альтернативного бандла для перепробы нет.
+    fix14/B2: оговорка снята — деградация строгая и в system-only (certifi-кандидата нет): одно условие state != degraded,
+    без исключений (см. v156-fix14 ниже).
   * A3: часовая чистка taxi_rozh/track рядом с fcm_dead_housekeeping — track_cleanup_housekeeping(now): удаление
     track/<oid>/<key> старше TRACK_CLEANUP_TTL_HOURS=24 (по created, иначе по t), кроме «активных свежих»
     (st∈{acc,way,nogps} и t<=TRACK_ACTIVE_FRESH_SEC=5 мин); fail-closed без валидного времени/битые oid,key/не-dict;
@@ -121,14 +122,34 @@ v156-fix13 (A1–A4, хвосты аудита; index/track.html/PWA — не з
     [0-9A-Za-z_.-] -> лимит): fullwidth/кириллица/zero-width вырезаются, production-id не меняются; '../x' -> '..x',
     '${x}' -> 'x', кавычки/теги вырезаются; '/' и '..' в пути не попадают (fb_path_problem + safe_id_key).
 
+v156-fix14 (B1–B2, миграция кода на правила v9; очередь/UI — в index.html):
+  * B1a: lease/archive вынесены из maxState: lease_path() = taxi_users/<BOT_UID>/lease, archive_path_for(k) =
+    taxi_users/<BOT_UID>/archive/<orderKey>. Старые пути maxState/lease и maxState/archive БОЛЬШЕ НЕ ПИШУТСЯ
+    (save_state PATCH по-прежнему только maxState/maxSubs, lease/archive в _fb_state_obj не входят).
+  * B1b: fcmCleanup (v9): при мёртвом токене (404/410/UNREGISTERED/INVALID_ARGUMENT) _mark_fcm_dead пишет fcmDead и
+    сразу чистит токен по маркеру: fb_put(taxi_users/<BOT_UID>/fcmCleanup/<uid>/<key>, true) -> fb_put(
+    taxi_users/<uid>/fcmTokens/<key>, null) -> СРАЗУ fb_put(маркер, null) (в т.ч. если токена уже не было). Маркер не
+    живёт дольше чистки: если удалить токен не удалось — маркер остаётся для повтора. fcm_cleanup_housekeeping(now)
+    (раз в FCM_CLEANUP_SEC=3600 с, cap FCM_CLEANUP_MAX=200, вызывается из main после fcm_dead_housekeeping) читает
+    taxi_users/<BOT_UID>/fcmCleanup и для старых маркеров повторяет чистку (удалить токен -> снять маркер); битые
+    uid/key/значения — skipped (fail-closed). Безопасные id — safe_id_key; сырые ключи не логируются.
+  * B1c: чистка track — только ПО КЛЮЧАМ: fb_put('taxi_rozh/track/<oid>/<key>', None); track/<oid> целиком и track
+    не удаляются (DENY и в v9); fail-closed по времени (TTL 24 ч), как в fix13/A3. В v9 бот вправе удалять
+    track/<oid>/<key> независимо от профиля (явная bot-ветка только на !newData.exists()).
+  * B2: строгая деградация TLS MAX: runtime verify-ошибка в max_call (после безопасного fallback system→certifi,
+    если он применим) -> TLS state=degraded + MAX_RUNTIME down при ОДНОМ условии state != degraded — в т.ч. в режиме
+    «только системный бандл, certifi-кандидата нет» (system-only). Подсказка Build Command в логе остаётся;
+    _max_tls_refresh() в max_call не вызывается (перепроба — в max_recovery_tick через Q_MAX_RETRY_SEC).
+
 Секреты берутся из переменных окружения (если заданы), иначе из config.json:
   MAX_TOKEN, FB_BOT_EMAIL, FB_BOT_PASSWORD, FB_BOT_UID,
   FB_SERVICE_ACCOUNT_B64 (base64 JSON service-account Firebase для FCM),
   WEBHOOK_SECRET (обязателен для webhook), MAX_MODE,
   VAPID_PRIVATE (в коде не используется: FCM HTTP v1 подписывает push сам;
                приватный ключ VAPID нужен для импорта пары в Firebase Console)
-В файлы репозитория секреты не вносить. Мёртвые FCM-токены в чужих taxi_users/<uid>
-мост НЕ удаляет (правила: бот не chief) — помечает их у себя в taxi_users/<BOT_UID>/fcmDead.
+В файлы репозитория секреты не вносить. Мёртвые FCM-токены: мост помечает их у себя в
+taxi_users/<BOT_UID>/fcmDead, а по правилам v9 (fix14/B1) удаляет сам токен taxi_users/<uid>/fcmTokens/<key>
+через маркер taxi_users/<BOT_UID>/fcmCleanup/<uid>/<key>=true (маркер снимается сразу после удаления).
 
 Запуск:  python3 max_bridge.py   (Ctrl+C — остановка)
 """
@@ -309,6 +330,23 @@ try:
 except Exception:
     pass
 FCM_DEAD_TTL_SEC = FCM_DEAD_TTL_DAYS * 86400
+# v156-fix14 (B1, правила v9): чистка мёртвых fcmTokens по маркеру taxi_users/<BOT_UID>/fcmCleanup/<uid>/<key>=true.
+# env Q_FCM_CLEANUP_SEC / Q_FCM_CLEANUP_MAX — для тестов/эксплуатации.
+FCM_CLEANUP_SUBDIR = "fcmCleanup"
+FCM_CLEANUP_SEC = 3600      # период housekeeping старых маркеров (раз в час в main)
+FCM_CLEANUP_MAX = 200       # не более 200 маркеров за прогон
+try:
+    _fcm_cleanup_sec_env = float(env("Q_FCM_CLEANUP_SEC", ""))
+    if _fcm_cleanup_sec_env > 0 and math.isfinite(_fcm_cleanup_sec_env):
+        FCM_CLEANUP_SEC = int(_fcm_cleanup_sec_env) if _fcm_cleanup_sec_env.is_integer() else _fcm_cleanup_sec_env
+except Exception:
+    pass
+try:
+    _fcm_cleanup_max_env = float(env("Q_FCM_CLEANUP_MAX", ""))
+    if _fcm_cleanup_max_env > 0 and math.isfinite(_fcm_cleanup_max_env):
+        FCM_CLEANUP_MAX = max(1, int(_fcm_cleanup_max_env))
+except Exception:
+    pass
 # v156-fix13 (A3): часовая чистка taxi_rozh/track (AUD-38 остаток) — TTL/период/лимит/окно активной свежести.
 # env Q_TRACK_CLEANUP_TTL_HOURS / Q_TRACK_CLEANUP_SEC / Q_TRACK_CLEANUP_MAX / Q_TRACK_ACTIVE_FRESH_SEC — для тестов/эксплуатации.
 def _env_pos_num(name, default):
@@ -365,7 +403,7 @@ try:
 except Exception:
     Q_CACHE_TTL_SEC = 7.0
 # Q_USERS_SPLIT=1 (opt-in): снимок taxi_users = shallow-ключи + профили по одному, БЕЗ bot-узла. Нужен, чтобы
-# тяжёлый taxi_users/<BOT_UID>/maxState/archive (ретенция) не попадал в каждое полное чтение taxi_users (TTL 7 с).
+# тяжёлый taxi_users/<BOT_UID>/archive (ретенция; fix14/B1: отдельный узел v9) не попадал в каждое полное чтение taxi_users (TTL 7 с).
 # По умолчанию 0 — один GET taxi_users (как в задании); включать после решения Павла (см. отчёт/риски fix11).
 Q_USERS_SPLIT = str(env("Q_USERS_SPLIT", "0")).strip().lower() in ("1", "true", "yes", "on")
 try:
@@ -379,8 +417,8 @@ try:
 except Exception:
     LEASE_TTL_MS = 30000
 INSTANCE_ID = str(env("RENDER_INSTANCE_ID", "") or "").strip() or ("inst-" + uuid.uuid4().hex[:12])
-ARCHIVE_SUBDIR = "archive"         # taxi_users/<BOT_UID>/maxState/archive/<orderKey> (правила v8: ALLOW)
-LEASE_SUBDIR = "lease"             # taxi_users/<BOT_UID>/maxState/lease            (правила v8: ALLOW)
+ARCHIVE_SUBDIR = "archive"         # v156-fix14 (B1, v9): taxi_users/<BOT_UID>/archive/<orderKey> (старый maxState/archive не пишется)
+LEASE_SUBDIR = "lease"             # v156-fix14 (B1, v9): taxi_users/<BOT_UID>/lease             (старый maxState/lease не пишется)
 
 STATE_PATH = os.path.join(BASE_DIR, "state.json")
 
@@ -475,7 +513,7 @@ def _read_cat(path):
             bu = ""
         if "/" not in seg and (not bu or seg != str(bu)):
             return "users"      # профиль водителя taxi_users/<uid> (в т.ч. opt-in split-чтение)
-        return "other"          # bot-узел: maxState/archive/lease/fcmDead/maxSubs/queueState
+        return "other"          # bot-узел: maxState/lease/archive/fcmDead/fcmCleanup/maxSubs/queueState
     if p == "taxi_rozh/drivers":
         return "drivers"
     if p == "taxi_rozh/drv":
@@ -665,7 +703,7 @@ def fb_get(path):
 
 def _load_users_split():
     """Opt-in Q_USERS_SPLIT=1: снимок taxi_users без bot-узла. GET taxi_users?shallow=true (ключи) + по одному
-    taxi_users/<uid> (профили). Тяжёлый taxi_users/<BOT_UID>/maxState/archive (ретенция) не читается.
+    taxi_users/<uid> (профили). Тяжёлый taxi_users/<BOT_UID>/archive (ретенция; fix14/B1) не читается.
     Возвращает dict профилей (как полный taxi_users, но без BOT). FbError пробрасывает (кэш не подменяем)."""
     raw, nbytes, _et, _st = _fb_http_read("taxi_users", extra_query="&shallow=true")
     _read_note("taxi_users", nbytes)
@@ -1244,7 +1282,9 @@ def max_call(method, path, payload=None, timeout=20):
     v156-fix13 (A2): финальная runtime verify-ошибка при рабочем TLS (state=ok; после безопасного fallback system→certifi)
     -> TLS state=degraded + MAX_RUNTIME down (MAX off); повторная проба бандлов выполняется НЕ здесь, а в ближайшем
     max_recovery_tick (через Q_MAX_RETRY_SEC): refresh -> проба -> max_me -> up. Сетевые ошибки (не verify) — прежняя
-    логика (1 повтор max_call, без TLS-деградации)."""
+    логика (1 повтор max_call, без TLS-деградации).
+    v156-fix14 (B2): деградация строгая — одно условие state != degraded, в т.ч. в system-only (certifi-кандидата нет,
+    cctx None, bundle system): verify-ошибка тоже переводит TLS в degraded и MAX в down (подсказка Build Command в логе)."""
     MAX_RUNTIME["last_code"] = None
     MAX_RUNTIME["last_error"] = ""
     _pth = str(path)
@@ -1310,11 +1350,11 @@ def max_call(method, path, payload=None, timeout=20):
                     f"повтор с отключённой проверкой запрещён; разбираться с CA/цепочкой (вопрос Павлу)")
                 if cctx is None and _max_ssl_bundle() == "system":
                     log("TLS: certifi недоступен — проверь Build Command: pip install certifi (или задай MAX_TLS_EXTRA_CA)")
-                # A2 (fix13): runtime verify-ошибка при рабочем TLS -> TLS state degraded + MAX off; повторная проба
-                # бандлов НЕ здесь, а в ближайшем max_recovery_tick (через Q_MAX_RETRY_SEC). Режим «только системный бандл без
-                # certifi-кандидата» (cctx None, bundle system) оставляем прежним: альтернативного бандла для перепробы
-                # нет, в логе — подсказка Build Command (совместимость с bridge_test9, где certifi не установлен).
-                if _max_ssl_state() != "degraded" and not (cctx is None and _max_ssl_bundle() == "system"):
+                # A2 (fix13) + B2 (fix14): runtime verify-ошибка при рабочем TLS -> TLS state degraded + MAX off;
+                # повторная проба бандлов НЕ здесь, а в ближайшем max_recovery_tick (через Q_MAX_RETRY_SEC). Условие
+                # строгое и единственное (в т.ч. system-only: certifi-кандидата нет, cctx None, bundle system):
+                # state != degraded -> деградация; подсказка Build Command в логе остаётся.
+                if _max_ssl_state() != "degraded":
                     _max_tls_runtime_degraded(f"TLS: {type(e).__name__}: {e} (бандл {_max_ssl_bundle() or '?'})")
                 return None
             MAX_RUNTIME["last_error"] = f"{type(e).__name__}: {e}"
@@ -1841,8 +1881,10 @@ def fcm_send(token, title, body, data=None):
             return last
 
 def _mark_fcm_dead(uid_, key, h):
-    """Неактивный токен (410/UNREGISTERED/INVALID_ARGUMENT): чужой профиль НЕ трогаем (бот не chief, правила не меняем);
-    помечаем токен мёртвым у себя — taxi_users/<BOT_UID>/fcmDead/<hash> — и больше на него не шлём.
+    """Неактивный токен (410/UNREGISTERED/INVALID_ARGUMENT): помечаем мёртвым у себя — taxi_users/<BOT_UID>/fcmDead/<hash>
+    — и больше на него не шлём. v156-fix14 (B1, правила v9): затем чистка токена по маркеру — маркер
+    taxi_users/<BOT_UID>/fcmCleanup/<uid>/<key>=true -> удаление taxi_users/<uid>/fcmTokens/<key> -> маркер снимается
+    СРАЗУ (в т.ч. если токена уже нет). Если uid/ключ изменены санитайзером — удаление из профиля пропускается (fail-closed).
     v156-fix12 (C3): hash/uid/key проходят safe_id: небезопасный hash не пишется; uid/key в записи/логе — только
     безопасные значения (сырые не попадают в путь/лог)."""
     h_s = safe_id(h, 64)
@@ -1854,7 +1896,9 @@ def _mark_fcm_dead(uid_, key, h):
     if not uid_s or not key_s:
         log(f"push: fcmDead {h_s}: uid/ключ токена пусты после санитайзера — запись не выполнена")
         return
-    if uid_s != ("" if uid_ is None else str(uid_)) or key_s != ("" if key is None else str(key)):
+    raw_uid = "" if uid_ is None else str(uid_)
+    raw_key = "" if key is None else str(key)
+    if uid_s != raw_uid or key_s != raw_key:
         log(f"push: fcmDead {h_s}: uid/ключ токена вне безопасного алфавита — сохранены безопасные значения")
     rec = {"uid": uid_s, "key": key_s, "t": int(time.time())}
     dead = ST.get("fcmDead")
@@ -1865,7 +1909,182 @@ def _mark_fcm_dead(uid_, key, h):
     bu = safe_id_key(bot_uid(), "BOT_UID")
     if bu:
         fb_put(f"taxi_users/{bu}/fcmDead/{h_s}", rec)
-    log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead), из профиля не удаляется")
+        if uid_s == raw_uid and key_s == raw_key:
+            cr = fcm_cleanup_token(uid_s, key_s, bu=bu)
+            if cr.get("ok") and cr.get("marker_removed"):
+                log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead); удалён из профиля (fcmCleanup, маркер снят)")
+                return
+            if cr.get("ok"):
+                log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead); удалён из профиля, маркер снят не сразу (подчистит housekeeping)")
+                return
+            log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead); удаление из профиля не выполнено ({cr.get('why') or '?'}, fail-closed)")
+            return
+        log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead); uid/ключ изменены санитайзером — удаление из профиля пропущено (fail-closed)")
+        return
+    log(f"push: токен {uid_s}/{key_s} неактивен — помечен мёртвым (fcmDead); BOT_UID неизвестен — удаление из профиля пропущено (fail-closed)")
+
+
+# ---- v156-fix14 (B1, правила v9): чистка мёртвых fcmTokens по маркеру fcmCleanup + housekeeping старых маркеров ----
+_FCM_CLEANUP_HK = {"t": 0.0, "runs": 0, "last_markers": 0, "last_cleaned": 0, "last_removed_markers": 0,
+                   "last_failed": 0, "last_skipped": 0, "last_left": 0}
+_FCM_CLEANUP_HK_LOCK = threading.Lock()
+
+
+def fcm_cleanup_reset():
+    """B1: сброс окна троттлинга/счётчиков fcmCleanup-housekeeping (тесты/диагностика). -> None."""
+    with _FCM_CLEANUP_HK_LOCK:
+        _FCM_CLEANUP_HK.update(t=0.0, runs=0, last_markers=0, last_cleaned=0, last_removed_markers=0,
+                               last_failed=0, last_skipped=0, last_left=0)
+
+
+def fcm_cleanup_token(uid_, key, marker_present=False, bu=None):
+    """B1 (v9): удалить мёртвый токен taxi_users/<uid>/fcmTokens/<key> по маркеру. Порядок строго:
+    (1) маркер taxi_users/<BOT_UID>/fcmCleanup/<uid>/<key>=true (если ещё не стоит; marker_present=True — уже стоит);
+    (2) удаление токена fb_put(taxi_users/<uid>/fcmTokens/<key>, None) — идемпотентно: если токена уже нет, RTDB
+        отвечает успехом (null), и это тоже успех;
+    (3) СРАЗУ удаление маркера fb_put(маркер, None) — в т.ч. если токена уже не было. Если удалить токен не удалось —
+        маркер остаётся для повтора housekeeping (маркер не живёт дольше чистки).
+    uid/key — только safe_id_key (fail-closed); BOT_UID — safe_id_key. -> dict {ok, token, marker_removed, why}."""
+    res = {"ok": False, "token": False, "marker_removed": False, "why": ""}
+    if bu is None:
+        try:
+            bu = safe_id_key(bot_uid(), "BOT_UID")
+        except Exception:
+            bu = ""
+    bu = str(bu or "")
+    if not bu:
+        res["why"] = "no_uid"
+        return res
+    u_s = safe_id_key(uid_, "uid токена")
+    k_s = safe_id_key(key, "ключ токена")
+    if not u_s or not k_s:
+        res["why"] = "bad_id"
+        log("fcmCleanup: небезопасные uid/ключ токена — пропуск (fail-closed)")
+        return res
+    mpath = f"taxi_users/{bu}/{FCM_CLEANUP_SUBDIR}/{u_s}/{k_s}"
+    tpath = f"taxi_users/{u_s}/fcmTokens/{k_s}"
+    if not marker_present:
+        try:
+            mok = bool(fb_put(mpath, True))
+        except Exception as e:
+            mok = False
+            log(f"fcmCleanup: маркер {u_s}/{k_s} не записан ({type(e).__name__}) — токен не трогаю")
+        if not mok:
+            res["why"] = "marker"
+            return res
+    try:
+        tok_ok = bool(fb_put(tpath, None))
+    except Exception as e:
+        tok_ok = False
+        log(f"fcmCleanup: удаление токена {u_s}/{k_s} не удалось ({type(e).__name__}) — маркер оставлен для повтора")
+    res["token"] = tok_ok
+    if not tok_ok:
+        res["why"] = "token"
+        return res
+    try:
+        mok2 = bool(fb_put(mpath, None))
+    except Exception as e:
+        mok2 = False
+        log(f"fcmCleanup: маркер {u_s}/{k_s} не удалён ({type(e).__name__}) — подчистит housekeeping")
+    res["marker_removed"] = mok2
+    res["ok"] = True
+    res["why"] = "ok" if mok2 else "marker_left"
+    return res
+
+
+def fcm_cleanup_housekeeping(now=None, force=False):
+    """B1 (v9): housekeeping старых маркеров fcmCleanup (раз в FCM_CLEANUP_SEC=3600 с; вызывается из main после
+    fcm_dead_housekeeping). Читает СВОЙ узел taxi_users/<BOT_UID>/fcmCleanup: для каждого маркера <uid>/<key>
+    повторяет чистку — fb_put(taxi_users/<uid>/fcmTokens/<key>, None) (если токен ещё есть; отсутствие — успех) и
+    СРАЗУ fb_put(маркер, None). Маркер не должен жить дольше удаления/чистки: при успехе токена маркер снимается;
+    если удалить токен не удалось — маркер остаётся до следующего прогона (failed).
+    Маркер по правилам v9: true или число; иное значение — протухший маркер: снимается без удаления токена (fail-closed).
+    Битые uid/key (safe_id_key) — skipped (сырые ключи не логируются). Cap: не более FCM_CLEANUP_MAX маркеров за прогон
+    (остальные left). Троттлинг: повторный вызов раньше FCM_CLEANUP_SEC -> None (ни чтения, ни записи, ни лога); первый
+    запуск (t=0) — сразу; force=True/fcm_cleanup_reset() — вне очереди. Пусто/нет узла — сводка в лог НЕ пишется.
+    Ошибка чтения (FbError) / нет BOT_UID -> лог одной строкой, без падения, ничего не удаляем (fail-closed).
+    Лог одной строкой: `fcmCleanup: housekeeping: маркеров N, очищено токенов C, снято маркеров M, осталось L
+    (ошибок F, пропущено S, лимит K, период 3600 с)`. -> dict {markers, cleaned, removed_markers, failed, skipped,
+    left[, error]} | None (троттлинг)."""
+    try:
+        t = time.time() if now is None else float(now)
+    except Exception:
+        t = time.time()
+    with _FCM_CLEANUP_HK_LOCK:
+        last = float(_FCM_CLEANUP_HK.get("t") or 0.0)
+        if not force and last and 0 <= (t - last) < FCM_CLEANUP_SEC:
+            return None
+        _FCM_CLEANUP_HK["t"] = t
+        _FCM_CLEANUP_HK["runs"] = int(_FCM_CLEANUP_HK.get("runs") or 0) + 1
+    def _store(**kw):
+        with _FCM_CLEANUP_HK_LOCK:
+            _FCM_CLEANUP_HK.update(**kw)
+    try:
+        bu = safe_id_key(bot_uid(), "BOT_UID")
+    except Exception:
+        bu = ""
+    if not bu:
+        log("fcmCleanup: housekeeping: BOT_UID неизвестен — маркеры не читаю и не чищу (fail-closed)")
+        _store(last_markers=0, last_cleaned=0, last_removed_markers=0, last_failed=0, last_skipped=0, last_left=0)
+        return {"markers": 0, "cleaned": 0, "removed_markers": 0, "failed": 0, "skipped": 0, "left": 0, "error": "no_uid"}
+    try:
+        raw = fb_get(f"taxi_users/{bu}/{FCM_CLEANUP_SUBDIR}")
+    except FbError as e:
+        log(f"fcmCleanup: housekeeping: узел не прочитан ({e}) — ничего не удалено (fail-closed)")
+        _store(last_markers=0, last_cleaned=0, last_removed_markers=0, last_failed=0, last_skipped=0, last_left=0)
+        return {"markers": 0, "cleaned": 0, "removed_markers": 0, "failed": 0, "skipped": 0, "left": 0, "error": "read"}
+    if not isinstance(raw, dict) or not raw:
+        _store(last_markers=0, last_cleaned=0, last_removed_markers=0, last_failed=0, last_skipped=0, last_left=0)
+        return {"markers": 0, "cleaned": 0, "removed_markers": 0, "failed": 0, "skipped": 0, "left": 0}
+    cap = max(1, int(FCM_CLEANUP_MAX))
+    markers = cleaned = removed_markers = failed = skipped = left = processed = 0
+    for uid_raw in sorted(raw.keys(), key=lambda x: str(x)):
+        ent = raw.get(uid_raw)
+        if not isinstance(ent, dict):
+            markers += 1
+            skipped += 1
+            continue
+        u_s = safe_id_key(uid_raw, "uid маркера")
+        for key_raw in sorted(ent.keys(), key=lambda x: str(x)):
+            markers += 1
+            val = ent.get(key_raw)
+            k_s = safe_id_key(key_raw, "ключ маркера")
+            if not u_s or not k_s:
+                skipped += 1
+                continue
+            if processed >= cap:
+                left += 1
+                continue
+            processed += 1
+            mpath = f"taxi_users/{bu}/{FCM_CLEANUP_SUBDIR}/{u_s}/{k_s}"
+            valid_val = (val is True) or (isinstance(val, (int, float)) and not isinstance(val, bool))
+            if not valid_val:
+                try:
+                    okm = bool(fb_put(mpath, None))
+                except Exception:
+                    okm = False
+                if okm:
+                    removed_markers += 1
+                else:
+                    failed += 1
+                continue
+            cr = fcm_cleanup_token(u_s, k_s, marker_present=True, bu=bu)
+            if cr.get("ok"):
+                cleaned += 1
+                if cr.get("marker_removed"):
+                    removed_markers += 1
+                else:
+                    failed += 1
+            else:
+                failed += 1
+    if markers > 0:
+        log(f"fcmCleanup: housekeeping: маркеров {markers}, очищено токенов {cleaned}, снято маркеров {removed_markers}, "
+            f"осталось {left} (ошибок {failed}, пропущено {skipped}, лимит {cap}, период {FCM_CLEANUP_SEC:g} с)")
+    summary = {"markers": markers, "cleaned": cleaned, "removed_markers": removed_markers, "failed": failed,
+               "skipped": skipped, "left": left}
+    _store(last_markers=markers, last_cleaned=cleaned, last_removed_markers=removed_markers, last_failed=failed,
+           last_skipped=skipped, last_left=left)
+    return summary
 
 # ---- v156-fix12 (C2): гигиена fcmDead — сводка + удаление просроченных записей раз в FCM_DEAD_CLEANUP_SEC ----
 _FCM_DEAD_HK = {"t": 0.0, "runs": 0, "last_total": 0, "last_expired": 0, "last_removed": 0,
@@ -1899,10 +2118,10 @@ def fcm_dead_housekeeping(now=None, force=False):
     1) Сводка в лог: всего/просрочено/свежих/без даты + удалено/не удалось/пропущено. Значения токенов (и uid/ключи)
        не логируются. При пустом fcmDead строка не пишется (не спамим).
     2) Просроченные (t < now - FCM_DEAD_TTL_SEC): удаляются из ST["fcmDead"] и из СВОЕГО узла бота
-       taxi_users/<BOT_UID>/fcmDead/<hash> через fb_put(..., None) (JSON null удаляет узел; правила v8 разрешают
-       боту писать только свой fcmDead). Чужие профили taxi_users/<uid>/fcmTokens НЕ трогаем (бот не chief, правила
-       не меняем): мёртвые токены и так не используются (collect_push_tokens и рассылка send_order_pushes/
-       send_driver_notice их исключают).
+       taxi_users/<BOT_UID>/fcmDead/<hash> через fb_put(..., None) (JSON null удаляет узел; правила v8/v9 разрешают
+       боту писать только свой fcmDead). Чужие профили taxi_users/<uid>/fcmTokens здесь НЕ трогаются: мёртвые токены
+       удаляются сразу при пометке через fcmCleanup (fix14/B1, правила v9) + housekeeping старых маркеров;
+       collect_push_tokens и рассылка (send_order_pushes/send_driver_notice) мёртвые токены исключают.
        Запись удаляется из ST ТОЛЬКО после успешного fb_put — ST и Firebase согласованы; при ошибке fb_put или
        отсутствии BOT_UID запись остаётся (fail-closed), лог, повтор через час. Записи без числовой даты (нет t /
        не число / bool / NaN) и не-словари НЕ удаляются (считаются «без даты»). Хэш вне безопасного алфавита
@@ -1988,12 +2207,12 @@ def fcm_dead_housekeeping(now=None, force=False):
                             last_failed=failed, last_skipped=skipped)
     return summary
 
-# ---- v156-fix13 (A3, AUD-38 остаток): часовая серверная чистка taxi_rozh/track ----
-# Права (fb_rules_v8.json, правила НЕ меняем): taxi_rozh/track/$orderId/$k .write = chief | disp(status ok | legacy
-# status null + legacyOk) | drv(ok/paused с копией заказа). Бот — служебный диспетчер role=disp/status=ok => DISP_ACTIVE
-# => чтение и удаление track/<oid>/<key> разрешены (track — общий узел, не личный профиль). Если профиль бота в проде
-# иной (не disp/ok и не chief) — fb_put получит отказ/ошибку: записи НЕ считаются удалёнными (fail-closed), в сводке
-# будет «ошибок N» — проверить лог после деплоя.
+# ---- v156-fix13 (A3, AUD-38 остаток) + v156-fix14 (B1c, v9): часовая серверная чистка taxi_rozh/track ----
+# Удаление — ТОЛЬКО ПО КЛЮЧАМ: fb_put('taxi_rozh/track/<oid>/<key>', None); track/<oid> целиком и track НЕ удаляем
+# (DENY и в v8, и в v9: .write есть только на $orderId/$k). v9: у бота явная ветка на удаление $k независимо от
+# профиля (только !newData.exists()), поэтому чтение/удаление по ключам проходит и при смене профиля бота; в v8 бот —
+# служебный диспетчер disp/status ok. Если запись не удалена (fb_put False/исключение) — запись НЕ считается удалённой
+# (fail-closed, ошибок N, повтор в следующем прогоне). TTL 24 ч, fail-closed по времени — без изменений fix13.
 _TRACK_HK = {"t": 0.0, "runs": 0, "last_total": 0, "last_eligible": 0, "last_deleted": 0, "last_skipped": 0,
              "last_left": 0, "last_failed": 0}
 _TRACK_HK_LOCK = threading.Lock()
@@ -2282,6 +2501,11 @@ Q_MODE_DEFAULT = "all"
 Q_TIMEOUT_DEFAULT = 60
 Q_TIMEOUT_MIN = 5
 Q_TIMEOUT_MAX = 600
+# v156-fix14 (A2): лимит активных заказов на водителя в очереди (taxi_rozh/settings/maxActiveOrdersPerDriver;
+# деф. 2, допустимо 1..10; вне диапазона/мусор -> дефолт 2). Синхронно с UI (index.html: maxActiveOrders()).
+Q_MAX_ACTIVE_DEFAULT = 2
+Q_MAX_ACTIVE_MIN = 1
+Q_MAX_ACTIVE_MAX = 10
 Q_POS_MAX_AGE_MS = 15 * 60 * 1000   # позиция водителя из live-трека считается актуальной 15 минут
 # ---- v156-fix10 (AUD-09/10/23/24/25/26/31/32 + AUD-04 остаточный) ----
 try:
@@ -3229,7 +3453,8 @@ def _q_bh_groups(settings):
 
 def queue_settings(raw):
     """Настройки раздачи из taxi_rozh/settings: mode ('all'|'queue'), timeout (сек, 5..600, деф. 60),
-    backhaulOn (деф. True), backhaulPoints (деф. Q_DEFAULT_BACKHAUL_POINTS), backhaulGroups (деф. Q_DEFAULT_BACKHAUL_GROUPS)."""
+    backhaulOn (деф. True), backhaulPoints (деф. Q_DEFAULT_BACKHAUL_POINTS), backhaulGroups (деф. Q_DEFAULT_BACKHAUL_GROUPS),
+    maxActiveOrdersPerDriver (v156-fix14/A2: целое 1..10, деф. 2; bool/мусор/вне диапазона -> дефолт 2)."""
     s = raw if isinstance(raw, dict) else {}
     mode = str(s.get("dispatchMode") or "").strip().lower()
     if mode != "queue":
@@ -3241,10 +3466,21 @@ def queue_settings(raw):
         to = Q_TIMEOUT_DEFAULT
     if to < Q_TIMEOUT_MIN or to > Q_TIMEOUT_MAX:
         to = Q_TIMEOUT_DEFAULT
+    mx = Q_MAX_ACTIVE_DEFAULT
+    mx_raw = s.get("maxActiveOrdersPerDriver")
+    if mx_raw is not None and not isinstance(mx_raw, (bool, dict, list)):
+        try:
+            mxf = float(mx_raw)
+            if math.isfinite(mxf) and mxf == int(mxf):
+                mx = int(mxf)
+        except Exception:
+            mx = Q_MAX_ACTIVE_DEFAULT
+    if mx < Q_MAX_ACTIVE_MIN or mx > Q_MAX_ACTIVE_MAX:
+        mx = Q_MAX_ACTIVE_DEFAULT
     bh = s.get("backhaulEnabled", True)
     bh_on = not (bh is False or bh == 0 or (isinstance(bh, str) and bh.strip().lower() in ("false", "0", "off", "no")))
     return {"mode": mode, "timeout": to, "backhaulOn": bh_on, "backhaulPoints": _q_bh_points(s),
-            "backhaulGroups": _q_bh_groups(s)}
+            "backhaulGroups": _q_bh_groups(s), "maxActiveOrdersPerDriver": mx}
 
 
 def read_dispatch_settings():
@@ -3295,7 +3531,8 @@ def log_dispatch_status(force=False):
     cnt = _q_shift_counts()
     sh = (f"на линии {cnt[0]} из {cnt[1]}" if cnt is not None else "на линии ? из ?")
     extra = (f"{sh} · таймаут {cfg['timeout']} с · обратка {'вкл' if cfg['backhaulOn'] else 'выкл'}"
-             f" · точек {len(cfg['backhaulPoints'])} · групп {len(cfg['backhaulGroups'])}")
+             f" · точек {len(cfg['backhaulPoints'])} · групп {len(cfg['backhaulGroups'])}"
+             f" · лимит {cfg.get('maxActiveOrdersPerDriver', Q_MAX_ACTIVE_DEFAULT)} на водителя")
     log(f"Раздача: dispatchMode={cfg['mode']} (settings читаются: ok) · {extra}")
     return cfg
 
@@ -3480,10 +3717,11 @@ def _q_shift_counts():
 
 # =====================================================================================================
 # v156-fix11: мульти-инстанс lease (Render может поднять второй инстанс при деплое)
-# Узел: taxi_users/<BOT_UID>/maxState/lease = {id, t (ms), ttl (ms)} — правила v8: maxState — свободное поддерево (ALLOW).
-# taxi_rozh/queueState/lease и taxi_rozh/orders_archive — DENY (проверено QA/симулятором), поэтому lease/archive
-# живут в maxState. save_state делает PATCH на taxi_users/<BOT_UID> с полем maxState (рекурсивный merge) и НЕ включает
-# lease/archive в _fb_state_obj -> Firebase сохраняет их (закреплено тестом bridge_test9).
+# v156-fix14 (B1, правила v9): lease/archive вынесены из maxState в отдельные листья v9:
+#   taxi_users/<BOT_UID>/lease = {id, t (ms), ttl (ms)}; taxi_users/<BOT_UID>/archive/<orderKey> (объект).
+# Старые пути maxState/lease и maxState/archive БОЛЬШЕ НЕ ПИШУТСЯ. taxi_rozh/queueState/lease и
+# taxi_rozh/orders_archive — DENY. save_state делает PATCH на taxi_users/<BOT_UID> с maxState/maxSubs и НЕ включает
+# lease/archive в _fb_state_obj (их не затирает).
 # =====================================================================================================
 _lease_log = {"t": {}}
 
@@ -3500,7 +3738,8 @@ def _lease_log_throttled(key, msg, sec=60):
     return True
 
 def lease_path():
-    """Путь узла аренды taxi_users/<BOT_UID>/maxState/lease ('' если BOT_UID неизвестен)."""
+    """Путь узла аренды taxi_users/<BOT_UID>/lease (v156-fix14/B1, правила v9; старый maxState/lease не пишется).
+    '' если BOT_UID неизвестен."""
     bu = ""
     try:
         bu = safe_id_key(bot_uid(), "BOT_UID")   # C3: BOT_UID — только безопасный
@@ -3508,7 +3747,7 @@ def lease_path():
         bu = ""
     if not bu:
         return ""
-    return f"taxi_users/{bu}/maxState/{LEASE_SUBDIR}"
+    return f"taxi_users/{bu}/{LEASE_SUBDIR}"
 
 def lease_tick(now_ms=None):
     """Heartbeat/захват lease раз в цикл раздачи. -> True, если этот инстанс владелец и может выполнять poll_orders.
@@ -3557,7 +3796,8 @@ def lease_tick(now_ms=None):
 
 
 # ---------------- v156-fix11: ретенция done/dec старше Q_RETENTION_DAYS -> архив в bot-узле (AUD-34) ----------------
-# Правила v8: taxi_rozh/orders_archive — DENY; taxi_users/<BOT_UID>/maxState/archive/<orderKey> — ALLOW (QA подтвердил).
+# Правила v8: taxi_rozh/orders_archive — DENY, taxi_users/<BOT_UID>/maxState/archive/<orderKey> — ALLOW. v9 (fix14/B1):
+# архив пишется в отдельный узел taxi_users/<BOT_UID>/archive/<orderKey> (объект; старый maxState/archive не пишется).
 # Порядок (идемпотентно, заказ не теряется): запись архива (подтверждаем) -> удаление ВСЕХ drv-копий -> удаление master.
 # При сбое любого шага master остаётся и переносится на следующий цикл; лимит Q_RETENTION_MAX=20 за цикл.
 def _order_close_ts(o, st=None):
@@ -3572,7 +3812,7 @@ def _order_close_ts(o, st=None):
     return None
 
 def archive_path_for(order_key):
-    """Путь архива заказа: taxi_users/<BOT_UID>/maxState/archive/<orderKey> ('' если BOT_UID неизвестен).
+    """Путь архива заказа: taxi_users/<BOT_UID>/archive/<orderKey> (v156-fix14/B1, правила v9; '' если BOT_UID неизвестен).
     Ключ заказа экранируется percent-encoding (обычные числовые/буквенные ключи не меняются): в ключах RTDB
     запрещены . $ # [ ] / — иначе PUT архива падал бы и заказ вечно оставался в очереди ретенции."""
     bu = ""
@@ -3585,7 +3825,7 @@ def archive_path_for(order_key):
     kk = safe_id_key(order_key, "ключ заказа", 512)   # C3: ключ архива — только безопасный
     if not kk or kk in (".", ".."):
         return ""
-    return f"taxi_users/{bu}/maxState/{ARCHIVE_SUBDIR}/{urllib.parse.quote(kk, safe='')}"
+    return f"taxi_users/{bu}/{ARCHIVE_SUBDIR}/{urllib.parse.quote(kk, safe='')}"
 
 def _retention_sweep(orders, keys, cycle_now, drv_raw, seen=None, asg=None):
     """v156-fix11 (AUD-34): перенос done/dec старше Q_RETENTION_DAYS дней в архив (bot-узел) и удаление из
@@ -3714,8 +3954,52 @@ def _retention_sweep(orders, keys, cycle_now, drv_raw, seen=None, asg=None):
     return removed
 
 
-def _q_next_by_circle(q, members, rejected=None):
-    """Следующий по кругу после указателя очереди (lastDriver/lastIdx), кроме rejected. -> (driver|None, idx|None)"""
+def _q_driver_load(drv_id, orders, props=None, exclude_order=None):
+    """v156-fix14 (A2): загрузка водителя = открытые заказы с drvId==drv_id (статусы new/acc/way) + АКТИВНЫЕ
+    ПРЕДЛОЖЕНИЯ ему (props[order].uid == drv_id), не отражённые в drvId; один заказ считается максимум один раз.
+    exclude_order — сам предлагаемый заказ не считается (проверяем, есть ли МЕСТО под него). -> int."""
+    did = str(drv_id)
+    ex = None if exclude_order is None else str(exclude_order)
+    counted = set()
+    n = 0
+    if isinstance(orders, dict):
+        for k, o in orders.items():
+            ks = str(k)
+            if ks.startswith("_") or ks == ex or not isinstance(o, dict):
+                continue
+            if str(o.get("status") or "") not in ("new", "acc", "way"):
+                continue
+            if str(o.get("drvId") or "") == did:
+                counted.add(ks)
+                n += 1
+    if isinstance(props, dict):
+        for k, p in props.items():
+            ks = str(k)
+            if ks.startswith("_") or ks == ex or ks in counted or not isinstance(p, dict):
+                continue
+            if str(p.get("uid") or "") != str(drv_id):
+                continue
+            o = orders.get(ks) if isinstance(orders, dict) else None
+            if isinstance(o, dict) and str(o.get("status") or "") not in ("new", "acc", "way"):
+                continue
+            n += 1
+    return n
+
+
+def _q_load_map(orders, props=None, exclude_order=None, members=None):
+    """v156-fix14 (A2): {driver_id: загрузка} по снимку orders/props (exclude_order не считается)."""
+    out = {}
+    for m in (members or []):
+        out[str(m)] = _q_driver_load(m, orders, props, exclude_order)
+    return out
+
+
+def _q_next_by_circle(q, members, rejected=None, loads=None, max_load=None):
+    """Следующий по кругу после указателя очереди (lastDriver/lastIdx), кроме rejected. -> (driver|None, idx|None)
+    v156-fix14 (A2): если задан max_load — водители без свободных мест (loads[u] >= max_load) пропускаются и НЕ
+    считаются отказавшимися (в rejected не добавляются). Среди оставшихся выбирается водитель с МИНИМАЛЬНОЙ
+    загрузкой (loads.get(u, 0)); при равенстве — по кругу (первый по порядку обхода от указателя).
+    Без loads/max_load — прежнее поведение (все загрузки 0, tie -> по кругу)."""
     n = len(members)
     if n == 0:
         return None, None
@@ -3731,12 +4015,24 @@ def _q_next_by_circle(q, members, rejected=None):
         except Exception:
             li = -1
         first_i = 0 if li < 0 else (li % n)
+    best = None
     for step in range(n):
         i = (first_i + step) % n
-        if members[i] in rej:
+        m = members[i]
+        if m in rej:
             continue
-        return members[i], i
-    return None, None
+        try:
+            load = int((loads or {}).get(m, 0) or 0)
+        except Exception:
+            load = 0
+        if max_load is not None and load >= int(max_load):
+            continue
+        key_ = (load, step)
+        if best is None or key_ < best[0]:
+            best = (key_, m, i)
+    if best is None:
+        return None, None
+    return best[1], best[2]
 
 
 def _q_route_fields(o):
@@ -4141,6 +4437,12 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
     now_ms = int(cycle_now if cycle_now is not None else _q_now_ms())
     timeout = int(qcfg.get("timeout") or Q_TIMEOUT_DEFAULT)
     to_ms = timeout * 1000
+    try:
+        max_orders = int(qcfg.get("maxActiveOrdersPerDriver") or Q_MAX_ACTIVE_DEFAULT)
+    except Exception:
+        max_orders = Q_MAX_ACTIVE_DEFAULT
+    if max_orders < Q_MAX_ACTIVE_MIN or max_orders > Q_MAX_ACTIVE_MAX:
+        max_orders = Q_MAX_ACTIVE_DEFAULT
     bh_on = bool(qcfg.get("backhaulOn", True))
     bh_pts = qcfg.get("backhaulPoints") or []
     bh_groups = qcfg.get("backhaulGroups") or []
@@ -4460,6 +4762,11 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
             log(f"Заказ {order_key}: статус {_status(fresh)} не new — предложение {uid_} отменено")
             orders[order_key] = fresh
             return None
+        # v156-fix14 (A2): повторная проверка ёмкости водителя перед созданием предложения (защита от гонок)
+        if _q_driver_load(uid_, orders, props, exclude_order=order_key) >= max_orders:
+            log(f"Заказ {order_key}: у водителя {uid_} нет свободных мест (лимит {max_orders} активных заказов) — предложение отменено")
+            orders[order_key] = fresh
+            return None
         # очистка старого отказа целевого водителя (маркер + rejectedBy в новой копии)
         if not _put_retry(f"taxi_rozh/drv/{uid_}/rej/{order_key}", None):
             log(f"Заказ {order_key}: не удалось очистить старый rej-маркер {uid_} — offer отложен")
@@ -4499,17 +4806,23 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
         return sent, failed
 
     def _next_offer_or_force(order_key, o, rejected, rejected_at):
-        """Передать заказ следующему по кругу (кроме rejected); все отказались -> принудительно первому отказавшемуся.
-        Если назначить некого — предложение снимается (drvId/offer=null), копии удаляются, заказ свободен.
-        -> True (создано предложение) | False (заказ освобождён) | None (ошибка записи — состояние/старый prop не двигаем)."""
+        """Передать заказ следующему (кроме rejected); все отказались -> принудительно первому отказавшемуся.
+        v156-fix14 (A2): учитывается загрузка водителя (открытые заказы new/acc/way + активные предложения;
+        сам заказ не считается). Следующий — только среди водителей со свободной ёмкостью (< max_orders):
+        минимальная загрузка, при равенстве — по кругу. Водители без свободных мест пропускаются и НЕ считаются
+        отказавшимися (в rejected не попадают). Полный круг -> принудительно ПЕРВОМУ отказавшемуся, У КОТОРОГО
+        ЕСТЬ ЁМКОСТЬ. Если свободных мест нет ни у кого (или назначить некого) — предложение снимается
+        (drvId/offer=null), копии удаляются, заказ ОСТАЁТСЯ В ОЧЕРЕДИ (свободен, ждёт места; не отказ водителя).
+        -> True (создано предложение) | False (заказ освобождён/ждёт в очереди) | None (ошибка записи)."""
         nonlocal state_changed, q_changed
-        nd, _idx = _q_next_by_circle(qst, members, rejected)
+        loads = _q_load_map(orders, props, exclude_order=order_key, members=members)
+        nd, _idx = _q_next_by_circle(qst, members, rejected, loads=loads, max_load=max_orders)
         if nd:
             r = _new_offer(order_key, o, nd, "queue", rejected, rejected_at, False, True)
             return True if r is not None else None
         forced_drv = None
         for r_ in rejected:
-            if r_ in members:
+            if r_ in members and int(loads.get(r_, 0) or 0) < max_orders:
                 forced_drv = r_
                 break
         if forced_drv:
@@ -4550,8 +4863,11 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
         state_changed = True
         if not members:
             log(f"Раздача: на линии никого — заказ {order_key} ждёт (всего ok: {n_ok})")
-        else:
+        elif any(int(loads.get(m, 0) or 0) < max_orders for m in members):
             log(f"Заказ {order_key}: назначить некого (очередь пуста/все отказавшиеся не на линии) — предложение снято, заказ снова свободен")
+        else:
+            log(f"Заказ {order_key}: свободных мест у водителей нет (лимит {max_orders} активных заказов на водителя) — "
+                f"предложение снято, заказ остаётся в очереди (не отказ водителя)")
         return False
 
     def _transfer_cleanup(order_key, old_uid, res):
@@ -4608,6 +4924,40 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
                 props.pop(order_key, None)
                 q_changed = True
                 continue
+            # v156-fix14 (A2): повторная проверка лимита в момент ПРИНЯТИЯ (защита от гонок). Пока висело
+            # предложение, у водителя могли появиться другие активные заказы/предложения: если загрузка без учёта
+            # этого заказа >= лимита — принятие НЕ подтверждаем: предложение снимается (drvId/offer=null), копия
+            # удаляется, заказ возвращается в очередь (водитель НЕ считается отказавшимся). Если принятие уже в
+            # master (acc/way — ручное/диспетчерское), не воюем с ним: только предупреждение в лог.
+            _other_load = _q_driver_load(uid_, orders, props, exclude_order=order_key)
+            if _other_load >= max_orders:
+                if st in ("acc", "way"):
+                    log(f"Заказ {order_key}: принятие {uid_} — лимит {max_orders} активных заказов превышен "
+                        f"({_other_load} других), но master уже {st} (вне очереди) — оставляю")
+                else:
+                    if not _order_write(f"taxi_rozh/orders/{order_key}", {"drvId": None, "offer": None}):
+                        log(f"Заказ {order_key}: принятие {uid_} превышает лимит {max_orders} ({_other_load} других), "
+                            f"но снять предложение не удалось — повтор на следующем цикле")
+                        continue
+                    if not _put_retry(f"taxi_rozh/drv/{uid_}/orders/{order_key}", None):
+                        log(f"Заказ {order_key}: копия {uid_} не удалена при отмене принятия (почистит cleanup)")
+                    _delete_copies_for_order(order_key, drv_raw, keep_uid=None)
+                    o3 = dict(fresh)
+                    o3["drvId"] = None
+                    o3.pop("offer", None)
+                    orders[order_key] = o3
+                    props.pop(order_key, None)
+                    asg[str(order_key)] = ""
+                    state_changed = True
+                    q_changed = True
+                    log(f"Заказ {order_key}: принятие {uid_} отклонено — лимит {max_orders} активных заказов на водителя "
+                        f"уже занят ({_other_load} других); предложение снято, заказ возвращён в очередь")
+                    rejected = list(prop.get("rejected") or [])
+                    rejected_at = dict(prop.get("rejectedAt") or {})
+                    res = _next_offer_or_force(order_key, o3, rejected, rejected_at)
+                    if res is not None:
+                        _transfer_cleanup(order_key, uid_, res)
+                    continue
             patch = {"offer": None}
             if isinstance(_cp, dict) and cst in ("acc", "way", "done", "dec"):
                 pp, warn, _c2 = _progress_patch_from_copy(fresh, _cp, uid_, now_ms, include_drv=True)
@@ -4791,6 +5141,11 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
             log(f"Заказ {done_k}: водитель {done_drv} завершил заказ; координаты «Откуда» не найдены — обычная очередь")
             continue
         dist, k2, o2 = best
+        _geo_other = _q_driver_load(done_drv, orders, props, exclude_order=k2)
+        if _geo_other >= max_orders:
+            log(f"Заказ {k2}: гео-приоритет отложен — у водителя {done_drv} нет свободных мест "
+                f"(лимит {max_orders} активных заказов, занято {_geo_other})")
+            continue
         log(f"Заказ {k2}: гео-приоритет — водитель {done_drv} завершил {done_k}, ближайший неразданный заказ ({int(dist)} м)")
         r = _new_offer(k2, orders.get(k2) or o2, done_drv, "geo", [], {}, False, True)
         if r is not None and k2 not in seen:
@@ -4837,19 +5192,26 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
             continue
         offered = False
         limit_hit = False
+        cap_hit = False
         if members and _active_offer_count(orders, keys) >= Q_ACTIVE_OFFERS_MAX:
             limit_hit = True
         if not limit_hit:
             if bh_on:
                 bh_drv = _q_find_backhaul(o, orders, keys, members, bh_pts, _geo(), bh_groups)
+                if bh_drv and _q_driver_load(bh_drv, orders, props, exclude_order=k) >= max_orders:
+                    log(f"Заказ {k}: обратка отложена — у водителя {bh_drv} нет свободных мест (лимит {max_orders} активных заказов)")
+                    bh_drv = ""
                 if bh_drv:
                     r = _new_offer(k, o, bh_drv, "backhaul", [], {}, False, False)
                     offered = r is not None
             if not offered and members:
-                nd, _ix = _q_next_by_circle(qst, members, [])
+                _loads = _q_load_map(orders, props, exclude_order=k, members=members)
+                nd, _ix = _q_next_by_circle(qst, members, [], loads=_loads, max_load=max_orders)
                 if nd:
                     r = _new_offer(k, o, nd, "queue", [], {}, False, True)
                     offered = r is not None
+                else:
+                    cap_hit = True
         if not offered:
             if limit_hit:
                 log(f"Раздача: лимит активных предложений ({Q_ACTIVE_OFFERS_MAX}) — заказ {k} ждёт свободного слота")
@@ -4857,8 +5219,11 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
             if not members:
                 log(f"Раздача: на линии никого — заказ {k} ждёт (всего ok: {n_ok})")
             else:
-                # AUD-24: есть водители, но offer не создан (сбой записи/terminal/чужой drvId) — seen/wm не двигаем,
-                # повторим на следующем цикле (иначе ручное назначение/свежий заказ потерялись бы)
+                if cap_hit:
+                    log(f"Раздача: у водителей нет свободных мест (лимит {max_orders} активных заказов на водителя) — заказ {k} остаётся в очереди")
+                # AUD-24: есть водители, но offer не создан (сбой записи/terminal/чужой drvId/нет ёмкости) — seen/wm не
+                # двигаем, повторим на следующем цикле (иначе ручное назначение/свежий заказ потерялись бы); без мест
+                # заказ просто ждёт в очереди (не отказ водителя)
                 continue
         seen.add(k)
         if created is not None:
@@ -4869,12 +5234,17 @@ def _queue_poll_locked(orders, keys, seen, wm, new_keys, qcfg, cycle_now=None, d
     und = _undistributed()
     if und:
         if members:
+            cap_logged = False
             for c2, k2, o2 in und:
                 if _active_offer_count(orders, keys) >= Q_ACTIVE_OFFERS_MAX:
                     log(f"Раздача: лимит активных предложений ({Q_ACTIVE_OFFERS_MAX}) — заказ {k2} и следующие ждут свободного слота")
                     break
-                nd, _ix = _q_next_by_circle(qst, members, [])
+                _loads = _q_load_map(orders, props, exclude_order=k2, members=members)
+                nd, _ix = _q_next_by_circle(qst, members, [], loads=_loads, max_load=max_orders)
                 if not nd:
+                    if not cap_logged:
+                        log(f"Раздача: у водителей нет свободных мест (лимит {max_orders} активных заказов на водителя) — заказ {k2} и следующие остаются в очереди")
+                        cap_logged = True
                     break
                 r = _new_offer(k2, orders.get(k2) or o2, nd, "queue", [], {}, False, True)
                 if r is None:
@@ -6746,6 +7116,7 @@ def main():
             t_orders = now
         log_dispatch_status()   # v156-fix2 (D2): не чаще раза в 60 с (троттлинг внутри)
         fcm_dead_housekeeping(now)   # v156-fix12 (C2): сводка fcmDead + чистка просроченных (>30 дн.) раз в час
+        fcm_cleanup_housekeeping(now)   # v156-fix14 (B1, v9): housekeeping старых маркеров fcmCleanup (раз в час)
         track_cleanup_housekeeping(now)   # v156-fix13 (A3): часовая чистка taxi_rozh/track (AUD-38 остаток)
         if MAX_RUNTIME.get("down"):
             rr = max_recovery_tick(now)   # v156-fix11a2: повтор MAX раз в Q_MAX_RETRY_SEC; exit только при 401
